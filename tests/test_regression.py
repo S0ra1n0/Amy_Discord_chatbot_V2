@@ -317,6 +317,14 @@ assert "never name a command that is not in this list" in _base
 assert _on.rstrip().endswith("respect their time.") and _on.index("Knowledge:") < _on.index("Remember: You are here")
 print("system prompt bans: OK")
 
+# ---- Reply language (live 2026-12-02) ----------------------------------------------------
+# Asked "Can you speak in Vietnamese?", qwen3.5:2b replied in Indonesian and claimed it spoke
+# only Indonesian. The prompt had no language rule at all; the TTS just read what it got.
+assert "same language as the user's latest message" in _base, "the prompt must ask for the user's language"
+assert "vietnamese is not indonesian" in _base, "the prompt must tell Vietnamese from Indonesian"
+assert "never claim you can speak only one language" in _base
+print("system prompt language: OK")
+
 # ---- Review M4: a failed warm-up must not lose the admin's saved /model choice ---------
 # warm_model used to treat ANY preload failure as "the saved model was uninstalled", switch
 # to the default, and persist that. Ollama simply not being up yet at login was enough to

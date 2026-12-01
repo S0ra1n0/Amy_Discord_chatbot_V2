@@ -1,6 +1,6 @@
 # Amy Chatbot V2
 
-A sophisticated Discord bot powered by local language models using Ollama. Amy acts as a personal assistant with the demeanor of a professional secretary - calm, courteous and to the point - ready to chat and answer questions; the slash commands below do the rest. (Since 2026-10-28 she keeps small talk to a sentence or two and skips the "anything else I can help with?" endings, while still giving full answers to real questions. If her style seems stuck after a change, `/forget` clears the channel's history she copies it from.)
+A sophisticated Discord bot powered by local language models using Ollama. Amy acts as a personal assistant with the demeanor of a professional secretary - calm, courteous and to the point - ready to chat and answer questions; the slash commands below do the rest. (Since 2026-10-28 she keeps small talk to a sentence or two and skips the "anything else I can help with?" endings, while still giving full answers to real questions. If her style seems stuck after a change, `/forget` clears the channel's history she copies it from.) She replies in the language of your latest message (since 2026-12-02: the small default model once answered a Vietnamese question in Indonesian; a larger model via `/model` follows this far better). Spoken replies are still English-only: a reply in another language is not read out word for word.
 
 ## Introduction
 
