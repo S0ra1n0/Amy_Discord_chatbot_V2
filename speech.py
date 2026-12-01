@@ -35,6 +35,7 @@ import struct
 import subprocess
 import sys
 import threading
+import unicodedata
 import urllib.request
 import warnings
 from typing import Any, List, Optional, Sequence, Tuple
@@ -198,11 +199,45 @@ _WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
 
 def is_english(text: str) -> bool:
     """Whether Kokoro's English voice can sensibly read `text`. Pure."""
-    words = _WORD.findall(text)
+    words = _WORD.findall(unicodedata.normalize("NFC", text))   # NFD accents would split words and pass
     if not words:
         return True                                    # numbers and punctuation read fine
     foreign = sum(1 for w in words if any(ord(c) > 127 for c in w))
     return foreign / len(words) <= MAX_FOREIGN_WORD_SHARE
+
+
+# ---- Vietnamese check ----------------------------------------------------------------------
+# Vietnamese is told apart by its letters, not by a word list. A text is Vietnamese when it has at
+# least one DECISIVE word (below), at least MIN_VI_STRONG_SHARE of its words carry a decisive or
+# supporting mark, AND at least MIN_VI_MARKED_SHARE carry any mark: ordinary Vietnamese is about half
+# strong, while an English sentence with a borrowed "Pho" or a food name ("bánh mì") stays far below
+# it. Unaccented Vietnamese ("toi thich nghe nhac") and short replies with no decisive mark ("Xin
+# chào", "Vâng", "Có", "Không sao") can't be told from other languages: not Vietnamese.
+MIN_VI_STRONG_SHARE = 0.2
+MIN_VI_MARKED_SHARE = 0.3
+# DECISIVE marks: o-horn, u-horn and the toned letters of Latin Extended Additional U+1EA0-1EF9,
+# except e/o with a dot below (U+1EB8-1EB9, U+1ECC-1ECD), which Yoruba uses too. Without at least one
+# decisive word a text is never Vietnamese: d-bar and a-breve alone (Croatian, Romanian) and the
+# Yoruba dot-below letters don't decide. SUPPORTING marks only add to the share once one decisive
+# word exists. WEAK marks are shared with French, Spanish, Portuguese, Italian.
+_VI_DECISIVE = re.compile("[ƠơƯưẠ-ặẺ-ịỎ-ỹ]")
+_VI_SUPPORT = re.compile("[đĐăĂẸẹỌọ]")
+_VI_WEAK = re.compile("[àáâãèéêìíòóôõ"
+                      "ùúýÀÁÂÃÈÉÊÌÍ"
+                      "ÒÓÔÕÙÚÝĩũĨŨ]")
+
+
+def is_vietnamese(text: str) -> bool:
+    """Whether `text` is Vietnamese by its letter marks (see above). NFC first. Pure."""
+    words = _WORD.findall(unicodedata.normalize("NFC", text))
+    if not words:
+        return False
+    decisive = sum(1 for w in words if _VI_DECISIVE.search(w))
+    strong = decisive + sum(1 for w in words if not _VI_DECISIVE.search(w) and _VI_SUPPORT.search(w))
+    marked = strong + sum(1 for w in words if not (_VI_DECISIVE.search(w) or _VI_SUPPORT.search(w))
+                          and _VI_WEAK.search(w))
+    return (decisive > 0 and strong / len(words) >= MIN_VI_STRONG_SHARE
+            and marked / len(words) >= MIN_VI_MARKED_SHARE)
 
 
 # ---- Sentence splitting ---------------------------------------------------------------------
@@ -489,6 +524,48 @@ def missing_model_files(model_dir: str, voices: Sequence[str]) -> List[str]:
     return [f for f in needed if not os.path.isfile(os.path.join(model_dir, f))]
 
 
+class Utterance:
+    """
+    One spoken reply in a language other than English, shared by all its sentences. The engine
+    records the voice that read the first sentence in `voice` and sticks to it for the rest: a later
+    failure is skipped, never handed to another voice (one reply, one voice). `warned` makes the
+    sentence-failure warning once per utterance.
+    """
+
+    def __init__(self, lang: str) -> None:
+        self.lang = lang
+        self.voice: Optional[object] = None
+        self.warned = False
+
+
+class VoiceSlot:
+    """
+    A voice for ONE language that an engine hands those lines to (today Vietnamese, in
+    ElevenLabsEngine). The routing - the detector, one language per utterance, the short English
+    line when nothing can read it - only ever talks to this interface, so another provider (a
+    different TTS service, or a local voice) can fill the slot without touching it. Contract:
+    `try_speak` returns 16-bit mono PCM at the slot's `rate` (the engine resamples it), or None
+    when it can't right now; it never raises for an ordinary failure and never falls back to
+    another voice. `available` is a cheap, non-blocking "worth asking now?" (not in
+    a cool-down, configured); `status` is one short line for /voice; `close` releases resources.
+    """
+    rate = 24000
+
+    def available(self) -> bool:
+        raise NotImplementedError
+
+    def try_speak(self, text: str, repeating: bool = False,
+                  timeout: Optional[float] = None) -> Optional[bytes]:
+        """`timeout`: seconds this attempt may take at most (the engine's budget for the sentence), or None."""
+        raise NotImplementedError
+
+    def status(self) -> str:
+        raise NotImplementedError
+
+    def close(self) -> None:
+        """Release whatever the slot holds. Safe to call twice."""
+
+
 class SpeechEngine:
     """Text in, 16-bit mono audio out. Both methods block; Speaker runs them on its worker."""
     name = "engine"
@@ -506,6 +583,22 @@ class SpeechEngine:
         again and again. Same as `synthesize` unless an engine keeps a replay cache (ElevenLabs).
         """
         return self.synthesize(text)
+
+    def speaks(self, lang: str) -> bool:
+        """Whether this engine can read `lang` ("en", "vi") right now. Local voices: English only."""
+        return lang == "en"
+
+    def synthesize_lang(self, text: str, lang: str, repeating: bool = False,
+                        utterance: Optional[Utterance] = None) -> bytes:
+        """
+        `text` in language `lang`, chosen once per utterance by the caller. English goes the usual
+        way; a language the engine can't read raises SpeechUnavailable, so that text is never
+        handed to a voice that would mangle it (Piper and Kokoro can't read Vietnamese).
+        `utterance` is shared by the sentences of one reply (see Utterance).
+        """
+        if lang != "en":
+            raise SpeechUnavailable(f"{self.name} can't speak {lang}")
+        return self.synthesize_repeating(text) if repeating else self.synthesize(text)
 
     def close(self) -> None:
         """Release whatever the engine holds (a worker process). Safe to call twice."""
@@ -1118,22 +1211,33 @@ class Speaker:
         log.info(f"Voice ready ({self.engine.name})")
         return True
 
-    async def frames_for(self, text: str, repeating: bool = False) -> List[bytes]:
+    async def frames_for(self, text: str, repeating: bool = False, lang: str = "en",
+                         utterance: Optional[Utterance] = None) -> List[bytes]:
         """
         Synthesise one sentence into Discord frames. [] if not ready or it fails. `repeating`
-        marks one of Amy's own fixed lines, which an engine with a replay cache may keep.
+        marks one of Amy's own fixed lines, which an engine with a replay cache may keep. `lang`
+        is the language of the whole utterance (never decided per sentence): anything but "en"
+        goes through `engine.synthesize_lang`, which refuses what the engine can't read.
         """
         if not self.ready or not text.strip():
             return []
         log.debug(f"Speaking: {text}")           # DEBUG only: speech is chat text
         loop = asyncio.get_running_loop()
         try:
-            synth = self.engine.synthesize_repeating if repeating else self.engine.synthesize
-            pcm = await loop.run_in_executor(self._pool, synth, text)
+            if lang == "en":
+                synth = self.engine.synthesize_repeating if repeating else self.engine.synthesize
+                pcm = await loop.run_in_executor(self._pool, synth, text)
+            else:
+                pcm = await loop.run_in_executor(self._pool, self.engine.synthesize_lang,
+                                                 text, lang, repeating, utterance)
         except Exception as e:      # boundary: a thread-pool engine call; speech just skips the sentence
+            # One WARNING per utterance: a reply whose later sentences all fail says so once.
+            level = logging.DEBUG if utterance is not None and utterance.warned else logging.WARNING
+            if utterance is not None:
+                utterance.warned = True
             log_failure("Couldn't synthesise a sentence", e,
                         (OSError, RuntimeError, ValueError, subprocess.SubprocessError),
-                        level=logging.WARNING, logger=log)
+                        level=level, logger=log)
             return []
         return to_discord_frames(normalise_peak(pcm, PEAK_TARGET * self.level),
                                  self.engine.rate)

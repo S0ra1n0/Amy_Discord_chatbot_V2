@@ -1015,6 +1015,568 @@ finally:
 
 # ======================================================================================
 print()
+print("=== Vietnamese: settings ===")
+VI_KEY = "sk_VIKEY_other999"
+VI_VOICE = "ViVoice_9"
+VI_PCM = b"\x03\x04" * 2400
+VI_TEXT = "Xin chào các bạn, hôm nay mình phát nhạc cho bạn nghe nhé."
+OK_MODEL = "eleven_flash_v2_5"
+
+(v, k, m), probs = el.parse_vi_settings(" ViVoice_9 ", " " + VI_KEY + " ", " eleven_v3 ")
+check("VI settings: all three read, stripped", (v, k, m) == (VI_VOICE, VI_KEY, "eleven_v3") and not probs, (v, k, m, probs))
+check("VI settings: blank = '' (the engine then uses the main key and model, or no Vietnamese voice at all)",
+      el.parse_vi_settings(None, None, None) == (("", "", ""), []) and el.parse_vi_settings("", " ", "") == (("", "", ""), []))
+(v, k, m), probs = el.parse_vi_settings("a/b?x=1", None, None)
+check("VI voice id with URL characters is refused, the setting named, the value not echoed",
+      v == "" and len(probs) == 1 and "ELEVENLABS_VI_VOICE_ID" in probs[0] and "a/b" not in probs[0], probs)
+for label, bad in (("a newline inside", "sk_ab\ncd"), ("smart quotes", "sk_“q”"),
+                   ("a space", "sk ab"), ("a tab", "sk\tab")):
+    (v, k, m), probs = el.parse_vi_settings(VI_VOICE, bad, None)
+    pstr = " ".join(probs)
+    check(f"VI key with {label}: unusable, the Vietnamese voice is OFF (the main key is not sent to it), value never in the message",
+          (v, k) == ("", "") and len(probs) == 1 and "ELEVENLABS_VI_API_KEY" in pstr
+          and "sk_ab" not in pstr and "sk ab" not in pstr and "VIKEY" not in pstr, (v, k, probs))
+(v, k, m), probs = el.parse_vi_settings(VI_VOICE, None, "bad model!")
+check("VI model with junk: ignored (falls back to the main model), the setting named",
+      m == "" and v == VI_VOICE and len(probs) == 1 and "ELEVENLABS_VI_MODEL" in probs[0], probs)
+check("a newline inside the VI voice id or model is refused (fullmatch, like the main ones)",
+      el.parse_vi_settings("ab" + chr(10) + "cd", None, None)[0][0] == ""
+      and el.parse_vi_settings(VI_VOICE, None, "m" + chr(10) + "x")[0][2] == "")
+check("the main voice-id parser still names ELEVENLABS_VOICE_ID",
+      "ELEVENLABS_VOICE_ID" in (el.parse_voice_id("a/b")[1] or "") and "VI" not in (el.parse_voice_id("a/b")[1] or ""))
+for model in ("eleven_flash_v2", "eleven_turbo_v2", "eleven_multilingual_v2", "eleven_monolingual_v1"):
+    check(f"{model} is documented as WITHOUT Vietnamese", not el.supports_vietnamese(model), model)
+for model in ("eleven_flash_v2_5", "eleven_turbo_v2_5", "eleven_v3", "eleven_v4", "eleven_some_future_model"):
+    check(f"{model} can read Vietnamese (documented, or unknown and assumed)", el.supports_vietnamese(model), model)
+check("format_elevenlabs shows a Vietnamese voice only when one is set, and never its id",
+      el.format_elevenlabs("m", "piper") == "ElevenLabs m (fallback: piper)"
+      and el.format_elevenlabs("m", "piper", vi_model="v") == "ElevenLabs m + Vietnamese voice (v) (fallback: piper)")
+
+
+class RoutedHttp:
+    """Answers by the voice id in the URL: {voice_id: script}. The last item of a script repeats."""
+
+    def __init__(self, **scripts):
+        self.scripts = {k: list(v) for k, v in scripts.items()}
+        self.calls = []                     # (voice id, api key sent, parsed body)
+        self.timeouts = []                  # (voice id, timeout asked for)
+        self.on_call = None                 # optional hook(voice) run before answering (moves a fake clock)
+        self._n = {}
+
+    def __call__(self, url, headers, body, timeout):
+        voice = url.split("/text-to-speech/")[1].split("?")[0]
+        self._n[voice] = n = self._n.get(voice, 0) + 1
+        self.calls.append((voice, headers["xi-api-key"], json.loads(body)))
+        self.timeouts.append((voice, timeout))
+        if self.on_call:
+            self.on_call(voice)
+        script = self.scripts[voice]
+        item = script[min(n, len(script)) - 1]
+        if isinstance(item, BaseException):
+            raise item
+        status, data = item
+        return status, data, "audio/pcm" if status == 200 else "application/json"
+
+    def to(self, voice):
+        return [c for c in self.calls if c[0] == voice]
+
+
+GOOD, BAD_KEY = (200, PCM), (401, b'{"detail": {"code": "invalid_api_key"}}')
+GOOD_VI = (200, VI_PCM)
+QUOTA, NO_VOICE = (402, b'{"detail": {"code": "insufficient_credits"}}'), (404, b'{"detail": {"status": "voice_not_found"}}')
+
+
+def build_vi(main=(GOOD,), vi=(GOOD_VI,), vi_key=VI_KEY, vi_voice=VI_VOICE, vi_model="", model=OK_MODEL,
+             key=KEY, voice=VOICE, cache=None):
+    """(engine, routed http, fallbacks made, clock) with a Vietnamese voice."""
+    http = RoutedHttp(**{VOICE: main, VI_VOICE: vi})
+    made, clock = [], Clock()
+
+    def make():
+        made.append(FakeFallback())
+        return made[-1]
+
+    eng = el.ElevenLabsEngine(key, voice, model=model, fallback="piper", make_fallback=make, cache=cache,
+                              http=http, clock=clock, vi_voice_id=vi_voice, vi_api_key=vi_key, vi_model=vi_model)
+    eng.load()
+    return eng, http, made, clock
+
+
+def vi_try(engine, text=VI_TEXT):
+    """synthesize_lang('vi') that returns None instead of raising when no voice can read it."""
+    try:
+        return engine.synthesize_lang(text, "vi")
+    except speech.SpeechUnavailable:
+        return None
+
+
+print()
+print("=== Vietnamese: which voice speaks what ===")
+eng, http, made, clock = build_vi()
+check("a Vietnamese line goes to the Vietnamese voice: its id, its key, the main model, Vietnamese text",
+      eng.speaks("vi") and eng.synthesize_lang(VI_TEXT, "vi") == VI_PCM
+      and [(c[0], c[1], c[2]["text"], c[2]["model_id"]) for c in http.calls] == [(VI_VOICE, VI_KEY, VI_TEXT, OK_MODEL)], http.calls)
+check("...the main voice's own settings are not sent to it (it keeps the settings it was designed with)",
+      "voice_settings" not in http.calls[0][2])
+check("...and the fallback engine was never made", made == [])
+eng.synthesize("Hello there, friend.")
+check("English still goes to the MAIN voice with the main key",
+      http.calls[-1][:2] == (VOICE, KEY) and http.calls[-1][2]["text"] == "Hello there, friend.", http.calls[-1])
+eng, http, made, clock = build_vi(vi_model="eleven_v3")
+eng.synthesize_lang(VI_TEXT, "vi")
+check("ELEVENLABS_VI_MODEL is the Vietnamese voice's model", http.calls[0][2]["model_id"] == "eleven_v3")
+eng, http, made, clock = build_vi(vi_key="")
+eng.synthesize_lang(VI_TEXT, "vi")
+check("a blank VI key means the main key", http.calls[0][:2] == (VI_VOICE, KEY), http.calls)
+
+eng, http, made, clock = build_vi(vi_voice="")
+check("no Vietnamese voice set: the MAIN voice reads Vietnamese (the temporary fallback)",
+      eng.speaks("vi") and eng.synthesize_lang(VI_TEXT, "vi") == PCM and http.calls[0][0] == VOICE
+      and http.calls[0][2]["text"] == VI_TEXT and made == [], http.calls)
+
+eng, http, made, clock = build_vi(vi=((500, b""),))
+out = eng.synthesize_lang(VI_TEXT, "vi")
+check("the Vietnamese voice failing on the FIRST sentence of a reply (nothing heard yet): the main voice reads it, no fallback engine",
+      out == PCM and [c[0] for c in http.calls] == [VI_VOICE, VOICE] and made == [], http.calls)
+check("...and the Vietnamese voice is then left alone for 30 s: the NEXT reply goes straight to the main voice",
+      eng.synthesize_lang(VI_TEXT, "vi") == PCM and len(http.to(VI_VOICE)) == 1 and len(http.to(VOICE)) == 2)
+clock.t += 31
+eng.synthesize_lang(VI_TEXT, "vi")
+check("...and it is tried again after the cool-down", len(http.to(VI_VOICE)) == 2)
+
+eng, http, made, clock = build_vi(vi_voice="", model="eleven_multilingual_v2")
+try:
+    eng.synthesize_lang(VI_TEXT, "vi")
+    refused = False
+except speech.SpeechUnavailable:
+    refused = True
+check("main model without Vietnamese and no Vietnamese voice: speaks('vi') is False, the line is refused, "
+      "nothing is requested and Piper is never asked", not eng.speaks("vi") and refused and http.calls == [] and made == [])
+check("...but English is unaffected", eng.speaks("en") and eng.synthesize("Hello there.") == PCM)
+
+eng, http, made, clock = build_vi(main=(BAD_KEY,), vi=(BAD_KEY,), vi_key=VI_KEY)
+eng.synthesize("English line one.")
+try:
+    eng.synthesize_lang(VI_TEXT, "vi")
+except speech.SpeechUnavailable:
+    pass
+check("both voices refused: Vietnamese can't be spoken (speaks is False) - it is NEVER handed to Piper",
+      not eng.speaks("vi") and all(VI_TEXT not in s and "bạn" not in s for fb in made for s in fb.spoken)
+      and sum(len(fb.spoken) for fb in made) == 1, [fb.spoken for fb in made])
+try:
+    eng.synthesize_lang(VI_TEXT, "vi")
+    refused2 = False
+except speech.SpeechUnavailable:
+    refused2 = True
+check("...a further Vietnamese line is refused without any request", refused2 and len(http.calls) == 2, len(http.calls))
+check("...while English still reaches the fallback", eng.synthesize("English line two.") == FALLBACK_OUT)
+
+eng, http, made, clock = build_vi(key="")
+check("no main key at all, but a Vietnamese voice with its own key: Vietnamese works, English falls back",
+      eng.speaks("vi") and eng.synthesize_lang(VI_TEXT, "vi") == VI_PCM and eng.synthesize("Hello there.") == FALLBACK_OUT
+      and [c[0] for c in http.calls] == [VI_VOICE])
+
+eng, http, made, clock = build_vi()
+utt0 = speech.Utterance("vi")
+check("one utterance, one voice: sentences of one reply all go to the same Vietnamese voice while it works",
+      all(eng.synthesize_lang(s, "vi", False, utt0) == VI_PCM for s in ("Xin chào các bạn.", "Mình ở đây nhé.", "Cảm ơn bạn."))
+      and len(http.to(VOICE)) == 0 and utt0.voice is eng._vi)
+check("a language the engine doesn't know is refused, not sent anywhere",
+      not eng.speaks("de") and len(http.calls) == 3)
+try:
+    eng.synthesize_lang("Guten Tag.", "de")
+    other = False
+except speech.SpeechUnavailable:
+    other = True
+check("...synthesize_lang('de') raises", other and len(http.calls) == 3)
+eng.close()
+check("after close() the engine speaks nothing", not eng.speaks("vi"))
+
+print()
+print("=== Vietnamese: an English-only model is warned about, and not used ===")
+for model in ("eleven_flash_v2", "eleven_turbo_v2", "eleven_multilingual_v2"):
+    records.clear()
+    eng, http, made, clock = build_vi(vi_model=model)
+    text = records.everything()
+    check(f"ELEVENLABS_VI_MODEL={model}: one warning at load naming the setting, no key in it",
+          len(records.warnings()) == 1 and "ELEVENLABS_VI_MODEL" in records.warnings()[0]
+          and VI_KEY not in text and KEY not in text, records.warnings())
+    out = eng.synthesize_lang(VI_TEXT, "vi")
+    check("...that voice is not used: the main voice reads Vietnamese", out == PCM and http.to(VI_VOICE) == [])
+records.clear()
+eng, http, made, clock = build_vi(model="eleven_multilingual_v2")
+check("a blank VI model with an English-only main model: warned, naming ELEVENLABS_MODEL, and the voice is not used",
+      len(records.warnings()) == 1 and "ELEVENLABS_MODEL" in records.warnings()[0] and not eng.speaks("vi"), records.warnings())
+records.clear()
+eng, http, made, clock = build_vi(vi_voice="", model="eleven_flash_v2")
+check("only the main voice, on an English-only model: Vietnamese is noted once at INFO, not a warning",
+      records.warnings() == [] and any("can't read Vietnamese" in m for _, m in records.records), records.records)
+records.clear()
+eng, http, made, clock = build_vi()
+check("a good setup logs no warning and never the key, voice id or model of the Vietnamese voice's account",
+      records.warnings() == [] and VI_KEY not in records.everything())
+check("the engine's repr still shows no key", VI_KEY not in repr(eng) and VI_KEY not in repr(eng._vi) and KEY not in repr(eng._vi))
+records.clear()
+eng, http, made, clock = build_vi(vi_key="sk_bad\nkey_REALLEAK")
+check("a Vietnamese key that got past the parser is unusable at load: warned by name, value never logged, main voice reads",
+      eng._vi is not None and eng._vi.missing and not any("REALLEAK" in m for _, m in records.records)
+      and any("ELEVENLABS_VI_API_KEY" in w for w in records.warnings())
+      and eng.synthesize_lang(VI_TEXT, "vi") == PCM and http.to(VI_VOICE) == [], (eng._vi.missing, records.warnings()))
+
+print()
+print("=== Vietnamese: separate cool-downs ===")
+eng, http, made, clock = build_vi(vi=(BAD_KEY,), vi_key=VI_KEY)
+eng.synthesize_lang(VI_TEXT, "vi")
+check("a refused Vietnamese key switches only the Vietnamese voice off (until restart)...",
+      eng._vi._until == el.FOREVER and eng._until is None)
+check("...the main voice still speaks English with the main key",
+      eng.synthesize("Hello there, friend.") == PCM and http.calls[-1][:2] == (VOICE, KEY), http.calls[-1])
+check("...and keeps reading Vietnamese itself", eng.synthesize_lang(VI_TEXT, "vi") == PCM and http.calls[-1][0] == VOICE)
+clock.t += 10 ** 7
+check("...a refused key does not come back by itself", eng.synthesize_lang(VI_TEXT, "vi") == PCM and len(http.to(VI_VOICE)) == 1)
+
+eng, http, made, clock = build_vi(main=(QUOTA,), vi_key=VI_KEY)
+check("different accounts: the main voice out of credits does not stop the Vietnamese voice",
+      eng.synthesize("English with no credits.") == FALLBACK_OUT and eng._until is not None
+      and eng.speaks("vi") and eng.synthesize_lang(VI_TEXT, "vi") == VI_PCM and eng._vi._until is None)
+check("...and a main voice in a cool-down is not asked for English again", eng.synthesize("More English.") == FALLBACK_OUT and len(http.to(VOICE)) == 1)
+
+eng, http, made, clock = build_vi(vi=(QUOTA,), vi_key=VI_KEY)
+out = eng.synthesize_lang(VI_TEXT, "vi")
+check("different accounts: the Vietnamese voice out of credits - the main voice reads it, and English is unaffected",
+      out == PCM and eng._vi._until is not None and eng._until is None and eng.synthesize("English still fine.") == PCM)
+
+eng, http, made, clock = build_vi(vi=(QUOTA,), vi_key="")
+vi_try(eng)
+check("SAME key, Vietnamese voice out of credits: credits belong to the account, so the main voice pauses too",
+      eng._vi._until is not None and eng._until == eng._vi._until and eng._cool_kind == "quota")
+before = len(http.calls)
+check("...English goes to the fallback without a wasted request, and Vietnamese is refused (not sent to Piper)",
+      eng.synthesize("Plain English line.") == FALLBACK_OUT and len(http.calls) == before and not eng.speaks("vi")
+      and all("bạn" not in s for fb in made for s in fb.spoken))
+clock.t += el.QUOTA_COOLDOWN + 1
+check("...both come back after the hour", eng.speaks("vi"))
+
+eng, http, made, clock = build_vi(main=(QUOTA,), vi_key="")
+eng.synthesize("English with no credits.")
+check("SAME key, the main voice out of credits: the Vietnamese voice pauses too",
+      eng._vi._until is not None and not eng.speaks("vi"))
+
+eng, http, made, clock = build_vi(vi=(NO_VOICE,), vi_key="")
+vi_try(eng)
+check("SAME key, but the Vietnamese voice id is unknown (404): that is its own business, the main voice is unaffected",
+      eng._vi._until == el.FOREVER and eng._until is None and eng.synthesize("English still fine.") == PCM)
+eng, http, made, clock = build_vi(vi=((429, b""),), vi_key="")
+vi_try(eng)
+check("SAME key and 'too many requests': the rate limit is the account's, so both pause for a minute",
+      eng._until is not None and round(eng._until - clock.t) == round(el.RATE_COOLDOWN) and eng._vi._until == eng._until)
+eng, http, made, clock = build_vi(vi=(BAD_KEY,), vi_key="")
+vi_try(eng)
+check("SAME key refused (401): the key is wrong everywhere, so the main voice stops asking too",
+      eng._until == el.FOREVER and eng._vi._until == el.FOREVER)
+eng, http, made, clock = build_vi(vi=((500, b""),), vi_key="")
+vi_try(eng)
+check("SAME key, a server error (5xx): not shared - it was one request", eng._until is None and eng._vi._until is not None)
+
+print()
+print("=== Vietnamese: no key in any log, per voice ===")
+records.clear()
+for item in [(500, b""), BAD_KEY, QUOTA, NO_VOICE, (429, b""), TimeoutError("t " + VI_KEY), ConnectionError("c " + VI_KEY),
+             ValueError("bad header " + VI_KEY), OSError("reset " + VI_KEY)]:
+    eng, http, made, clock = build_vi(vi=(item,))
+    eng.synthesize_lang(VI_TEXT, "vi")
+    eng.synthesize_lang(VI_TEXT, "vi")
+text = records.everything()
+check("whatever fails, the Vietnamese key and voice id are in no log line", VI_KEY not in text and VI_VOICE not in text, text[:200])
+check("...the failing voice is named in the log, so the user knows which one", "Vietnamese voice refused a line" in text)
+check("...and the advice names the Vietnamese settings", "ELEVENLABS_VI_VOICE_ID" in text and "main voice" in text)
+
+print()
+print("=== Vietnamese: the replay cache cannot mix voices or languages ===")
+tmpc = tempfile.mkdtemp(prefix="amy_elvi_")
+try:
+    cache = el.AudioCache(os.path.join(tmpc, "c"))
+    eng, http, made, clock = build_vi(cache=cache)
+    eng.synthesize_repeating("Chào bạn.")                # English path, main voice, a repeating line
+    eng.synthesize_lang("Chào bạn.", "vi", repeating=True)
+    check("the same text through the main voice and the Vietnamese voice are two entries and two requests",
+          len(os.listdir(os.path.join(tmpc, "c"))) == 2 and [c[0] for c in http.calls] == [VOICE, VI_VOICE], http.calls)
+    eng.synthesize_lang("Chào bạn.", "vi", repeating=True)
+    check("...each is then replayed from its own entry", len(http.calls) == 2 and eng._vi.cache_hits == 1 and eng.cache_hits == 0)
+    eng.synthesize_lang("Một câu chat chỉ nói một lần.", "vi")
+    check("a Vietnamese chat reply (not a repeating line) is never written to disk", len(os.listdir(os.path.join(tmpc, "c"))) == 2)
+    check("the key differs by voice and by model even for identical text",
+          el.cache_key(VOICE, OK_MODEL, {}, "Chào bạn.") != el.cache_key(VI_VOICE, OK_MODEL, {}, "Chào bạn.")
+          and el.cache_key(VI_VOICE, OK_MODEL, {}, "Chào bạn.") != el.cache_key(VI_VOICE, "eleven_v3", {}, "Chào bạn."))
+    check("the cache files hold no key", all(VI_KEY.encode() not in open(os.path.join(tmpc, "c", f), "rb").read()
+                                              for f in os.listdir(os.path.join(tmpc, "c"))))
+finally:
+    shutil.rmtree(tmpc, ignore_errors=True)
+
+print()
+print("=== Vietnamese: usage counted per voice, and the /voice lines ===")
+eng, http, made, clock = build_vi()
+eng.synthesize("Twenty characters!!")
+eng.synthesize_lang("Chào bạn.", "vi")
+check("usage is per voice: the main voice counts its English, the own voice its Vietnamese",
+      eng.chars_sent == len("Twenty characters!!") and eng._vi.chars_sent == len("Chào bạn.") and eng._vi.successes == 1)
+line = eng.vi_status()
+check("vi_status: own voice, its characters and credit estimate, working",
+      line == "own voice, 9 characters sent, about 4 credits; working", line)
+check("...never a key or voice id", VI_KEY not in line and VI_VOICE not in line and KEY not in line)
+eng2, http2, made2, clock2 = build_vi(vi_voice="")
+check("vi_status without an own voice: the main voice reads it", eng2.vi_status() == "no own voice set; the main voice reads it", eng2.vi_status())
+eng3, http3, made3, clock3 = build_vi(vi_voice="", model="eleven_multilingual_v2")
+check("vi_status when nothing can read it: a short English line, naming the model",
+      "short English line" in eng3.vi_status() and "eleven_multilingual_v2" in eng3.vi_status(), eng3.vi_status())
+eng4, http4, made4, clock4 = build_vi(vi=(QUOTA,))
+eng4.synthesize_lang(VI_TEXT, "vi")
+check("vi_status while the own voice cools down: how long, why, and who covers",
+      "credits used up" in eng4.vi_status() and "min" in eng4.vi_status() and "main voice reads it meanwhile" in eng4.vi_status(), eng4.vi_status())
+eng5, http5, made5, clock5 = build_vi(vi_model="eleven_flash_v2")
+check("vi_status when the own voice is ignored: says why",
+      "own voice not used" in eng5.vi_status() and "ELEVENLABS_VI_MODEL" in eng5.vi_status(), eng5.vi_status())
+eng6, http6, made6, clock6 = build_vi(vi_key="sk_bad\nkey")
+check("vi_status when the own voice is unusable: names the setting",
+      "own voice not usable" in eng6.vi_status() and "ELEVENLABS_VI_API_KEY" in eng6.vi_status(), eng6.vi_status())
+
+amy.speaker = speech.Speaker(eng4)
+amy.speaker.state = "ready"
+report = amy.voice_status(1)
+check("/voice shows the main voice line AND a Vietnamese line, with no secrets",
+      "\nElevenLabs: " in report and "\nVietnamese: own voice" in report and "credits used up" in report
+      and KEY not in report and VI_KEY not in report and VI_VOICE not in report, report)
+amy.speaker = speech.Speaker(eng2)
+amy.speaker.state = "ready"
+check("/voice with no own voice says the main voice reads Vietnamese", "Vietnamese: no own voice set; the main voice reads it" in amy.voice_status(1))
+amy.speaker = speech.Speaker(FakeFallback())
+amy.speaker.state = "ready"
+check("...and the Vietnamese line exists only for the ElevenLabs engine", "Vietnamese:" not in amy.voice_status(1))
+
+print()
+print("=== Vietnamese: ONE voice per reply (review fixes) ===")
+
+
+def reply_sentences(engine, n, utt=None, first_ok=False):
+    """Speak n sentences of one reply through one Utterance; returns the list of results (bytes or 'skip')."""
+    utt = utt or speech.Utterance("vi")
+    out = []
+    for i in range(n):
+        try:
+            out.append(engine.synthesize_lang(f"Câu số {i} của mình đây.", "vi", False, utt))
+        except speech.SpeechUnavailable:
+            out.append("skip")
+    return out, utt
+
+
+eng, http, made, clock = build_vi(vi=(GOOD_VI, (500, b"")))
+res, utt = reply_sentences(eng, 4)
+check("a Vietnamese-voice 500 on sentence 2: that sentence and the cool-down skip, the MAIN voice never takes over mid-reply",
+      res == [VI_PCM, "skip", "skip", "skip"] and [c[0] for c in http.calls] == [VI_VOICE, VI_VOICE] and made == [], (res, http.calls))
+eng, http, made, clock = build_vi(vi=(GOOD_VI, (400, b'{"detail": {"code": "invalid_parameters"}}'), GOOD_VI))
+res, utt = reply_sentences(eng, 4)
+check("a one-off 400 on sentence 2: skipped, the next sentence still goes to the Vietnamese voice, never the main one",
+      res == [VI_PCM, "skip", VI_PCM, VI_PCM] and set(c[0] for c in http.calls) == {VI_VOICE}, (res, [c[0] for c in http.calls]))
+eng, http, made, clock = build_vi(vi=((500, b""),))
+res, utt = reply_sentences(eng, 3)
+check("the FIRST sentence failing over to the main voice is allowed (nothing was heard yet) and then pins the main voice",
+      res == [PCM, PCM, PCM] and utt.voice is eng and [c[0] for c in http.calls] == [VI_VOICE, VOICE, VOICE, VOICE], [c[0] for c in http.calls])
+clock.t += 100
+res2, _ = reply_sentences(eng, 2, utt)
+check("...even after the Vietnamese voice recovers, the rest of THAT reply stays on the main voice",
+      res2 == [PCM, PCM] and len(http.to(VI_VOICE)) == 1)
+eng, http, made, clock = build_vi(vi=((500, b""),))
+reply_sentences(eng, 1)
+res3, _ = reply_sentences(eng, 1)
+check("a NEW reply chooses afresh (the Vietnamese voice is in its cool-down: straight to the main voice)", res3 == [PCM] and len(http.to(VI_VOICE)) == 1)
+
+# first sentence: both voices time out -> one budget, not 2 x 15 s
+eng, http, made, clock = build_vi(vi=(TimeoutError("slow"),), main=(TimeoutError("slow"),))
+http.on_call = lambda voice: setattr(clock, "t", clock.t + el.REQUEST_TIMEOUT)      # each attempt burns its full time
+res, utt = reply_sentences(eng, 1)
+check("the Vietnamese voice timing out uses the whole 15 s budget: the main voice is not tried, the caller says the English line",
+      res == ["skip"] and [c[0] for c in http.calls] == [VI_VOICE], [c[0] for c in http.calls])
+eng, http, made, clock = build_vi(vi=(TimeoutError("slow"),), main=(GOOD,))
+http.on_call = lambda voice: setattr(clock, "t", clock.t + 10) if voice == VI_VOICE else None
+res, utt = reply_sentences(eng, 1)
+asked = dict(http.timeouts)
+check("after 10 s lost on the Vietnamese voice the main voice gets only the ~5 s left, not a fresh 15 s",
+      res == [PCM] and asked[VI_VOICE] == el.REQUEST_TIMEOUT and abs(asked[VOICE] - 5.0) < 0.01, http.timeouts)
+
+# warnings once per utterance
+records.clear()
+
+
+async def failing_reply():
+    e, h, m, c = build_vi(main=((500, b""),), vi=((500, b""),))
+    e.synthesize("Prime the main voice into a cool-down.")
+    sp = speech.Speaker(e)
+    await sp.start()
+    u = speech.Utterance("vi")
+    for _ in range(3):
+        await sp.frames_for("Xin chào các bạn.", False, "vi", u)
+    sp.close()
+
+
+asyncio.run(failing_reply())
+
+
+async def pinned_through_speaker():
+    e, h, m, c = build_vi(vi=((500, b""),))
+    sp = speech.Speaker(e)
+    await sp.start()
+    u = speech.Utterance("vi")
+    first = await sp.frames_for("Xin chào các bạn.", False, "vi", u)
+    sp.close()
+    return first, u, e
+
+
+frames_p, utt_p, eng_p = asyncio.run(pinned_through_speaker())
+check("Speaker.frames_for passes the utterance to the engine, which pins the voice that answered",
+      len(frames_p) == 5 and utt_p.voice is eng_p, utt_p.voice)
+check("'Couldn't synthesise a sentence' is a WARNING once per utterance, then DEBUG",
+      sum(1 for lvl, m in records.records if "Couldn't synthesise" in m and lvl >= logging.WARNING) == 1
+      and sum(1 for lvl, m in records.records if "Couldn't synthesise" in m) == 3, records.records[-4:])
+
+# a bare 402 is not 'out of credits'
+eng, http, made, clock = build_vi(vi=((402, b""),), vi_key="")
+vi_try(eng)
+check("SAME key, a BARE 402 (a plan refusing that voice, no credits code): only that voice pauses; English is unaffected",
+      eng._vi._until is not None and eng._until is None and eng.synthesize("English still fine.") == PCM)
+eng, http, made, clock = build_vi(main=((402, b""),), vi_key="")
+eng.synthesize("A bare 402 on the main voice.")
+check("...and the same the other way round: the Vietnamese voice keeps working",
+      eng._until is not None and eng._vi._until is None and eng.synthesize_lang(VI_TEXT, "vi") == VI_PCM)
+
+# the log advice never says Vietnamese goes to Piper
+records.clear()
+eng, http, made, clock = build_vi(vi_voice="", main=((500, b""),))
+vi_try(eng)
+adv = " ".join(m for lvl, m in records.records if lvl >= logging.WARNING)
+check("the main voice failing while reading Vietnamese: the log says Vietnamese gets a short English line, not 'using piper'",
+      "a short English line for Vietnamese" in adv, adv)
+records.clear()
+eng, http, made, clock = build_vi(vi_voice="", main=((500, b""),))
+eng.synthesize("English line.")
+check("...while an English failure still just says the fallback speaks",
+      "short English line" not in " ".join(m for _, m in records.records) and "using piper" in " ".join(m for _, m in records.records))
+
+print()
+print("=== Vietnamese: the voice is a slot another provider can fill ===")
+
+
+class OtherProviderSlot(speech.VoiceSlot):
+    rate = 16000
+
+    def __init__(self, ok=True):
+        self.ok, self.asked, self.closed = ok, [], 0
+
+    def available(self):
+        return self.ok
+
+    def try_speak(self, text, repeating=False, timeout=None):
+        self.asked.append(text)
+        return b"\x07\x00" * 1600 if self.ok else None
+
+    def status(self):
+        return "other provider, 3 requests; working"
+
+    def close(self):
+        self.closed += 1
+
+
+slot = OtherProviderSlot()
+http_s = RoutedHttp(**{VOICE: [GOOD]})
+made_s = []
+eng = el.ElevenLabsEngine(KEY, VOICE, make_fallback=lambda: made_s.append(FakeFallback()) or made_s[-1],
+                          http=http_s, clock=Clock(), vi_slot=slot)
+eng.load()
+out = eng.synthesize_lang(VI_TEXT, "vi")
+check("a foreign VoiceSlot reads Vietnamese: asked once, its audio resampled to 24 kHz, no ElevenLabs request",
+      slot.asked == [VI_TEXT] and out == speech.resample_mono(b"\x07\x00" * 1600, 16000, 24000)
+      and http_s.calls == [] and eng.speaks("vi"))
+check("...its own status line is shown, with the usual 'covers' wording only when it can't work",
+      eng.vi_status() == "other provider, 3 requests; working")
+slot.ok = False
+check("a slot that can't work is skipped: the main voice reads it (model supports Vietnamese)",
+      not slot.available() and eng.synthesize_lang(VI_TEXT, "vi") == PCM and len(slot.asked) == 1
+      and eng.vi_status() == "other provider, 3 requests; working (the main voice reads it meanwhile)", eng.vi_status())
+eng.close()
+check("close() closes the slot", slot.closed == 1)
+
+print()
+print("=== Vietnamese: through the bot and Speaker ===")
+import voicelines
+voicelines_lines = voicelines.LINES["foreign"]
+spoken_calls = []
+real_speak, real_can = amy.speak, amy.can_speak
+amy.can_speak = lambda guild: True
+amy.speak = lambda guild, text, repeating=False, lang="en": spoken_calls.append((text, lang))
+
+
+def reply_to(engine, text):
+    amy.speaker = speech.Speaker(engine)
+    amy.speaker.state = "ready"
+    spoken_calls.clear()
+    asyncio.run(amy.speak_reply(G(), text))
+    return list(spoken_calls)
+
+
+try:
+    VI_REPLY = "Hôm nay trời đẹp quá! Bạn có khỏe không?"
+    eng, http, made, clock = build_vi()
+    check("speak_reply: Vietnamese with a Vietnamese voice -> spoken as Vietnamese (calmed), lang vi",
+          reply_to(eng, VI_REPLY) == [("Hôm nay trời đẹp quá. Bạn có khỏe không?", "vi")], spoken_calls)
+    eng, http, made, clock = build_vi(vi_voice="")
+    check("...with only the main voice (Flash v2.5) -> still Vietnamese", reply_to(eng, VI_REPLY)[0][1] == "vi")
+    eng, http, made, clock = build_vi(vi_voice="", model="eleven_flash_v2")
+    got = reply_to(eng, VI_REPLY)
+    check("...with an English-only model -> the short English line (D6), spoken as English",
+          len(got) == 1 and got[0][1] == "en" and got[0][0] in voicelines_lines, got)
+    eng, http, made, clock = build_vi(main=(BAD_KEY,), vi=(BAD_KEY,))
+    eng.synthesize("English first.")
+    try:
+        eng.synthesize_lang(VI_TEXT, "vi")
+    except speech.SpeechUnavailable:
+        pass
+    check("(setup: both ElevenLabs voices are now cooling down)", not eng.speaks("vi"))
+    got = reply_to(eng, VI_REPLY)
+    check("...with ElevenLabs down (cool-down) -> the short English line, never the Vietnamese text",
+          len(got) == 1 and got[0][1] == "en" and got[0][0] in voicelines_lines, got)
+    got = reply_to(build_vi()[0], "Sure! It ships on Monday.")
+    check("...an English reply is spoken with the default language", got and got[0][0] == "Sure. It ships on Monday."
+          and got[0][1] == "en", got)
+    got = reply_to(build_vi()[0], "今日はいい天気ですね")
+    check("...another language still gets the short English line", len(got) == 1 and got[0][1] == "en" and got[0][0] in voicelines_lines, got)
+    got = reply_to(build_vi()[0], "I had Phở at a café today, it was great.")
+    check("...and an English sentence with a Vietnamese word stays English", got[0][1] == "en" and got[0][0].startswith("I had"), got)
+finally:
+    amy.speak, amy.can_speak = real_speak, real_can
+
+
+async def vi_frames():
+    e1, h1, m1, c1 = build_vi()
+    sp = speech.Speaker(e1)
+    await sp.start()
+    ok = await sp.frames_for("Xin chào các bạn.", False, "vi")
+    e2, h2, m2, c2 = build_vi(main=(BAD_KEY,), vi=(BAD_KEY,))
+    sp2 = speech.Speaker(e2)
+    await sp2.start()
+    await sp2.frames_for("English line.")
+    down = await sp2.frames_for("Xin chào các bạn.", False, "vi")
+    sp.close()
+    sp2.close()
+    return ok, down, m2
+
+
+ok, down, m2 = asyncio.run(vi_frames())
+check("Speaker.frames_for(lang='vi') returns the Vietnamese voice's frames (24 kHz audio into Discord frames)",
+      len(ok) == 5 and all(len(f) == speech.FRAME_BYTES for f in ok), len(ok))
+check("...and [] (not Piper's English) when no ElevenLabs voice can read it",
+      down == [] and all("chào" not in s for fb in m2 for s in fb.spoken), (down, [fb.spoken for fb in m2]))
+
+# ======================================================================================
+print()
 print("=== source rules ===")
 src = open(os.path.join(PROJ, "elevenlabs_tts.py"), encoding="utf-8").read()
 imported = set()

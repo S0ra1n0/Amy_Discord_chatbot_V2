@@ -194,6 +194,41 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `ElevenLabsEngine.status_line` (characters of SUCCESSFUL requests since start - failed ones count
   in `attempts` only - the credit estimate for models whose rate is known, and whether the
   fallback is speaking).
+- **Vietnamese: one language and one voice per utterance, and Piper/Kokoro never see it.** The
+  language is decided ONCE per spoken reply, in `voicelines.plan_reply(reply, vi_ok=)`, by
+  `speech.is_vietnamese` (letter marks, NFC first - `plan_reply` and `is_english` both normalise, so
+  NFD text can't pass as English: needs one DECISIVE word (o-horn, u-horn or a toned letter of
+  U+1EA0-1EF9 except dot-below e/o, which Yoruba uses; d-bar and a-breve alone, as in Croatian and
+  Romanian, never decide), `MIN_VI_STRONG_SHARE` of words with a decisive or supporting mark and
+  `MIN_VI_MARKED_SHARE` with any; a lone "Phở" in English stays English; unaccented Vietnamese and
+  short replies with no decisive mark - "Xin chào", "Vâng", "Có", "Không sao" - are not detected).
+  `vi_ok` is `speaker.engine.speaks("vi")`: only
+  `ElevenLabsEngine` ever says yes (a Vietnamese slot or the main voice with a model that isn't in
+  `NO_VIETNAMESE_MODELS`, and not cooling down); the base `SpeechEngine.synthesize_lang` raises
+  `SpeechUnavailable` for anything but "en", so local engines can't be handed Vietnamese. Kind
+  `"vi"` carries final text: as written, or the opening sentences plus `REST_IN_CHAT_VI` - never the
+  English paraphrase. `speak(..., lang=)` -> `_queue_utterance` -> `_speak_sentences` -> `Speaker.frames_for`
+  carry `lang` through unchanged, with one `speech.Utterance` per reply: the engine tries the voices
+  for the FIRST sentence only (slot, then main voice, within ONE `REQUEST_TIMEOUT` budget in total -
+  a second voice gets only the time left, `MIN_ATTEMPT_SECONDS` at least) and pins the voice that
+  answered in `utterance.voice`; every later sentence goes to that voice alone and, if it fails, the
+  utterance ends (`_speak_sentences` returns, as for English) - never handed to another voice. If the
+  FIRST sentence yields no audio from any voice `_speak_sentences` says the short English line
+  instead. A sentence failure is a WARNING once per utterance, then DEBUG. Anything not Vietnamese or English, or Vietnamese nobody can read, is still D6's
+  short English line. `calm_reply`'s filler patterns never match accented text. Music lines and
+  "Up next" are English templates and stay English.
+- **The Vietnamese voice is a `speech.VoiceSlot`** (`available`, `try_speak` -> PCM or None, `status`,
+  `close`), so another provider can fill it without touching the routing. Today it is a second,
+  voice-only `ElevenLabsEngine` built from `ELEVENLABS_VI_VOICE_ID` / `_VI_API_KEY` / `_VI_MODEL`
+  (blank key/model = the main ones; a set-but-unusable key or an English-only model switches it off with
+  a warning naming the setting). Order: slot, then the main voice, then nothing (a refusal, never the
+  fallback engine). Each ElevenLabs voice has its OWN cool-down state and counters; with the SAME key a
+  quota whose body code says credits are used up (`_QUOTA_CODES`), a 429 or a 401 is shared
+  (`_share_failure`/`_adopt`: credits, rate and key belong to the account); a bare 402 (a plan
+  refusing one Library voice), a 404 or a 5xx stays with its voice. Cache keys include voice id, model, settings and the
+  exact text, so the voices and languages cannot collide. `/voice` prints an `ElevenLabs:` line (main
+  voice, including Vietnamese it reads) and a `Vietnamese:` line (`vi_status`); counts are per voice.
+  Models documented WITHOUT Vietnamese: Multilingual v2, Flash v2, Turbo v2 (elevenlabs.io/docs/overview/models).
 - **Speech audio is normalised to `PEAK_TARGET`** before it leaves `speech.py`, leaving
   headroom for mixing over music (audio adds saturate rather than wrap).
 - **Speech text is logged at DEBUG only**, like chat, so it never reaches `amy.log`.

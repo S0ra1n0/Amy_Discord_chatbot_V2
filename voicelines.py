@@ -8,7 +8,8 @@ first: "Song Name (Official Video) [4K]" is read as "Song Name".
 """
 import random
 import re
-from typing import Mapping, Optional, Tuple
+import unicodedata
+from typing import Mapping, Optional, Sequence, Tuple
 
 import llm
 import speech
@@ -174,6 +175,8 @@ _FILLER = re.compile(
 
 
 def _is_filler(sentence: str) -> bool:
+    if any(ord(c) > 127 and c.isalpha() for c in sentence):
+        return False                      # the patterns are English: never match accented (Vietnamese) text
     plain = sentence.replace("’", "'").replace("'", " ")
     plain = " ".join(re.sub(r"[^a-z ]+", " ", plain.lower()).split())
     return bool(_FILLER.fullmatch(plain))
@@ -197,17 +200,40 @@ def calm_reply(reply: str) -> str:
     return re.sub(r"!+(?!=)", ".", text)       # not the "!" of a spoken "a != b"
 
 
-def plan_reply(reply: str, rng: Optional[random.Random] = None) -> Tuple[str, str]:
+REST_IN_CHAT_VI = ["Phần còn lại mình để trong khung chat.", "Bạn xem phần còn lại trong khung chat nhé.",
+                   "Chi tiết mình đã ghi trong khung chat."]
+
+
+def vietnamese_speech(cleaned: str, rng: Optional[random.Random] = None) -> str:
+    """
+    What to say of a cleaned Vietnamese reply: as written when short, else the opening sentences
+    and a Vietnamese pointer to the chat. Never the English paraphrase step: it would rewrite
+    the answer in English, and one reply must stay in one language (and one voice).
+    """
+    if len(cleaned) <= SHORT_REPLY_CHARS:
+        return cleaned
+    return fallback_summary(cleaned, rng, REST_IN_CHAT_VI)
+
+
+def plan_reply(reply: str, rng: Optional[random.Random] = None, vi_ok: bool = False) -> Tuple[str, str]:
     """
     How to speak a chat reply. Returns (kind, text):
       ("nothing", "")       - nothing speakable in it
       ("foreign", line)     - not English: a short English line instead (D6)
       ("read", text)        - short enough to read as written
       ("paraphrase", text)  - too long: `text` is the cleaned reply to paraphrase
+      ("vi", text)          - Vietnamese, and `vi_ok` (the engine can read it): `text` is final,
+                              to be spoken in Vietnamese as one utterance
+    Vietnamese when the engine can't read it is "foreign" like any other language. Other
+    languages are always "foreign".
     """
+    # NFC first: accents typed as base letter + combining mark would split words and read as English.
+    reply = unicodedata.normalize("NFC", reply)
     cleaned = calm_reply(speech.clean_for_speech(reply, max_chars=10_000))   # clean first
     if not cleaned:
         return "nothing", ""
+    if vi_ok and speech.is_vietnamese(cleaned):
+        return "vi", vietnamese_speech(cleaned, rng)
     if not speech.is_english(cleaned):
         return "foreign", confirmation("foreign", rng=rng)
     if len(cleaned) <= SHORT_REPLY_CHARS:
@@ -215,10 +241,12 @@ def plan_reply(reply: str, rng: Optional[random.Random] = None) -> Tuple[str, st
     return "paraphrase", cleaned
 
 
-def fallback_summary(cleaned: str, rng: Optional[random.Random] = None) -> str:
+def fallback_summary(cleaned: str, rng: Optional[random.Random] = None,
+                     rest: Sequence[str] = REST_IN_CHAT) -> str:
     """
     When paraphrasing is slow or fails: the opening sentences, up to about SHORT_REPLY_CHARS,
-    then a pointer to the chat. Always at least one sentence.
+    then a pointer to the chat (`rest`: the English phrasings unless told otherwise). Always at
+    least one sentence.
     """
     taken = []
     for sentence in speech.split_sentences(cleaned):
@@ -226,7 +254,7 @@ def fallback_summary(cleaned: str, rng: Optional[random.Random] = None) -> str:
             break
         taken.append(sentence)
     head = speech.clean_for_speech(" ".join(taken), max_chars=SHORT_REPLY_CHARS)
-    return f"{head} {(rng or random).choice(REST_IN_CHAT)}"
+    return f"{head} {(rng or random).choice(rest)}"
 
 
 def judge_paraphrase(text: Optional[str]) -> Optional[str]:

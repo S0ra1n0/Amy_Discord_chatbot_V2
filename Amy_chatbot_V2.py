@@ -173,6 +173,14 @@ ELEVENLABS_SETTINGS, _el_problems = elevenlabs_tts.parse_voice_settings(
     os.getenv("ELEVENLABS_SPEED"))
 for _problem in _el_problems:
     log.warning(_problem)
+# The optional Vietnamese voice: its own voice id, and (when it lives in another account or needs
+# another model) its own key and model. Blank key/model = the main ones. Same secrecy as above.
+(ELEVENLABS_VI_VOICE_ID, ELEVENLABS_VI_API_KEY, ELEVENLABS_VI_MODEL), _vi_problems = \
+    elevenlabs_tts.parse_vi_settings(os.getenv("ELEVENLABS_VI_VOICE_ID"),
+                                     os.getenv("ELEVENLABS_VI_API_KEY"),
+                                     os.getenv("ELEVENLABS_VI_MODEL"))
+for _problem in _vi_problems:
+    log.warning(_problem)
 # How loud the music stays while Amy speaks over it: 0.3 = 30%, 1.0 = not lowered at all.
 DUCK_LEVEL: float = _setting(config.parse_float("DUCK_LEVEL", os.getenv("DUCK_LEVEL"),
                                                 default=mixer.DEFAULT_DUCK, minimum=0.0,
@@ -310,7 +318,11 @@ if TTS and not voice_enabled:
 def describe_voice() -> str:
     """The active engine's voice and settings, in one line (the log and /voice)."""
     if TTS_ENGINE == "elevenlabs":
-        return elevenlabs_tts.format_elevenlabs(ELEVENLABS_MODEL, ELEVENLABS_FALLBACK)
+        return elevenlabs_tts.format_elevenlabs(
+            ELEVENLABS_MODEL, ELEVENLABS_FALLBACK,
+            vi_model=(ELEVENLABS_VI_MODEL or ELEVENLABS_MODEL)
+            if ELEVENLABS_VI_VOICE_ID
+            and elevenlabs_tts.supports_vietnamese(ELEVENLABS_VI_MODEL or ELEVENLABS_MODEL) else "")
     if TTS_ENGINE == "piper":
         return speech.format_piper(PIPER_VOICE, PIPER_LENGTH, PIPER_PITCH, PIPER_SOFT)
     return f"{speech.format_recipe(AMY_VOICE)} at {TTS_SPEED}x"
@@ -336,7 +348,9 @@ def make_engine() -> speech.SpeechEngine:
                                     if ELEVENLABS_FALLBACK == "piper"
                                     else speech.kokoro_install_problem(AMY_VOICE)),
             voice_settings=ELEVENLABS_SETTINGS,
-            cache=elevenlabs_tts.AudioCache(elevenlabs_tts.CACHE_DIR))
+            cache=elevenlabs_tts.AudioCache(elevenlabs_tts.CACHE_DIR),
+            vi_voice_id=ELEVENLABS_VI_VOICE_ID, vi_api_key=ELEVENLABS_VI_API_KEY,
+            vi_model=ELEVENLABS_VI_MODEL)
     return make_local_engine(TTS_ENGINE)
 
 
@@ -1711,26 +1725,37 @@ def start_saying(guild: discord.Guild, text: str) -> Tuple[bool, str]:
     return True, "Saying it now."
 
 
-def _queue_utterance(guild: discord.Guild, sentences: List[str], repeating: bool = False) -> None:
+def _queue_utterance(guild: discord.Guild, sentences: List[str], repeating: bool = False,
+                     lang: str = "en") -> None:
     """
     Start speaking `sentences` in the background, as one utterance. The speech generation is
     captured NOW, when it's asked for: a /stop or /shush that lands before the task even
-    runs, or while it waits its turn, still cancels it.
+    runs, or while it waits its turn, still cancels it. `lang` is the language of the whole
+    utterance ("en", or "vi" for a Vietnamese reply): one voice from first sentence to last.
     """
     player = music_manager.player_for(guild.id)
     if player.speech is None:
         return
-    music.spawn(_speak_sentences(guild, sentences, player.speech.generation, repeating))
+    if lang == "en":
+        music.spawn(_speak_sentences(guild, sentences, player.speech.generation, repeating))
+    else:
+        music.spawn(_speak_sentences(guild, sentences, player.speech.generation, repeating, lang))
 
 
 async def _speak_sentences(guild: discord.Guild, sentences: List[str],
-                           generation: Optional[int] = None, repeating: bool = False) -> None:
+                           generation: Optional[int] = None, repeating: bool = False,
+                           lang: str = "en") -> None:
     """
     Synthesise one sentence at a time and queue it, so she starts after the first.
 
     One utterance at a time per server (`player.speech_turn`). Two replies at once used to
     take turns on the single speech thread and interleave their sentences - "Alpha one,
     Bravo one, Alpha two..." - so the second waits until the first is fully queued.
+
+    A non-English utterance whose FIRST sentence no voice could read (ElevenLabs went into a
+    cool-down since the check) becomes the short English line instead (D6); a later sentence
+    that fails ends the utterance (like English), so a reply never switches voice or language
+    midway: `utterance` pins the voice that read the first sentence.
     """
     assert speaker is not None
     player = music_manager.player_for(guild.id)
@@ -1739,10 +1764,19 @@ async def _speak_sentences(guild: discord.Guild, sentences: List[str],
     if generation is None:
         generation = player.speech.generation
     async with player.speech_turn:
-        for sentence in sentences:
+        pending = list(sentences)
+        first = True
+        utterance = speech.Utterance(lang) if lang != "en" else None   # pins one voice for the whole reply
+        while pending:
+            sentence = pending.pop(0)
             if player.speech.generation != generation:
                 return                              # /stop or /shush: drop what's left
-            frames = await speaker.frames_for(sentence, repeating)
+            frames = await speaker.frames_for(sentence, repeating, lang, utterance)
+            if not frames and first and lang != "en" and player.speech.generation == generation:
+                lang, repeating, utterance = "en", False, None   # nothing could read it: the short English line
+                pending = []
+                frames = await speaker.frames_for(voicelines.confirmation("foreign"), False, "en")
+            first = False
             vc = voice.get_voice_client(guild)
             if not frames or vc is None or not vc.is_connected():
                 return                              # she left, or synthesis failed (logged)
@@ -1840,18 +1874,24 @@ def can_speak(guild: discord.Guild) -> bool:
     return voice_problem() is None and vc is not None and vc.is_connected()
 
 
-def speak(guild: discord.Guild, text: str, repeating: bool = False) -> None:
+def speak(guild: discord.Guild, text: str, repeating: bool = False, lang: str = "en") -> None:
     """
     Say `text` in the background, or do nothing if she can't. For Amy's own lines -
     confirmations, replies - where a reason to stay quiet isn't worth reporting.
     `repeating` is for her fixed lines (announce); chat replies leave it off, so the
-    ElevenLabs replay cache never stores one-off text.
+    ElevenLabs replay cache never stores one-off text. `lang="vi"` is only for a reply
+    `speak_reply` already judged Vietnamese; English is checked here as always.
     """
     if not can_speak(guild):
         return
     spoken = speech.clean_for_speech(text)
-    if spoken and speech.is_english(spoken):
-        _queue_utterance(guild, speech.split_sentences(spoken), repeating)
+    if not spoken:
+        return
+    if lang == "en":
+        if speech.is_english(spoken):
+            _queue_utterance(guild, speech.split_sentences(spoken), repeating)
+    else:
+        _queue_utterance(guild, speech.split_sentences(spoken), repeating, lang)
 
 
 def announce(guild: Optional[discord.Guild], event: str, title: Optional[str] = None,
@@ -1868,12 +1908,19 @@ async def speak_reply(guild: discord.Guild, reply: str) -> None:
     """
     Speak a chat reply (D5): short ones as written; long ones as a model paraphrase - or,
     if that's slow, fails or isn't usable, the opening sentences and "the rest is in the
-    chat". Non-English replies get a short English line instead (D6).
+    chat". Vietnamese is spoken in Vietnamese when the engine can read it (ElevenLabs with a
+    Vietnamese-capable voice that isn't cooling down) - as written or its opening sentences,
+    never the English paraphrase. Any other non-English reply, or Vietnamese the engine can't
+    read, gets a short English line instead (D6).
     """
     if not can_speak(guild):
         return
-    kind, text = voicelines.plan_reply(reply)       # cleaned, then calmed
+    vi_ok = speaker is not None and speaker.engine.speaks("vi")
+    kind, text = voicelines.plan_reply(reply, vi_ok=vi_ok)       # cleaned, then calmed
     if kind == "nothing":
+        return
+    if kind == "vi":
+        speak(guild, text, lang="vi")
         return
     if kind == "paraphrase":
         raw = await model_manager.paraphrase(voicelines.PARAPHRASE_SYSTEM,
@@ -3217,8 +3264,12 @@ def voice_status(guild_id: int) -> str:
     switch = "on" if voice_enabled else "off (`/voice on` to enable)"
     engine = {"ready": "ready", "loading": "loading...", "off": "not started yet",
               "failed": f"failed - {speaker.problem}"}.get(speaker.state, speaker.state)
-    usage = (f"\nElevenLabs: {speaker.engine.status_line()}"
-             if isinstance(speaker.engine, elevenlabs_tts.ElevenLabsEngine) else "")
+    usage = ""
+    if isinstance(speaker.engine, elevenlabs_tts.ElevenLabsEngine):
+        # Counts are per voice: this line is the main voice (it also counts any Vietnamese it
+        # reads), the next one the own Vietnamese voice.
+        usage = (f"\nElevenLabs: {speaker.engine.status_line()}"
+                 f"\nVietnamese: {speaker.engine.vi_status()}")
     return (f"\U0001F50A **Voice: {switch}**\n"
             f"Up next: {'on' if up_next_on(guild_id) else 'off'}\n"
             f"Engine: {engine}\n"

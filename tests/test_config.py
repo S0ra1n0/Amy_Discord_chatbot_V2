@@ -305,4 +305,42 @@ code, res, out = probe({"TTS_ENGINE": "elevenlabs", "ELEVENLABS_API_KEY": SECRET
 check("TTS off -> no speaker and no ElevenLabs engine, whatever the engine", res is not None
       and res["speaker"] is False and res["elevenlabs"] is None and SECRET not in out, res)
 
+print()
+print("=== the Vietnamese voice settings, through a real import of the bot ===")
+VI_SECRET = "sk_probe_VI_SECRET_1a2b3c"
+BASE = {"TTS": "on", "TTS_ENGINE": "elevenlabs", "ELEVENLABS_API_KEY": SECRET, "ELEVENLABS_VOICE_ID": "VoiceId_1"}
+code, res, out = probe(BASE)
+el = res and res["elevenlabs"]
+check("no ELEVENLABS_VI_* settings: no Vietnamese voice (the main voice reads Vietnamese)",
+      el and el["vi"] is None and el["vi_ignored"] == "", el)
+code, res, out = probe({**BASE, "ELEVENLABS_VI_VOICE_ID": "ViVoice_2"})
+el = res and res["elevenlabs"]
+check("only ELEVENLABS_VI_VOICE_ID set: the engine gets the voice, and the main key and model",
+      el and el["vi"] == {"voice_id": "ViVoice_2", "model": "eleven_flash_v2_5", "key_given": True, "same_key": True}, el)
+check("...the description says a Vietnamese voice is on, and shows no id or key",
+      res is not None and res["voice_description"] == "ElevenLabs eleven_flash_v2_5 + Vietnamese voice (eleven_flash_v2_5) (fallback: piper)"
+      and "ViVoice_2" not in res["voice_description"], res and res["voice_description"])
+code, res, out = probe({**BASE, "ELEVENLABS_VI_VOICE_ID": "ViVoice_2", "ELEVENLABS_VI_API_KEY": VI_SECRET,
+                        "ELEVENLABS_VI_MODEL": "eleven_v3"})
+el = res and res["elevenlabs"]
+check("its own key and model reach it, and neither key is in any output",
+      el and el["vi"] == {"voice_id": "ViVoice_2", "model": "eleven_v3", "key_given": True, "same_key": False}
+      and VI_SECRET not in out and SECRET not in out, el)
+code, res, out = probe({**BASE, "ELEVENLABS_VI_VOICE_ID": "bad/id", "ELEVENLABS_VI_MODEL": "no good"})
+el = res and res["elevenlabs"]
+check("a bad VI voice id or model warns by setting name and is dropped, never a crash",
+      el and el["vi"] is None and all(any("[WARNING]" in l and n in l for l in out.splitlines())
+                                      for n in ("ELEVENLABS_VI_VOICE_ID", "ELEVENLABS_VI_MODEL")), out[-400:])
+code, res, out = probe({**BASE, "ELEVENLABS_VI_VOICE_ID": "ViVoice_2", "ELEVENLABS_VI_API_KEY": "sk bad key"})
+el = res and res["elevenlabs"]
+check("a VI key with a space turns the Vietnamese voice off with a warning, and its value is never printed",
+      el and el["vi"] is None and "sk bad key" not in out
+      and any("[WARNING]" in l and "ELEVENLABS_VI_API_KEY" in l for l in out.splitlines()), out[-400:])
+code, res, out = probe({**BASE, "ELEVENLABS_VI_VOICE_ID": "ViVoice_2", "ELEVENLABS_VI_MODEL": "eleven_flash_v2"})
+el = res and res["elevenlabs"]
+check("an English-only VI model is kept out of use, with a warning naming it",
+      el and el["vi"] is None and "eleven_flash_v2" in el["vi_ignored"], el)
+check("...and /voice's description doesn't claim a Vietnamese voice that is ignored",
+      res is not None and "Vietnamese" not in res["voice_description"], res and res["voice_description"])
+
 finish("ALL CONFIG TESTS PASSED")

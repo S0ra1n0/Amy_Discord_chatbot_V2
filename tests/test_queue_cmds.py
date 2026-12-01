@@ -1435,6 +1435,85 @@ try:
     check("...the first one was queued before the stop (the test really stopped mid-line)",
           len(sp.engine.spoken) >= 1, sp.engine.spoken)
 
+    # Vietnamese: one utterance, one language, one voice. Only an engine that says it speaks
+    # Vietnamese is asked; if the first sentence can't be read the short English line is said
+    # instead; a later failure is skipped, never switched to English midway.
+    class _ViEngine(_speech.FakeEngine):
+        def __init__(self, can=True, fail_on=()):
+            super().__init__()
+            self.can, self.fail_on, self.vi_spoken = can, set(fail_on), []
+            self.utterances = []
+
+        def speaks(self, lang):
+            return lang == "en" or (lang == "vi" and self.can)
+
+        def synthesize_lang(self, text, lang, repeating=False, utterance=None):
+            if lang != "vi":
+                return super().synthesize_lang(text, lang, repeating, utterance)
+            self.vi_spoken.append(text)
+            self.utterances.append(utterance)
+            if len(self.vi_spoken) in self.fail_on or not self.can:
+                raise _speech.SpeechUnavailable("no voice can read Vietnamese right now")
+            return b"\x00\x00" * 2400
+
+    VI_TEXT = "Xin chào các bạn. Hôm nay mình sẽ phát nhạc cho bạn nghe nhé."
+    VI_PARTS = _speech.split_sentences(VI_TEXT)
+
+    def speak_vi_engine(engine, reply=VI_TEXT):
+        spk = _speech.Speaker(engine)
+        asyncio.run(spk.start())
+        amy.speaker = spk
+        q, c, gg, _ = tts_setup(7110 + len(engine.vi_spoken), current=None)
+        c.stopped = True
+
+        async def go():
+            await amy.speak_reply(gg, reply)
+            await asyncio.sleep(0.3)
+        asyncio.run(go())
+        return q
+
+    eng_ok = _ViEngine()
+    q = speak_vi_engine(eng_ok)
+    check("a Vietnamese reply is spoken in Vietnamese, every sentence through the Vietnamese path",
+          eng_ok.vi_spoken == VI_PARTS and eng_ok.spoken == [] and bool(q.speech), (eng_ok.vi_spoken, eng_ok.spoken))
+    eng_no = _ViEngine(can=False)
+    q = speak_vi_engine(eng_no)
+    check("an engine that can't read Vietnamese: the short English line, Vietnamese never sent to it",
+          eng_no.vi_spoken == [] and len(eng_no.spoken) == 1 and eng_no.spoken[0] in _vl.LINES["foreign"],
+          (eng_no.vi_spoken, eng_no.spoken))
+    eng_race = _ViEngine(fail_on=(1,))
+    q = speak_vi_engine(eng_race)
+    check("it cooled down between the check and the first sentence: ONE attempt, then the short English line",
+          len(eng_race.vi_spoken) == 1 and len(eng_race.spoken) == 1 and eng_race.spoken[0] in _vl.LINES["foreign"],
+          (eng_race.vi_spoken, eng_race.spoken))
+    eng_late = _ViEngine(fail_on=(2,))
+    q = speak_vi_engine(eng_late, VI_TEXT + " Cảm ơn bạn rất nhiều vì đã lắng nghe mình.")
+    check("a LATER sentence failing is skipped - never switched to English midway",
+          len(eng_late.vi_spoken) == 2 and eng_late.spoken == [] and bool(q.speech), (eng_late.vi_spoken, eng_late.spoken))
+    check("every sentence of one reply carries the SAME utterance object (it pins the voice), a new reply a new one",
+          len(eng_ok.utterances) == 2 and eng_ok.utterances[0] is not None
+          and eng_ok.utterances[0] is eng_ok.utterances[1] and eng_ok.utterances[0].lang == "vi", eng_ok.utterances)
+    eng_en = _ViEngine()
+    q = speak_vi_engine(eng_en, "Sure, it ships on Monday.")
+    check("an English reply never touches the Vietnamese path", eng_en.vi_spoken == [] and eng_en.spoken == ["Sure, it ships on Monday."],
+          (eng_en.vi_spoken, eng_en.spoken))
+    eng_long = _ViEngine()
+    _asked_para = []
+
+    async def _no_paraphrase(system, text, timeout, max_tokens=120):
+        _asked_para.append(text)
+        return "This is an English rewrite."
+
+    _real_para2 = amy.model_manager.paraphrase
+    amy.model_manager.paraphrase = _no_paraphrase
+    try:
+        q = speak_vi_engine(eng_long, " ".join("Đây là câu số %d của một câu trả lời rất dài." % i for i in range(20)))
+    finally:
+        amy.model_manager.paraphrase = _real_para2
+    check("a long Vietnamese reply reaches no paraphrase: its opening and a Vietnamese pointer, all in Vietnamese",
+          _asked_para == [] and bool(eng_long.vi_spoken) and eng_long.spoken == []
+          and any(" ".join(eng_long.vi_spoken).endswith(r) for r in _vl.REST_IN_CHAT_VI), (_asked_para, eng_long.vi_spoken))
+
     # shush() itself
     p, vc, g, it = tts_setup(7102)
     check("shush with nothing to say -> False", amy.shush(g) is False)

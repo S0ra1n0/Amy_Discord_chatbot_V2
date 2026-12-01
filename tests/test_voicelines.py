@@ -162,6 +162,45 @@ check("inline code `a != b` keeps its '!' (cleaned as before, not 'a.= b')",
       V.plan_reply("Use `a != b` here.") == ("read", "Use a!= b here."), V.plan_reply("Use `a != b` here."))
 
 print()
+print("=== Vietnamese replies (D6 change): spoken in Vietnamese only when the engine can ===")
+VI_SHORT = "Hôm nay trời đẹp quá! Bạn có khỏe không?"
+check("vi_ok=False (local voices, cool-down, English-only model) keeps today's short English line",
+      V.plan_reply(VI_SHORT, random.Random(0))[0] == "foreign"
+      and V.plan_reply(VI_SHORT, random.Random(0), vi_ok=False)[0] == "foreign")
+check("vi_ok=True: a short Vietnamese reply is read as written, cleaned and calmed ('!' -> '.')",
+      V.plan_reply(VI_SHORT, vi_ok=True) == ("vi", "Hôm nay trời đẹp quá. Bạn có khỏe không?"),
+      V.plan_reply(VI_SHORT, vi_ok=True))
+VI_LONG = " ".join("Đây là câu số %d của một câu trả lời rất dài." % i for i in range(20))
+kind, text = V.plan_reply(VI_LONG, random.Random(0), vi_ok=True)
+check("a long Vietnamese reply is NOT paraphrased: its opening sentences and a Vietnamese pointer",
+      kind == "vi" and text.startswith("Đây là câu số 0") and any(text.endswith(r) for r in V.REST_IN_CHAT_VI)
+      and not any(r in text for r in V.REST_IN_CHAT) and len(text) <= V.SHORT_REPLY_CHARS + 60, (kind, text))
+check("...the pointer lines are themselves Vietnamese (one language per utterance)",
+      all(speech.is_vietnamese(r) for r in V.REST_IN_CHAT_VI), V.REST_IN_CHAT_VI)
+import unicodedata
+NFD_VI = unicodedata.normalize("NFD", "Dạ, được ạ. Mình rất vui.")
+check("NFD Vietnamese (combining accents) with vi_ok=False is the short English line, never 'read' as English for Piper",
+      V.plan_reply(NFD_VI, random.Random(0))[0] == "foreign", V.plan_reply(NFD_VI, random.Random(0)))
+check("...and with vi_ok=True it is Vietnamese, delivered in NFC",
+      V.plan_reply(NFD_VI, vi_ok=True) == ("vi", "Dạ, được ạ. Mình rất vui."), V.plan_reply(NFD_VI, vi_ok=True))
+check("another language stays on the short English line even when Vietnamese is possible",
+      V.plan_reply("今日はいい天気ですね", random.Random(0), vi_ok=True)[0] == "foreign"
+      and V.plan_reply("Привет, как дела?", random.Random(0), vi_ok=True)[0] == "foreign")
+check("English stays English, with or without Vietnamese possible",
+      V.plan_reply("Sure! It's **4**.", vi_ok=True) == ("read", "Sure. It's 4.")
+      and V.plan_reply("I had Phở at a café today, it was great.", vi_ok=True)[0] == "read")
+check("emoji-only is still nothing", V.plan_reply("\U0001F389", vi_ok=True) == ("nothing", ""))
+
+print()
+print("=== calm_reply on Vietnamese ===")
+check("'!' becomes '.' in Vietnamese too", V.calm_reply("Chào bạn! Mình ở đây!") == "Chào bạn. Mình ở đây.")
+check("a Vietnamese sentence is never taken for English filler (its ASCII skeleton 'anything else' used to match)",
+      V.calm_reply("Mình ổn rồi. Anything else ạ?") == "Mình ổn rồi. Anything else ạ?",
+      V.calm_reply("Mình ổn rồi. Anything else ạ?"))
+check("...while the same English filler still goes", V.calm_reply("Mình ổn rồi. Anything else?") == "Mình ổn rồi.")
+check("Vietnamese text passes through otherwise untouched", V.calm_reply("Bạn muốn nghe bài nào?") == "Bạn muốn nghe bài nào?")
+
+print()
 print("=== fallback_summary ===")
 fb = V.fallback_summary(longer, random.Random(0))
 check("starts with the opening sentence", fb.startswith("This is sentence 0 of a long answer."))

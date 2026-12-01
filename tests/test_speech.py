@@ -78,6 +78,62 @@ for text, want in [
     check("%r -> %s" % (text[:40], want), E(text) is want, E(text))
 
 print()
+print("=== is_vietnamese (letter marks, not a word list) ===")
+import unicodedata
+VI = speech.is_vietnamese
+for text, want in [
+    ("Hôm nay trời đẹp quá, bạn có khỏe không?", True),
+    ("Mình đã thêm bài hát vào hàng chờ.", True),
+    ("Tôi là Amy, rất vui được gặp bạn.", True),
+    ("Mình đang phát Blinding Lights của The Weeknd cho bạn nhé.", True),    # English title inside
+    ("Chào bạn.", True),                                    # strong mark in 1 of 2 words
+    ("I had Phở at a café yesterday, it was great.", False),   # one Vietnamese word in English
+    ("Let's get some Phở tonight.", False),
+    ("I love Phở Bò and Bánh Mì for lunch.", False),        # food names: weak marks + one strong
+    ("What's the weather like today?", False),
+    ("toi thich nghe nhac cung ban", False),                # unaccented Vietnamese: can't be told
+    ("¿Cómo estás? Está bien, gracias, más tarde también.", False),    # Spanish: weak marks only
+    ("Où êtes-vous? Très bien, à bientôt, être là.", False),          # French
+    ("Привет, как дела?", False),
+    ("今日はいい天気ですね", False),
+    ("42", False),
+    ("", False),
+    # other languages that share some Vietnamese letters (review): d-bar, a-breve, dot-below e/o
+    ("Bună ziua, mă bucur să te văd. Ce mai faci astăzi?", False),      # Romanian: ă
+    ("Međutim, đak je došao kući.", False),                              # Croatian: đ
+    ("Ẹ káàárọ̀, ṣé dáadáa ni?", False),                                  # Yoruba: ẹ ọ ṣ with tones
+    ("Dạ, được ạ.", True),                                               # short real replies
+    ("Chào bạn!", True),
+    ("Ừ, mình nghe đây.", True),
+    ("Dạ, được ạ. Mình rất vui.", True),
+    ("Mẹ học bài.", False),                                              # only ẹ/ọ: not decisive
+    ("Xin chào.", False),                                                # documented limits: no decisive mark
+    ("Không sao.", False),
+    ("Vâng.", False),
+]:
+    check("%r -> %s" % (text[:44], want), VI(text) is want, VI(text))
+check("NFD Yoruba/Romanian are not Vietnamese either",
+      not VI(unicodedata.normalize("NFD", "Ẹ káàárọ̀, ṣé dáadáa ni?"))
+      and not VI(unicodedata.normalize("NFD", "Bună ziua, mă bucur să te văd.")))
+check("is_english sees NFD Vietnamese as NOT English (accents as combining marks used to split words and pass)",
+      not speech.is_english(unicodedata.normalize("NFD", "Dạ, được ạ. Mình rất vui.")))
+check("decomposed (NFD) Vietnamese is recognised after NFC",
+      VI(unicodedata.normalize("NFD", "Hôm nay trời đẹp quá, bạn có khỏe không?")))
+check("the mixed Vietnamese-and-English reply is not 'English' either (one voice, not the English path)",
+      VI("Mình đang phát Blinding Lights của The Weeknd cho bạn nhé.")
+      and not speech.is_english("Mình đang phát Blinding Lights của The Weeknd cho bạn nhé."))
+check("a local engine speaks English only; Vietnamese is refused, never fed to it",
+      speech.FakeEngine().speaks("en") and not speech.FakeEngine().speaks("vi"))
+try:
+    speech.FakeEngine().synthesize_lang("Chào bạn.", "vi")
+    refused = False
+except speech.SpeechUnavailable:
+    refused = True
+check("...synthesize_lang('vi') on it raises SpeechUnavailable", refused)
+check("...and synthesize_lang('en') is the usual path",
+      speech.FakeEngine().synthesize_lang("Hello.", "en") == speech.FakeEngine().synthesize("Hello."))
+
+print()
 print("=== split_sentences ===")
 S = speech.split_sentences
 for label, text, want in [

@@ -41,7 +41,8 @@ RATE = 24000
 # Flash v2.5: current, 0.5 credit per character (half of Multilingual v2), about 75-100 ms.
 DEFAULT_MODEL = "eleven_flash_v2_5"
 REQUEST_TIMEOUT = 15.0                      # seconds, for the whole request including the DNS lookup
-MAX_RESPONSE_BYTES = 16 * 1024 * 1024       # ~5.8 minutes of 24 kHz audio; more is a broken reply
+MIN_ATTEMPT_SECONDS = 1.0                   # a second voice isn't tried with less than this left of the budget
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024      # ~5.8 minutes of 24 kHz audio; more is a broken reply
 USER_AGENT = "amy-tts/1"
 
 # How long ElevenLabs is left alone after each kind of failure (seconds). "config" is forever:
@@ -75,17 +76,57 @@ _KEY = re.compile(r"[!-~]+")                    # fullmatch, for the same reason
 # ElevenLabs' older error format; not all are confirmed in the current docs.
 _CONFIG_CODES = ("invalid_api_key", "voice_not_found", "model_not_found", "model_id_does_not_exist")
 _QUOTA_CODES = ("quota_exceeded", "insufficient_credits")
+# Models ElevenLabs documents WITHOUT Vietnamese (https://elevenlabs.io/docs/overview/models):
+# Multilingual v2 has 29 languages and Vietnamese isn't one; Flash v2 and Turbo v2 are English only.
+NO_VIETNAMESE_MODELS = frozenset({
+    "eleven_multilingual_v2", "eleven_multilingual_v1", "eleven_monolingual_v1",
+    "eleven_flash_v2", "eleven_turbo_v2", "eleven_english_sts_v2", "eleven_english_sts_v1"})
 
 
 # ---- Settings (pure; the bot passes the raw values in) -----------------------------------------
-def parse_voice_id(raw: Optional[str]) -> Tuple[str, Optional[str]]:
+def parse_voice_id(raw: Optional[str], name: str = "ELEVENLABS_VOICE_ID") -> Tuple[str, Optional[str]]:
     """ELEVENLABS_VOICE_ID. Blank -> "" (the engine then falls back and warns once)."""
     if raw is None or not raw.strip():
         return "", None
     value = raw.strip()
     if not _ID.fullmatch(value):
-        return "", "ELEVENLABS_VOICE_ID doesn't look like a voice id (letters, digits, - and _ only); ignoring it."
+        return "", f"{name} doesn't look like a voice id (letters, digits, - and _ only); ignoring it."
     return value, None
+
+
+def supports_vietnamese(model: str) -> bool:
+    """
+    Whether `model` can read Vietnamese. ElevenLabs' models page lists Vietnamese for Flash v2.5,
+    Turbo v2.5, Eleven v3 and v4 - not for Multilingual v2 (29 languages, no Vietnamese) nor the
+    English-only Flash v2, Turbo v2 and v1 models. A model not in NO_VIETNAMESE_MODELS is assumed
+    able (a newer one), so a future model isn't refused for being unknown.
+    """
+    return model not in NO_VIETNAMESE_MODELS
+
+
+def parse_vi_settings(voice_raw: Optional[str], key_raw: Optional[str],
+                      model_raw: Optional[str]) -> Tuple[Tuple[str, str, str], List[str]]:
+    """
+    ELEVENLABS_VI_VOICE_ID / _VI_API_KEY / _VI_MODEL -> ((voice_id, api_key, model), problems).
+    Same charset rules as the main ones (fullmatch). A blank key or model is "" = "use the main
+    one" (the engine fills it in). A key or voice id that is set but not usable switches the
+    Vietnamese voice OFF (returns an empty voice id) - sending the main key to a voice that
+    belongs to another account would only get a refusal. Problems never contain a value.
+    """
+    problems: List[str] = []
+    voice, problem = parse_voice_id(voice_raw, "ELEVENLABS_VI_VOICE_ID")
+    if problem:
+        problems.append(problem)
+    key = (key_raw or "").strip()
+    if key and not _KEY.fullmatch(key):
+        problems.append("ELEVENLABS_VI_API_KEY isn't usable (visible ASCII characters only, no spaces); "
+                        "the Vietnamese voice is off.")
+        key, voice = "", ""
+    model = (model_raw or "").strip()
+    if model and not _ID.fullmatch(model):
+        problems.append("ELEVENLABS_VI_MODEL doesn't look like a model id; using ELEVENLABS_MODEL for Vietnamese.")
+        model = ""
+    return (voice, key, model), problems
 
 
 def parse_model(raw: Optional[str]) -> Tuple[str, Optional[str]]:
@@ -139,9 +180,11 @@ def credit_rate(model: str) -> Optional[float]:
     return None
 
 
-def format_elevenlabs(model: str, fallback: str) -> str:
-    """'ElevenLabs eleven_flash_v2_5 (fallback: piper)', for /voice and the log."""
-    return f"ElevenLabs {model} (fallback: {fallback})"
+def format_elevenlabs(model: str, fallback: str, vi_model: str = "") -> str:
+    """'ElevenLabs eleven_flash_v2_5 (fallback: piper)', for /voice and the log. `vi_model` set
+    means a separate Vietnamese voice is configured (its model is shown, never its id or key)."""
+    vi = f" + Vietnamese voice ({vi_model})" if vi_model else ""
+    return f"ElevenLabs {model}{vi} (fallback: {fallback})"
 
 
 # ---- The request and what comes back (pure) -----------------------------------------------------
@@ -404,7 +447,7 @@ class AudioCache:
 
 
 # ---- The engine ---------------------------------------------------------------------------------
-class ElevenLabsEngine(speech.SpeechEngine):
+class ElevenLabsEngine(speech.SpeechEngine, speech.VoiceSlot):
     """
     Text in, 24 kHz 16-bit mono out, from ElevenLabs - or from the fallback engine when it can't.
 
@@ -427,10 +470,20 @@ class ElevenLabsEngine(speech.SpeechEngine):
                  cache: Optional[AudioCache] = None, http: Optional[HttpPost] = None,
                  clock: Callable[[], float] = time.monotonic,
                  timeout: float = REQUEST_TIMEOUT,
-                 fallback_check: Optional[Callable[[], Optional[str]]] = None) -> None:
+                 fallback_check: Optional[Callable[[], Optional[str]]] = None,
+                 vi_voice_id: str = "", vi_api_key: str = "", vi_model: str = "",
+                 vi_slot: Optional[speech.VoiceSlot] = None) -> None:
         self._api_key = api_key
         self.voice_id = voice_id
         self.model = model
+        # Names of the settings behind this voice (for messages), and what speaks when it can't.
+        self._names = ("ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID", "ELEVENLABS_MODEL")
+        self._label = "ElevenLabs"
+        # The Vietnamese slot (speech.VoiceSlot): an ElevenLabs voice built from vi_voice_id below, or
+        # any other VoiceSlot passed as vi_slot (another provider later). The routing uses only the slot interface.
+        self._vi: Optional[speech.VoiceSlot] = vi_slot
+        self._main: Optional[ElevenLabsEngine] = None    # on the Vietnamese voice: the main one
+        self.vi_ignored = ""                             # why a set Vietnamese voice isn't used
         self.fallback_name = fallback
         self._make_fallback = make_fallback
         self._fallback_check = fallback_check    # cheap "is the fallback installed?" test, run at load
@@ -459,16 +512,42 @@ class ElevenLabsEngine(speech.SpeechEngine):
         self.successes = 0
         self.cache_hits = 0
         self.fallback_lines = 0
+        if vi_voice_id and vi_slot is None:
+            # The Vietnamese voice is a second, voice-only engine of this class: its own key, voice,
+            # model, cool-down and counters, and no fallback of its own (the main voice and then the
+            # "short English line" stand in). It shares this engine's HTTP layer and clock.
+            vi_key, vi_model_id = vi_api_key or api_key, vi_model or model
+            if not supports_vietnamese(vi_model_id):
+                which = "ELEVENLABS_VI_MODEL" if vi_model else "ELEVENLABS_MODEL (ELEVENLABS_VI_MODEL is blank)"
+                self.vi_ignored = f"{which} is {vi_model_id}, which can't read Vietnamese"
+            else:
+                vi = ElevenLabsEngine(vi_key, vi_voice_id, model=vi_model_id, fallback=fallback,
+                                      cache=cache, timeout=timeout,
+                                      http=lambda u, h, b, t: self._http(u, h, b, t),
+                                      clock=lambda: self._clock())
+                vi._names = ("ELEVENLABS_VI_API_KEY or ELEVENLABS_API_KEY", "ELEVENLABS_VI_VOICE_ID",
+                             "ELEVENLABS_VI_MODEL or ELEVENLABS_MODEL")
+                vi._label = "ElevenLabs Vietnamese voice"
+                vi._main = self
+                self._vi = vi
 
     def __repr__(self) -> str:                    # never shows the key
         return f"ElevenLabsEngine(model={self.model!r}, fallback={self.fallback_name!r})"
 
+    def _stand_in(self) -> str:
+        """Who speaks a line this voice can't: the fallback engine, or for the Vietnamese voice the main voice."""
+        return "the main voice" if self._main is not None else self.fallback_name
+
     # -- lifecycle ----
+    def _check_settings(self) -> None:
+        self.missing = [n for n, ok in ((self._names[0], bool(_KEY.fullmatch(self._api_key))),
+                                        (self._names[1], bool(_ID.fullmatch(self.voice_id)))) if not ok]
+
     def load(self) -> None:
         self._closed = False
         self._fallback_error, self._fallback_retry_at, self._fallback_failures = None, 0.0, 0   # a stale failure isn't news
-        self.missing = [n for n, ok in (("ELEVENLABS_API_KEY", bool(_KEY.fullmatch(self._api_key))),
-                                        ("ELEVENLABS_VOICE_ID", bool(_ID.fullmatch(self.voice_id)))) if not ok]
+        self._check_settings()
+        self._load_vietnamese()
         if self.missing:
             log.warning(f"{' and '.join(self.missing)} not set (or not usable) in .env - "
                         f"Amy will speak with the {self.fallback_name} fallback voice instead of ElevenLabs")
@@ -482,8 +561,29 @@ class ElevenLabsEngine(speech.SpeechEngine):
                             "if ElevenLabs fails, those lines will not be spoken")
         self._loaded = True
 
+    def _load_vietnamese(self) -> None:
+        """Set up the Vietnamese voice and say, once, what Vietnamese will sound like. Names settings, never values."""
+        vi = self._vi
+        if self.vi_ignored:
+            log.warning(f"ElevenLabs Vietnamese voice not used: {self.vi_ignored}; set ELEVENLABS_VI_MODEL "
+                        "to a model with Vietnamese (the docs list eleven_flash_v2_5 and eleven_v3)")
+        unusable = vi is None
+        if isinstance(vi, ElevenLabsEngine):         # another provider's slot sets itself up
+            vi._closed, vi._loaded = False, True
+            vi._check_settings()
+            unusable = bool(vi.missing)
+            if vi.missing:
+                log.warning(f"{' and '.join(vi.missing)} not usable in .env - the main voice reads Vietnamese instead")
+            else:
+                log.info(f"ElevenLabs Vietnamese voice configured ({vi.model})")
+        if not supports_vietnamese(self.model) and unusable and not self.vi_ignored:
+            log.info(f"The main ElevenLabs model ({self.model}) can't read Vietnamese and no Vietnamese voice is "
+                     "usable: Vietnamese replies get a short English line instead")
+
     def close(self) -> None:
-        with self._lock:                            # never between _fallback_engine's check and its assignment
+        if self._vi is not None:
+            self._vi.close()
+        with self._lock:                           # never between _fallback_engine's check and its assignment
             self._closed = True
             self._loaded = False
             fallback, self._fallback = self._fallback, None
@@ -540,23 +640,130 @@ class ElevenLabsEngine(speech.SpeechEngine):
         text = text.strip()
         if not text:
             return b""
-        if not self.missing:
-            key = cache_key(self.voice_id, self.model, self.voice_settings, text)
-            cached = self.cache.get(key) if self.cache else None
-            if cached:
-                self.cache_hits += 1
-                return cached
-            if self._may_try():
-                try:
-                    pcm = self._fetch(text)
-                except _Refused as e:
-                    self._note_failure(e)
-                else:
-                    self._note_success(len(text))
-                    if repeating and self.cache:
-                        self.cache.put(key, pcm)
-                    return pcm
+        pcm = self._try_voice(text, repeating)
+        if pcm is not None:
+            return pcm
         return self._speak_fallback(text)
+
+    def _try_voice(self, text: str, repeating: bool, timeout: Optional[float] = None,
+                   lang: str = "en") -> Optional[bytes]:
+        """
+        This voice only: the replay cache, then ElevenLabs unless cooling down. None = it couldn't.
+        `timeout` caps this one request (default: the engine's own); `lang` only shapes the log advice.
+        """
+        if self.missing:
+            return None
+        key = cache_key(self.voice_id, self.model, self.voice_settings, text)
+        cached = self.cache.get(key) if self.cache else None
+        if cached:
+            self.cache_hits += 1
+            return cached
+        if self._may_try():
+            try:
+                pcm = self._fetch(text, timeout)
+            except _Refused as e:
+                self._note_failure(e, lang)
+                self._share_failure(e)
+            else:
+                self._note_success(len(text))
+                if repeating and self.cache:
+                    self.cache.put(key, pcm)
+                return pcm
+        return None
+
+    # -- Vietnamese ----
+    def _cooling(self) -> bool:
+        until = self._until                         # read once: the speech thread may clear it meanwhile
+        return until is not None and self._clock() < until
+
+    # The VoiceSlot interface, for when this engine is used AS the Vietnamese slot (voice-only).
+    def available(self) -> bool:
+        return self._loaded and not self._closed and not self.missing and not self._cooling()
+
+    def try_speak(self, text: str, repeating: bool = False,
+                  timeout: Optional[float] = None) -> Optional[bytes]:
+        return self._try_voice(text, repeating, timeout, "vi")
+
+    def status(self) -> str:
+        if self.missing:
+            return f"own voice not usable ({' and '.join(self.missing)} not set)"
+        rate = credit_rate(self.model)
+        credits = f", about {round(self.chars_sent * rate):,} credits" if rate is not None else ""
+        return f"own voice, {self.chars_sent:,} characters sent{credits}; {self.state()}"
+
+    def _vi_voices(self) -> List[speech.VoiceSlot]:
+        """The voices that could read Vietnamese right now, best first: the Vietnamese slot, then the main voice."""
+        voices: List[speech.VoiceSlot] = []
+        vi = self._vi
+        if vi is not None and vi.available():
+            voices.append(vi)
+        if supports_vietnamese(self.model) and not self.missing and not self._cooling():
+            voices.append(self)
+        return voices
+
+    def speaks(self, lang: str) -> bool:
+        if lang == "en":
+            return True                             # the fallback covers English whatever happens
+        return lang == "vi" and self._loaded and not self._closed and bool(self._vi_voices())
+
+    def synthesize_lang(self, text: str, lang: str, repeating: bool = False,
+                        utterance: Optional[speech.Utterance] = None) -> bytes:
+        """
+        Vietnamese: ONE voice per utterance. The first sentence tries the voices in order (the
+        Vietnamese slot, then the main voice) - nothing has been heard yet, so failing over is fine -
+        within a single REQUEST_TIMEOUT budget in total, and the voice that gets audio is pinned in
+        `utterance`. Every later sentence goes to that voice only; if it fails the sentence is
+        refused (skipped by the caller), never handed to another voice. Piper and Kokoro are never
+        asked: they can't read Vietnamese.
+        """
+        if lang != "vi":
+            return super().synthesize_lang(text, lang, repeating, utterance)
+        if not self._loaded or self._closed:
+            raise speech.SpeechUnavailable("ElevenLabs isn't loaded")
+        text = text.strip()
+        if not text:
+            return b""
+        pinned = utterance.voice if utterance is not None else None
+        if pinned is not None:
+            voices: List[speech.VoiceSlot] = [pinned] if isinstance(pinned, speech.VoiceSlot) else []
+        else:
+            voices = self._vi_voices()
+        deadline = self._clock() + self.timeout
+        for i, voice in enumerate(voices):
+            left = deadline - self._clock()
+            if i > 0 and left < MIN_ATTEMPT_SECONDS:
+                break                                # the time went on the first voice: say the English line
+            pcm = voice.try_speak(text, repeating, left if i > 0 else None)
+            if pcm is not None:
+                if utterance is not None and pinned is None:
+                    utterance.voice = voice
+                return pcm if voice.rate == RATE else speech.resample_mono(pcm, voice.rate, RATE)
+        raise speech.SpeechUnavailable("no ElevenLabs voice can read Vietnamese right now")
+
+    def _share_failure(self, e: _Refused) -> None:
+        """
+        A refusal that is about the KEY applies to the other voice too when both use the same one:
+        credits and the request rate belong to the account, and a refused key is refused
+        everywhere. A refused voice id or model (404 and the like) is this voice's own business.
+        """
+        other = self._main if self._main is not None else self._vi
+        if not isinstance(other, ElevenLabsEngine) or other._api_key != self._api_key:
+            return                                  # another provider's slot has its own account
+        # A bare 402 (no credits code) can be a plan refusing THIS voice (a Library voice), not an
+        # empty account: only a body that says credits are used up is shared.
+        code = e.sig.split(":", 1)[1] if ":" in e.sig else ""
+        if ((e.kind == "quota" and code in _QUOTA_CODES) or e.kind == "rate"
+                or (e.kind == "config" and e.sig.startswith("401:"))):
+            other._adopt(e.kind, self._until, self._cool_kind)
+
+    def _adopt(self, kind: str, until: Optional[float], cool_kind: str) -> None:
+        """Take over a cool-down the other voice just found out about (same key), without a request of our own."""
+        if until is None:
+            return
+        if self._until is None or until > self._until:
+            self._until, self._cool_kind = until, cool_kind
+        self._unhealthy = kind
+        log.debug(f"{self._label} paused too: it shares a key with the other voice")
 
     def _may_try(self) -> bool:
         until = self._until
@@ -567,12 +774,13 @@ class ElevenLabsEngine(speech.SpeechEngine):
         self._until = None                          # the cool-down is over: try once more
         return True
 
-    def _fetch(self, text: str) -> bytes:
-        """One request. Returns the audio, or raises _Refused with a reason that is safe to log."""
+    def _fetch(self, text: str, timeout: Optional[float] = None) -> bytes:
+        """One request (at most `timeout` seconds, default the engine's). Returns the audio, or raises _Refused with a reason that is safe to log."""
         self.attempts += 1
         try:
             status, body, ctype = self._http(request_url(self.voice_id), request_headers(self._api_key),
-                                             request_body(text, self.model, self.voice_settings), self.timeout)
+                                             request_body(text, self.model, self.voice_settings),
+                                             self.timeout if timeout is None else timeout)
         except (OSError, ValueError, http.client.HTTPException) as e:
             # Only the type: a ValueError from http.client quotes the offending header value (the key).
             what = "no answer in time" if isinstance(e, TimeoutError) else f"network error ({type(e).__name__})"
@@ -593,7 +801,7 @@ class ElevenLabsEngine(speech.SpeechEngine):
         return pcm
 
     # -- failure and recovery bookkeeping ----
-    def _note_failure(self, e: _Refused) -> None:
+    def _note_failure(self, e: _Refused, lang: str = "en") -> None:
         cooldown = COOLDOWNS[e.kind]
         if e.kind == "transient":                   # 30 s, 60 s, 120 s ... up to 10 minutes
             self._transient_streak += 1
@@ -612,8 +820,10 @@ class ElevenLabsEngine(speech.SpeechEngine):
         self._cool_kind = e.kind
         if cooldown > 0:
             self._until = FOREVER if cooldown == FOREVER else self._clock() + cooldown
-        fb = self.fallback_name
-        advice = {"config": f" - check ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID and ELEVENLABS_MODEL; using {fb} until Amy restarts",
+        fb = self._stand_in()
+        if lang == "vi" and self._main is None:     # Vietnamese is never given to the fallback engine
+            fb = f"{fb} (a short English line for Vietnamese)"
+        advice = {"config": f" - check {self._names[0]}, {self._names[1]} and {self._names[2]}; using {fb} until Amy restarts",
                   "quota": f" - credits used up; using {fb} for the next hour",
                   "rate": f" - too many requests; using {fb} for a minute",
                   "transient": f" - using {fb} for the next {cooldown:.0f} seconds",
@@ -626,7 +836,7 @@ class ElevenLabsEngine(speech.SpeechEngine):
         else:
             level = logging.INFO if cooldown >= QUOTA_COOLDOWN else logging.DEBUG
         self._unhealthy = e.kind
-        log.log(level, f"ElevenLabs refused a line ({e.why}){advice}")
+        log.log(level, f"{self._label} refused a line ({e.why}){advice}")
 
     def _note_success(self, chars: int) -> None:
         self.chars_sent += chars
@@ -635,24 +845,41 @@ class ElevenLabsEngine(speech.SpeechEngine):
         self._transient_streak, self._request_streak, self._last_sig = 0, 0, ""
         if self._unhealthy:
             self._unhealthy = ""
-            log.info("ElevenLabs is working again")
+            log.info(f"{self._label} is working again")
         if self.successes % LOG_USAGE_EVERY == 0:
-            log.info(self.status_line())
+            log.info(self.status_line() if self._main is None else f"{self._label}: {self.status_line()}")
 
     # -- visibility ----
     def state(self) -> str:
         """'working', or why the fallback is speaking."""
+        lead = f"using {self._stand_in()}" if self._main is None else "paused"
         if self.missing:
-            return f"using {self.fallback_name}: {' and '.join(self.missing)} not set"
+            return f"{lead}: {' and '.join(self.missing)} not set"
         until = self._until                         # read once: the speech thread may clear it meanwhile
         if until is not None:
             if until == FOREVER:
-                return f"using {self.fallback_name} until restart (key or voice refused)"
+                return f"{lead} until restart (key or voice refused)"
             left = until - self._clock()
             if left > 0:
                 why = "credits used up" if self._cool_kind == "quota" else "paused after an error"
-                return f"using {self.fallback_name} for ~{max(1, round(left / 60))} more min ({why})"
+                return f"{lead} for ~{max(1, round(left / 60))} more min ({why})"
         return "working"
+
+    def vi_status(self) -> str:
+        """
+        Who reads Vietnamese, for /voice. Counts are per voice: the own Vietnamese voice has its
+        own characters and credit estimate; the main voice's line (status_line) also counts the
+        Vietnamese it reads.
+        """
+        vi = self._vi
+        instead = ("the main voice reads it" if supports_vietnamese(self.model)
+                   else f"short English line, {self.model} can't read Vietnamese")
+        if self.vi_ignored:
+            return f"own voice not used ({self.vi_ignored}); {instead}"
+        if vi is None:
+            return "no own voice set; " + instead
+        line = vi.status()                           # the slot describes itself, counts included
+        return line if vi.available() else f"{line} ({instead} meanwhile)"
 
     def status_line(self) -> str:
         rate = credit_rate(self.model)

@@ -118,6 +118,12 @@ def _report(amy):
                         "settings": amy.speaker.engine.voice_settings,
                         "key_given": bool(amy.speaker.engine._api_key),
                         "has_cache": amy.speaker.engine.cache is not None,
+                        "vi": ({"voice_id": amy.speaker.engine._vi.voice_id,
+                                "model": amy.speaker.engine._vi.model,
+                                "key_given": bool(amy.speaker.engine._vi._api_key),
+                                "same_key": amy.speaker.engine._vi._api_key == amy.speaker.engine._api_key}
+                               if amy.speaker.engine._vi is not None else None),
+                        "vi_ignored": amy.speaker.engine.vi_ignored,
                         "fallback_made": amy.speaker.engine._fallback is not None,
                         "fallback_kind": type(amy.speaker.engine._make_fallback()).__name__
                         if amy.speaker.engine._make_fallback else None}
