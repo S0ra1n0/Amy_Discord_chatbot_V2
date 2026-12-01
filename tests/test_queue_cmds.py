@@ -1115,7 +1115,7 @@ import voicelines as _vl
 
 _said = []
 _real = {k: getattr(amy, k) for k in ("speak", "can_speak", "say_goodbye", "_speak_sentences")}
-amy.speak = lambda guild, text: _said.append(text)
+amy.speak = lambda guild, text, repeating=False: _said.append(text)
 amy.can_speak = lambda guild: True
 
 
@@ -1268,14 +1268,14 @@ try:
     p, it = setup(USER, "userA", [])
     _goodbyes = []
 
-    async def _quick(guild, sentences):
+    async def _quick(guild, sentences, repeating=False):
         _goodbyes.extend(sentences)
 
     amy._speak_sentences = _quick
     asyncio.run(amy.say_goodbye(it.guild))
     check("/leave says goodbye", len(_goodbyes) == 1 and _goodbyes[0] in _vl.LINES["leave"], _goodbyes)
 
-    async def _stuck(guild, sentences):
+    async def _stuck(guild, sentences, repeating=False):
         await asyncio.sleep(5)
 
     amy._speak_sentences = _stuck

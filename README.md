@@ -647,7 +647,7 @@ naming it, without printing either value.
 - `AMY_LOG_FILE` is Amy's log file, `amy.log` by default. Everything the console shows at INFO and above is also written there with a timestamp, and it rotates at about 1MB, keeping 5 old files (`amy.log.1` … `amy.log.5`), so a problem overnight leaves a trace after the console window has closed. The console's DEBUG lines — which include the text of every chat message — are deliberately **not** written to the file. Set it blank to turn the file off.
 - `FFMPEG_PATH` is optional. Leave it blank to find FFmpeg on PATH; set it to the full path of `ffmpeg.exe` if PATH isn't picking it up (see Step 6).
 - `MUSIC_DIR` is optional and blank by default, which **disables local file playback**. Set it to a music folder to let `/play` read files from there. Only that folder is reachable.
-- `TTS`, `TTS_ENGINE`, `AMY_VOICE`, `TTS_SPEED`, `PIPER_VOICE`, `PIPER_LENGTH`, `PIPER_PITCH`, `PIPER_SOFT`, `TTS_THREADS`, `DUCK_LEVEL`, `VOICE_LEVEL` control Amy's voice in calls — off by default; see [Amy's voice (optional)](#amys-voice-optional).
+- `TTS`, `TTS_ENGINE`, `AMY_VOICE`, `TTS_SPEED`, `PIPER_VOICE`, `PIPER_LENGTH`, `PIPER_PITCH`, `PIPER_SOFT`, `TTS_THREADS`, `DUCK_LEVEL`, `VOICE_LEVEL` and the optional `ELEVENLABS_*` lines (`ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL`, `ELEVENLABS_FALLBACK`, `ELEVENLABS_STABILITY`, `ELEVENLABS_SIMILARITY`, `ELEVENLABS_SPEED`) control Amy's voice in calls — off by default; see [Amy's voice (optional)](#amys-voice-optional).
 
 ### Step 5: Enable the privileged intents: Server Members, Message Content, Presence (required)
 
@@ -777,6 +777,27 @@ Then, in `.env`, keep `TTS=on` and add `TTS_ENGINE=piper`, and restart. To go ba
 - **Piper runs in its own process.** Amy does not load Piper herself: when the voice loads she starts a small program, `piper_worker.py` (Amy's own MIT code), which loads Piper and the voice and does the speaking; Amy sends it a sentence over a pipe and gets the audio back. If the worker crashes or hangs (30 seconds without an answer) Amy replaces it and says that sentence again, once; if that fails too she skips the sentence and carries on. It is stopped when Amy shuts down, and it stops by itself if Amy is killed (on Windows even in the middle of a sentence, because Amy ties it to her own process; elsewhere the pipe closing or the worker watching its parent does it). The worker is started without Amy's secrets (such as the Discord token). A restart takes a few seconds, logged in `amy.log` as "Piper: the worker failed ... restarting it". Speed is the same as before (about 0.3 seconds a sentence including the FFmpeg step).
 - **Licences:** the Piper program (`piper-tts`) is **GPL-3.0**, while Amy is MIT. That is why it is a separate, optional install, and why Amy never imports it: only the separate `piper_worker.py` process does, which keeps the GPL code at arm's length. It isn't bundled and isn't in `requirements.txt` (this is information, not legal advice). The cori voice was trained on public-domain LibriVox recordings (its model card says so) and is published in the MIT-licensed `rhasspy/piper-voices` collection.
 
+#### ElevenLabs voice (optional)
+
+Amy can speak with a voice you made in [ElevenLabs](https://elevenlabs.io) (for example one from Voice Design) instead of Kokoro or Piper. It is online and paid by credit, so it is opt-in and always backed by a local voice. Nothing changes for anyone who doesn't set it.
+
+Add these lines to `.env` (see `.env.example`) and restart, with `TTS=on`:
+
+- `TTS_ENGINE=elevenlabs`
+- `ELEVENLABS_API_KEY=` your key from ElevenLabs' API keys page. **It is a secret: keep it only in your own `.env`.** Amy never logs it, and it is kept out of the Piper worker's environment.
+- `ELEVENLABS_VOICE_ID=` the voice's id (letters, digits, `-` and `_`), not its name. For a voice you made with Voice Design, save it to your library first (the Voice Design page offers to add the voice you picked). Then open ElevenLabs' **Voices** page, find the voice, and copy its voice ID from its menu or details. The API key also needs permission for text-to-speech.
+- `ELEVENLABS_MODEL=` optional; blank means `eleven_flash_v2_5`. Flash and Turbo models cost 0.5 credit per character, Multilingual v2 costs 1 (ElevenLabs' help center; other models' rates aren't published in the docs I could check, so Amy shows a credit estimate only for the families above).
+- `ELEVENLABS_FALLBACK=` `piper` (the default) or `kokoro`: who speaks when ElevenLabs can't. It must be installed (`requirements-piper.txt` / `requirements-tts.txt`); it is only started when first needed.
+- `ELEVENLABS_STABILITY`, `ELEVENLABS_SIMILARITY` (0 to 1) and `ELEVENLABS_SPEED` (0.7 to 1.2): optional, blank by default so the voice keeps the settings it was designed with.
+
+**Cost.** Every character of what Amy says costs credits (the Starter plan has about 30,000 a month, which is roughly 60,000 characters on Flash). Amy keeps a small cache in `tts_cache/` (200 lines or 50 MB, oldest deleted first, Git ignored) of her own fixed lines - music confirmations, "Up next", hello and goodbye - so repeating one is free. Chat replies and `/say` text are never saved there. Only characters of requests that succeeded are counted (a request abandoned at the time limit may still be billed by ElevenLabs and isn't counted). `/voice` shows the characters sent since the last start, a credit estimate, and whether she is using the fallback; the log notes the count every 25 requests. Delete `tts_cache/` any time.
+
+**Fallback.** If the key or voice id is missing or unusable (a key with a space, a line break or a curly quote counts as unusable), she logs one warning naming the setting and uses the fallback voice. At start-up she also checks, without starting anything, that the fallback is installed, and warns by setting name if it is not. If a request fails (no network, no answer within 15 seconds in total, a server error, a reply that isn't audio), that sentence is spoken by the fallback and ElevenLabs is left alone for 30 seconds, then 1, 2, 4... up to 10 minutes while it keeps failing. If credits run out she uses the fallback for an hour and then tries again; if the key, voice or model is refused, she uses the fallback until you restart; the same other error twice in a row pauses ElevenLabs for 5 minutes. Each is logged once, not on every line. She doesn't go silent because ElevenLabs is down, as long as the fallback voice is installed (a fallback that failed to start is tried again a minute later, then 2, 4... up to 10 minutes). The fallback's own tuning (Piper's pitch shift and voice EQ) is never applied to ElevenLabs audio.
+
+**Privacy.** The text of what Amy says out loud (chat replies, `/say`, music lines) is sent to ElevenLabs, along with your key. Audio from the voice call is never sent anywhere. On your own disk, `tts_cache/` keeps the audio of her fixed lines (confirmations, which include song titles, "Up next", hello and goodbye), named by a hash; chat replies and `/say` are not kept. Delete the folder any time. ElevenLabs keeps request history under your account unless your plan allows turning that off.
+
+**Licence.** ElevenLabs' Prohibited Use Policy does not allow using its output to train or tune any model, so this engine only plays the audio. The cache is for replay and nothing reads it for any other purpose; never put ElevenLabs audio into a voice-training or tuning dataset (this is information, not legal advice; check ElevenLabs' current terms for your plan, including whether commercial use is covered).
+
 ## Project Structure
 
 ```
@@ -796,6 +817,7 @@ Amy_chatbot_V2/
 ├── logs.py                 # Logging: the console, plus a rotating amy.log
 ├── speech.py               # Amy's voice: text clean-up, speech engines (optional)
 ├── piper_worker.py         # Runs Piper in its own process, talking to Amy over a pipe (optional)
+├── elevenlabs_tts.py       # The optional ElevenLabs voice: one HTTPS request per sentence, fallback, replay cache
 ├── mixer.py                # Mixes her voice over the music, lowering it while she talks
 ├── voicelines.py           # What she says out loud: spoken replies, music confirmations, "up next"
 ├── commands_help.py        # Help command text
@@ -813,6 +835,7 @@ Amy_chatbot_V2/
 ├── amy.log                 # Rotating log file, auto-created (Git ignored)
 ├── kokoro_model/           # Voice model from `python speech.py download` (Git ignored)
 ├── piper_model/            # Piper voice from `python speech.py download-piper` (Git ignored)
+├── tts_cache/              # ElevenLabs lines kept for replay, auto-created (Git ignored)
 ├── .venv/                  # Virtual environment (Git ignored)
 ├── .vscode/                # Editor settings, points at .venv (Git ignored)
 ├── .env                    # Environment variables (Git ignored)
@@ -832,7 +855,7 @@ python tests/run_tests.py             # offline suites only (~27s)
 python tests/run_tests.py --all       # + network and live-Discord checks
 ```
 
-33 suites (25 offline, 7 network, 1 live) covering queue logic, speech text handling, voice mixing, spoken lines, voice permissions, embed limits, the `MUSIC_DIR` sandbox, database migrations,
+34 suites (26 offline, 7 network, 1 live) covering queue logic, speech text handling, voice mixing, spoken lines, voice permissions, embed limits, the `MUSIC_DIR` sandbox, database migrations,
 and a docs audit that fails if a command is missing from the help text or this README, or if the suite counts stated here drift from `tests/run_tests.py`.
 Line endings: the repo is LF everywhere (`.gitattributes`: `* text=auto eol=lf`), so commits carry no "LF will be replaced by CRLF" warnings; editors on Windows should keep LF.
 Offline suites need no network, no Discord token and no `.env` — they run on a fresh clone,

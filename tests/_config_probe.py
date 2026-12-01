@@ -39,7 +39,9 @@ PROJ = os.path.dirname(HERE)
 SCRUBBED = ("HISTORY_LIMIT", "DB_PRUNE_DAYS", "WEB_SEARCH", "OLLAMA_THINK", "OLLAMA_KEEP_ALIVE",
             "DISCORD_TOKEN", "TTS", "AMY_VOICE", "TTS_SPEED", "TTS_THREADS", "DUCK_LEVEL",
             "VOICE_LEVEL", "TTS_ENGINE", "PIPER_VOICE", "PIPER_LENGTH", "PIPER_PITCH",
-            "PIPER_SOFT")
+            "PIPER_SOFT", "ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID", "ELEVENLABS_MODEL",
+            "ELEVENLABS_FALLBACK", "ELEVENLABS_STABILITY", "ELEVENLABS_SIMILARITY",
+            "ELEVENLABS_SPEED")
 REPLY = "PROBE_REPLY "
 _worker = None
 
@@ -111,6 +113,15 @@ def _report(amy):
                              "model_path": amy.speaker.engine.model_path,
                              "ffmpeg_given": bool(amy.speaker.engine.ffmpeg)}
                             if amy.speaker is not None and amy.speaker.engine.name == "Piper" else None),
+        "elevenlabs": ({"model": amy.speaker.engine.model, "voice_id": amy.speaker.engine.voice_id,
+                        "fallback": amy.speaker.engine.fallback_name,
+                        "settings": amy.speaker.engine.voice_settings,
+                        "key_given": bool(amy.speaker.engine._api_key),
+                        "has_cache": amy.speaker.engine.cache is not None,
+                        "fallback_made": amy.speaker.engine._fallback is not None,
+                        "fallback_kind": type(amy.speaker.engine._make_fallback()).__name__
+                        if amy.speaker.engine._make_fallback else None}
+                       if amy.speaker is not None and amy.speaker.engine.name == "ElevenLabs" else None),
         "voice_description": amy.describe_voice(),
         "voice_enabled": amy.voice_enabled,
         "speaker_level": amy.speaker.level if amy.speaker is not None else None,

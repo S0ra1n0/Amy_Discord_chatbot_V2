@@ -45,6 +45,7 @@ OFFLINE = [
     "test_failure_logging.py",
     "test_speech.py",
     "test_piper_worker.py",
+    "test_elevenlabs.py",
     "test_mixer.py",
     "test_voicelines.py",
     "test_docs_audit.py",

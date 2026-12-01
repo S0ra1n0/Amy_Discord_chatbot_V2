@@ -25,8 +25,9 @@ one guards against.
 | `logs.py` | Logging setup: console plus a rotating file, and `log_failure` for boundary catch-alls | **nothing external** |
 | `mixer.py` | `SpeechQueue` and `Mixer`: Amy's voice mixed over the music, with ducking and the hold-music mode | discord |
 | `voicelines.py` | What Amy says out loud: confirmation phrasings, speakable titles and times, how a chat reply becomes speech, the paraphrase prompt | llm, speech (both pure) |
-| `speech.py` | Amy's voice: text clean-up, English check, sentence splitting, voice recipes, audio framing, the swappable engines (Kokoro, Piper) and the `Speaker` | Kokoro/PyTorch **only when loaded**; Piper never (it runs in `piper_worker.py`'s process) |
+| `speech.py` | Amy's voice: text clean-up, English check, sentence splitting, voice recipes, audio framing, the swappable engines (Kokoro, Piper; ElevenLabs lives in `elevenlabs_tts.py`) and the `Speaker` | Kokoro/PyTorch **only when loaded**; Piper never (it runs in `piper_worker.py`'s process) |
 | `piper_worker.py` | Piper as its own process: loads the voice, answers one JSON line per sentence on stdin with a length-prefixed PCM frame on stdout, exits when stdin closes. Never imported by Amy; started by `PiperEngine` | piper, onnxruntime (its own process); **no Amy module** |
+| `elevenlabs_tts.py` | The optional ElevenLabs engine: settings parsing, the request and error classification, the replay cache (`AudioCache`) and `ElevenLabsEngine` with its fallback and cool-downs. Playback only. One HTTPS POST with the standard library, no SDK | speech, config (both pure) |
 | `database.py` | SQLite: history, bot-wide and per-server settings (with a cached flag lookup), voice channels, queue snapshots, schema migrations | sqlite3 |
 | `commands_help.py` | `/help` text | — |
 
@@ -132,6 +133,67 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   capitalised word before "Feat." ("a Great Feat. Next...") is read as a credit, and lower-case
   artists ("feat. bbno$") or "Song 2 feat. X" are left as "feat". The engine's output is at the voice's own rate (22.05 kHz);
   `to_discord_frames` resamples it like any other.
+- **ElevenLabs is a third, optional, online engine, and its audio is PLAYBACK ONLY - never training
+  data.** `TTS_ENGINE=elevenlabs` (Kokoro stays the default). ElevenLabs' Prohibited Use Policy
+  (section 12) forbids using its output to train or tune any model, so `ElevenLabsEngine` only
+  fetches audio and plays it: nothing from it may be written into a dataset or fed to Piper/Kokoro
+  tuning, no tool in `tools/` may read `tts_cache/` or import `elevenlabs_tts` (`test_elevenlabs.py`
+  checks), and the only thing it writes is the replay cache below. The engine is one HTTPS POST
+  (`urllib_post`; no SDK, no new dependency) to the fixed host `api.elevenlabs.io`, asking for raw
+  `pcm_24000` so nothing is decoded and the rate matches Kokoro's. It sends only Amy's sentence and
+  the model id (plus `voice_settings` when some were chosen). The key travels only in the
+  `xi-api-key` header; it is never logged, never in an exception message (failures log the status
+  and ElevenLabs' short error code, nothing else), and `piper_worker_env` strips it
+  (`ELEVENLABS_API_KEY` matches the secret-name rule). Redirects are never followed (urllib would
+  resend the header). The 15 s limit covers the whole call, DNS included: `urllib_post` runs the
+  request on a helper thread it stops waiting for; each socket operation there may use the whole
+  limit, because the endpoint sends its headers only once the entire sentence is generated, and the
+  thread's own deadline ends it. A request abandoned at the limit may still be billed and isn't
+  counted. A 200 is refused only when its Content-Type is clearly not audio (`is_audio_reply`:
+  `text/*`, JSON; octet-stream or no type is played, as the real type for raw PCM isn't confirmed;
+  the first type seen is logged once at DEBUG) - a transient failure, neither played nor cached.
+  `close()` and the hand-over in `_fallback_engine` share a small lock (never held across the
+  fallback's `load()`), so a `close()` can't land between the closed-check and the assignment and
+  orphan a worker. `load()` clears any remembered fallback failure. A key that isn't visible ASCII (`_KEY`) is unusable at `load()`, because http.client's
+  ValueError for a bad header quotes the header value; `_fetch` also catches ValueError and
+  `HTTPException` and logs only the exception's type. Settings are parsed
+  in the bot with `elevenlabs_tts.parse_*`; the module reads no environment itself.
+- **ElevenLabs is meant never to leave Amy silent, and never loops on a failure.** Per sentence
+  the order is: replay cache, ElevenLabs (unless cooling down), then the fallback engine
+  (`ELEVENLABS_FALLBACK`, Piper by default). `classify_response` sorts a failure into a kind and
+  `COOLDOWNS` says how long ElevenLabs is left alone: `quota` (402, or `quota_exceeded` /
+  `insufficient_credits` in the body, whatever the status - ElevenLabs has sent it under 401) one
+  hour; `config` (401/403/404, or a body code in `_CONFIG_CODES`: the key, voice or model is
+  refused) until restart; `rate` (429) one minute; `transient` (5xx, timeout, network, an empty or
+  non-audio reply) 30 seconds, doubling on each repeat up to `TRANSIENT_MAX` and reset by a
+  success, so a dead network neither makes every line wait out the 15 s timeout nor is probed
+  every 30 s all night; `request` (any other 4xx) none - until the same status and code repeats
+  twice in a row, then `REQUEST_REPEAT_COOLDOWN` (a typo'd model would otherwise cost a round trip
+  per line). The first failure of a kind logs at WARNING; the same kind again is INFO after a long
+  cool-down and DEBUG otherwise; recovery logs once. `load()` runs a cheap installed-check on the
+  fallback (`speech.piper_install_problem` / `kokoro_install_problem`: files and `find_spec`,
+  nothing started) and warns by setting name. The fallback engine is created and loaded on first
+  need (Piper starts a process), once, and closed by `close()`; a `close()` that lands during its
+  load disposes it (`_fallback_engine` re-checks `_closed`), and a failed start is remembered only
+  for `FALLBACK_RETRY` seconds (doubling), then tried again. With the key or voice id missing it is
+  loaded at `load()` instead, so a fallback that can't run fails the load like any engine. The
+  fallback's audio is resampled to 24 kHz inside the engine (`speech.resample_mono`), so `rate`
+  never changes under the `Speaker`. Piper's `piper_text`, pitch shift and voice EQ run only inside
+  `PiperEngine`, so they can't touch ElevenLabs audio.
+- **The replay cache saves credits, is bounded, and keeps only Amy's own fixed lines.**
+  `SpeechEngine.synthesize_repeating` saves; plain `synthesize` only reads. `Speaker.frames_for`
+  takes `repeating`, set by `announce` (confirmations, "Up next", hello) and the goodbye line
+  through `speak` / `_speak_sentences`; chat replies and `/say` leave it off, so one-off chat text
+  is never written to disk. `AudioCache` keeps those lines in the gitignored `tts_cache/`, keyed
+  by `cache_key` (voice id, model, voice settings, output format and the exact text), at most
+  `CACHE_MAX_ENTRIES` lines and `CACHE_MAX_BYTES`, oldest first (a hit counts as use). A file is
+  written whole (temp file, then rename) and carries a magic header and a length; one that fails
+  the check is deleted and treated as a miss, so a crash or a damaged disk can't play garbage. A
+  save failure (a locked OneDrive folder) logs one WARNING, then DEBUG. A cached line still plays
+  during a cool-down. Fallback audio is never cached. `/voice` shows
+  `ElevenLabsEngine.status_line` (characters of SUCCESSFUL requests since start - failed ones count
+  in `attempts` only - the credit estimate for models whose rate is known, and whether the
+  fallback is speaking).
 - **Speech audio is normalised to `PEAK_TARGET`** before it leaves `speech.py`, leaving
   headroom for mixing over music (audio adds saturate rather than wrap).
 - **Speech text is logged at DEBUG only**, like chat, so it never reaches `amy.log`.

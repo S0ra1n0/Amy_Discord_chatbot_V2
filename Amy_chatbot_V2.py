@@ -39,6 +39,7 @@ import logs
 import models
 from models import ModelManager
 import speech
+import elevenlabs_tts
 import voicelines
 # Re-exported so the rest of this file - and tests reaching in as amy.<name> - keep working.
 from llm import (  # noqa: F401
@@ -147,7 +148,7 @@ TTS_SPEED: float = _setting(config.parse_float("TTS_SPEED", os.getenv("TTS_SPEED
                                                maximum=2.0))
 TTS_THREADS: int = _setting(config.parse_int("TTS_THREADS", os.getenv("TTS_THREADS"),
                                              default=speech.DEFAULT_THREADS, minimum=1))
-# Which voice engine: kokoro (the default) or piper. Piper needs `pip install -r
+# Which voice engine: kokoro (the default), piper or elevenlabs. Piper needs `pip install -r
 # requirements-piper.txt` and `python speech.py download-piper`; it is never imported unless
 # chosen here. TTS_SPEED and AMY_VOICE are Kokoro's; the PIPER_* settings are Piper's.
 TTS_ENGINE: str = _setting(speech.parse_engine(os.getenv("TTS_ENGINE")))
@@ -160,6 +161,18 @@ PIPER_PITCH: float = _setting(config.parse_float("PIPER_PITCH", os.getenv("PIPER
                                                  minimum=-4.0, maximum=4.0))
 PIPER_SOFT: bool = _setting(config.parse_bool("PIPER_SOFT", os.getenv("PIPER_SOFT"),
                                               default=True))
+# TTS_ENGINE=elevenlabs: an online voice (optional, costs credits). The key is a secret: it is
+# only held here and passed to the engine, never logged. Missing key or voice id = Amy uses the
+# fallback engine and says so once. Playback only - never training data (ARCHITECTURE.md).
+ELEVENLABS_API_KEY: str = (os.getenv("ELEVENLABS_API_KEY") or "").strip()
+ELEVENLABS_VOICE_ID: str = _setting(elevenlabs_tts.parse_voice_id(os.getenv("ELEVENLABS_VOICE_ID")))
+ELEVENLABS_MODEL: str = _setting(elevenlabs_tts.parse_model(os.getenv("ELEVENLABS_MODEL")))
+ELEVENLABS_FALLBACK: str = _setting(elevenlabs_tts.parse_fallback(os.getenv("ELEVENLABS_FALLBACK")))
+ELEVENLABS_SETTINGS, _el_problems = elevenlabs_tts.parse_voice_settings(
+    os.getenv("ELEVENLABS_STABILITY"), os.getenv("ELEVENLABS_SIMILARITY"),
+    os.getenv("ELEVENLABS_SPEED"))
+for _problem in _el_problems:
+    log.warning(_problem)
 # How loud the music stays while Amy speaks over it: 0.3 = 30%, 1.0 = not lowered at all.
 DUCK_LEVEL: float = _setting(config.parse_float("DUCK_LEVEL", os.getenv("DUCK_LEVEL"),
                                                 default=mixer.DEFAULT_DUCK, minimum=0.0,
@@ -291,18 +304,35 @@ if TTS and not voice_enabled:
 
 def describe_voice() -> str:
     """The active engine's voice and settings, in one line (the log and /voice)."""
+    if TTS_ENGINE == "elevenlabs":
+        return elevenlabs_tts.format_elevenlabs(ELEVENLABS_MODEL, ELEVENLABS_FALLBACK)
     if TTS_ENGINE == "piper":
         return speech.format_piper(PIPER_VOICE, PIPER_LENGTH, PIPER_PITCH, PIPER_SOFT)
     return f"{speech.format_recipe(AMY_VOICE)} at {TTS_SPEED}x"
 
 
-def make_engine() -> speech.SpeechEngine:
-    """The engine TTS_ENGINE names. Constructing one imports nothing heavy; load() does."""
-    if TTS_ENGINE == "piper":
+def make_local_engine(name: str) -> speech.SpeechEngine:
+    """Piper or Kokoro, unloaded. Constructing one imports nothing heavy; load() does."""
+    if name == "piper":
         return speech.PiperEngine(PIPER_VOICE, length=PIPER_LENGTH, pitch=PIPER_PITCH,
                                   soft=PIPER_SOFT, threads=TTS_THREADS,
                                   ffmpeg=music.find_ffmpeg())
     return speech.KokoroEngine(AMY_VOICE, speed=TTS_SPEED, threads=TTS_THREADS)
+
+
+def make_engine() -> speech.SpeechEngine:
+    """The engine TTS_ENGINE names. ElevenLabs builds its fallback only when first needed."""
+    if TTS_ENGINE == "elevenlabs":
+        return elevenlabs_tts.ElevenLabsEngine(
+            ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID, model=ELEVENLABS_MODEL,
+            fallback=ELEVENLABS_FALLBACK,
+            make_fallback=lambda: make_local_engine(ELEVENLABS_FALLBACK),
+            fallback_check=lambda: (speech.piper_install_problem(PIPER_VOICE)
+                                    if ELEVENLABS_FALLBACK == "piper"
+                                    else speech.kokoro_install_problem(AMY_VOICE)),
+            voice_settings=ELEVENLABS_SETTINGS,
+            cache=elevenlabs_tts.AudioCache(elevenlabs_tts.CACHE_DIR))
+    return make_local_engine(TTS_ENGINE)
 
 
 # Loaded in the background from on_ready, never here: a cold load takes seconds.
@@ -1676,7 +1706,7 @@ def start_saying(guild: discord.Guild, text: str) -> Tuple[bool, str]:
     return True, "Saying it now."
 
 
-def _queue_utterance(guild: discord.Guild, sentences: List[str]) -> None:
+def _queue_utterance(guild: discord.Guild, sentences: List[str], repeating: bool = False) -> None:
     """
     Start speaking `sentences` in the background, as one utterance. The speech generation is
     captured NOW, when it's asked for: a /stop or /shush that lands before the task even
@@ -1685,11 +1715,11 @@ def _queue_utterance(guild: discord.Guild, sentences: List[str]) -> None:
     player = music_manager.player_for(guild.id)
     if player.speech is None:
         return
-    music.spawn(_speak_sentences(guild, sentences, player.speech.generation))
+    music.spawn(_speak_sentences(guild, sentences, player.speech.generation, repeating))
 
 
 async def _speak_sentences(guild: discord.Guild, sentences: List[str],
-                           generation: Optional[int] = None) -> None:
+                           generation: Optional[int] = None, repeating: bool = False) -> None:
     """
     Synthesise one sentence at a time and queue it, so she starts after the first.
 
@@ -1707,7 +1737,7 @@ async def _speak_sentences(guild: discord.Guild, sentences: List[str],
         for sentence in sentences:
             if player.speech.generation != generation:
                 return                              # /stop or /shush: drop what's left
-            frames = await speaker.frames_for(sentence)
+            frames = await speaker.frames_for(sentence, repeating)
             vc = voice.get_voice_client(guild)
             if not frames or vc is None or not vc.is_connected():
                 return                              # she left, or synthesis failed (logged)
@@ -1805,16 +1835,18 @@ def can_speak(guild: discord.Guild) -> bool:
     return voice_problem() is None and vc is not None and vc.is_connected()
 
 
-def speak(guild: discord.Guild, text: str) -> None:
+def speak(guild: discord.Guild, text: str, repeating: bool = False) -> None:
     """
     Say `text` in the background, or do nothing if she can't. For Amy's own lines -
     confirmations, replies - where a reason to stay quiet isn't worth reporting.
+    `repeating` is for her fixed lines (announce); chat replies leave it off, so the
+    ElevenLabs replay cache never stores one-off text.
     """
     if not can_speak(guild):
         return
     spoken = speech.clean_for_speech(text)
     if spoken and speech.is_english(spoken):
-        _queue_utterance(guild, speech.split_sentences(spoken))
+        _queue_utterance(guild, speech.split_sentences(spoken), repeating)
 
 
 def announce(guild: Optional[discord.Guild], event: str, title: Optional[str] = None,
@@ -1824,7 +1856,7 @@ def announce(guild: Optional[discord.Guild], event: str, title: Optional[str] = 
         return
     if title is not None:
         values["t"] = voicelines.speakable_title(title)
-    speak(guild, voicelines.confirmation(event, values))
+    speak(guild, voicelines.confirmation(event, values), repeating=True)
 
 
 async def speak_reply(guild: discord.Guild, reply: str) -> None:
@@ -1857,7 +1889,7 @@ async def say_goodbye(guild: discord.Guild) -> None:
     player = music_manager.player_for(guild.id)
 
     async def speak_and_drain() -> None:
-        await _speak_sentences(guild, [voicelines.confirmation("leave")])
+        await _speak_sentences(guild, [voicelines.confirmation("leave")], repeating=True)
         while player.speech:
             await asyncio.sleep(0.05)
         await asyncio.sleep(0.1)     # the last frame or two still in flight to Discord
@@ -3180,11 +3212,13 @@ def voice_status(guild_id: int) -> str:
     switch = "on" if voice_enabled else "off (`/voice on` to enable)"
     engine = {"ready": "ready", "loading": "loading...", "off": "not started yet",
               "failed": f"failed - {speaker.problem}"}.get(speaker.state, speaker.state)
+    usage = (f"\nElevenLabs: {speaker.engine.status_line()}"
+             if isinstance(speaker.engine, elevenlabs_tts.ElevenLabsEngine) else "")
     return (f"\U0001F50A **Voice: {switch}**\n"
             f"Up next: {'on' if up_next_on(guild_id) else 'off'}\n"
             f"Engine: {engine}\n"
             f"Voice: {describe_voice()}, "
-            f"level {round(VOICE_LEVEL * 100)}%\n"
+            f"level {round(VOICE_LEVEL * 100)}%{usage}\n"
             f"Music while I talk: {round(DUCK_LEVEL * 100)}%")
 
 

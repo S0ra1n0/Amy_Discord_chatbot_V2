@@ -299,7 +299,7 @@ def format_recipe(recipe: Recipe) -> str:
 
 
 # ---- Choosing and describing the engine -----------------------------------------------------
-ENGINES = ("kokoro", "piper")
+ENGINES = ("kokoro", "piper", "elevenlabs")
 
 
 def parse_engine(raw: Optional[str]) -> Tuple[str, Optional[str]]:
@@ -455,6 +455,14 @@ def normalise_peak(pcm16: bytes, target: float = PEAK_TARGET) -> bytes:
     return audioop.mul(pcm16, 2, factor)
 
 
+def resample_mono(pcm16: bytes, src_rate: int, dst_rate: int) -> bytes:
+    """16-bit mono audio from `src_rate` to `dst_rate`. Pure. Used when one engine stands in for another."""
+    if not pcm16 or src_rate == dst_rate:
+        return pcm16
+    out, _ = audioop.ratecv(pcm16, 2, 1, src_rate, dst_rate, None)
+    return out
+
+
 def to_discord_frames(pcm16_mono: bytes, rate: int = ENGINE_RATE) -> List[bytes]:
     """
     Engine audio (16-bit mono at `rate`) -> 20 ms frames of 48 kHz stereo, ready to send.
@@ -491,6 +499,13 @@ class SpeechEngine:
 
     def synthesize(self, text: str) -> bytes:
         raise NotImplementedError
+
+    def synthesize_repeating(self, text: str) -> bytes:
+        """
+        For Amy's own fixed lines (confirmations, "Up next", hello, goodbye), which come back
+        again and again. Same as `synthesize` unless an engine keeps a replay cache (ElevenLabs).
+        """
+        return self.synthesize(text)
 
     def close(self) -> None:
         """Release whatever the engine holds (a worker process). Safe to call twice."""
@@ -570,6 +585,24 @@ class KokoroEngine(SpeechEngine):
             return b""
         samples = np.clip(np.concatenate(chunks), -1.0, 1.0)
         return (samples * 32767).astype("<i2").tobytes()
+
+
+def piper_install_problem(model_path: str) -> Optional[str]:
+    """Why Piper can't start here, from cheap checks only (nothing is started or imported); None if it looks fine."""
+    if missing_piper_files(model_path):
+        return "the voice files aren't there - run: python speech.py download-piper"
+    if importlib.util.find_spec("piper") is None or importlib.util.find_spec("onnxruntime") is None:
+        return "Piper isn't installed - run: pip install -r requirements-piper.txt"
+    return None
+
+
+def kokoro_install_problem(recipe: Recipe, model_dir: str = MODEL_DIR) -> Optional[str]:
+    """Why Kokoro can't start here, from cheap checks only; None if it looks fine."""
+    if missing_model_files(model_dir, [n for n, _ in recipe]):
+        return "the voice files aren't downloaded - run: python speech.py download"
+    if importlib.util.find_spec("kokoro") is None:
+        return "Kokoro isn't installed - run: pip install -r requirements-tts.txt"
+    return None
 
 
 def missing_piper_files(model_path: str) -> List[str]:
@@ -1085,14 +1118,18 @@ class Speaker:
         log.info(f"Voice ready ({self.engine.name})")
         return True
 
-    async def frames_for(self, text: str) -> List[bytes]:
-        """Synthesise one sentence into Discord frames. [] if not ready or it fails."""
+    async def frames_for(self, text: str, repeating: bool = False) -> List[bytes]:
+        """
+        Synthesise one sentence into Discord frames. [] if not ready or it fails. `repeating`
+        marks one of Amy's own fixed lines, which an engine with a replay cache may keep.
+        """
         if not self.ready or not text.strip():
             return []
         log.debug(f"Speaking: {text}")           # DEBUG only: speech is chat text
         loop = asyncio.get_running_loop()
         try:
-            pcm = await loop.run_in_executor(self._pool, self.engine.synthesize, text)
+            synth = self.engine.synthesize_repeating if repeating else self.engine.synthesize
+            pcm = await loop.run_in_executor(self._pool, synth, text)
         except Exception as e:      # boundary: a thread-pool engine call; speech just skips the sentence
             log_failure("Couldn't synthesise a sentence", e,
                         (OSError, RuntimeError, ValueError, subprocess.SubprocessError),

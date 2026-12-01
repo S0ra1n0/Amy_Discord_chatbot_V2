@@ -262,4 +262,47 @@ code, res, out = probe({"TTS_ENGINE": "piper"})
 check("TTS off -> no speaker, whatever the engine", res is not None and res["speaker"] is False
       and res["engine"] is None, res)
 
+print()
+print("=== TTS_ENGINE=elevenlabs and its settings, through a real import of the bot ===")
+SECRET = "sk_probe_SECRET_9f8e7d"
+code, res, out = probe({"TTS": "on"})
+check("ElevenLabs is not built unless asked for", res is not None and res["elevenlabs"] is None, res)
+code, res, out = probe({"TTS": "on", "TTS_ENGINE": "elevenlabs", "ELEVENLABS_API_KEY": SECRET,
+                        "ELEVENLABS_VOICE_ID": "VoiceId_1"})
+el = res and res["elevenlabs"]
+check("TTS_ENGINE=elevenlabs builds the ElevenLabs engine with the key, voice and the default model",
+      res is not None and res["engine"] == "ElevenLabs" and el and el["key_given"] is True
+      and el["voice_id"] == "VoiceId_1" and el["model"] == "eleven_flash_v2_5", res)
+check("...fallback Piper by default, a cache, no voice settings, and no fallback built at import",
+      el and el["fallback"] == "piper" and el["fallback_kind"] == "PiperEngine" and el["has_cache"]
+      and el["settings"] == {} and el["fallback_made"] is False, el)
+check("...the key appears in no output and not in the description",
+      SECRET not in out and res is not None and SECRET not in res["voice_description"]
+      and res["voice_description"] == "ElevenLabs eleven_flash_v2_5 (fallback: piper)", res and res["voice_description"])
+check("...and still imports no heavy package at startup", res is not None and not res["torch_imported"], res)
+code, res, out = probe({"TTS": "on", "TTS_ENGINE": "elevenlabs", "ELEVENLABS_API_KEY": SECRET,
+                        "ELEVENLABS_VOICE_ID": "abc", "ELEVENLABS_MODEL": "eleven_multilingual_v2",
+                        "ELEVENLABS_FALLBACK": "kokoro", "ELEVENLABS_STABILITY": "0.3",
+                        "ELEVENLABS_SPEED": "1.1"})
+el = res and res["elevenlabs"]
+check("model, fallback and voice settings reach the engine",
+      el and el["model"] == "eleven_multilingual_v2" and el["fallback"] == "kokoro"
+      and el["fallback_kind"] == "KokoroEngine" and el["settings"] == {"stability": 0.3, "speed": 1.1}, el)
+code, res, out = probe({"TTS": "on", "TTS_ENGINE": "elevenlabs", "ELEVENLABS_API_KEY": SECRET,
+                        "ELEVENLABS_VOICE_ID": "bad/id", "ELEVENLABS_MODEL": "no good",
+                        "ELEVENLABS_FALLBACK": "espeak", "ELEVENLABS_STABILITY": "lots"})
+el = res and res["elevenlabs"]
+check("bad values warn by setting name and fall back, never a crash and never the key",
+      res is not None and el and el["voice_id"] == "" and el["model"] == "eleven_flash_v2_5"
+      and el["fallback"] == "piper" and el["settings"] == {}
+      and all(any("[WARNING]" in l and n in l for l in out.splitlines())
+              for n in ("ELEVENLABS_VOICE_ID", "ELEVENLABS_MODEL", "ELEVENLABS_FALLBACK", "ELEVENLABS_STABILITY"))
+      and SECRET not in out, out[-500:])
+code, res, out = probe({"TTS": "on", "TTS_ENGINE": "elevenlabs"})
+check("no key or voice id at all still imports fine (the engine warns when it loads)",
+      res is not None and res["elevenlabs"] and res["elevenlabs"]["key_given"] is False, out[-300:])
+code, res, out = probe({"TTS_ENGINE": "elevenlabs", "ELEVENLABS_API_KEY": SECRET})
+check("TTS off -> no speaker and no ElevenLabs engine, whatever the engine", res is not None
+      and res["speaker"] is False and res["elevenlabs"] is None and SECRET not in out, res)
+
 finish("ALL CONFIG TESTS PASSED")

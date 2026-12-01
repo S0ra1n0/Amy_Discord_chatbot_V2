@@ -54,6 +54,8 @@ amy_memory.db
 kokoro_model/
 # Amy's Piper voice, fetched by `python speech.py download-piper`
 piper_model/
+# ElevenLabs lines kept for replay (playback only, never training data)
+tts_cache/
 
 # Agent working notes - local only, not for people pulling the repo
 CLAUDE.md

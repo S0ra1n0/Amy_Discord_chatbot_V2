@@ -690,9 +690,12 @@ while True:
         check("the worker's environment has no DISCORD_TOKEN or other secret-looking name, but keeps the rest",
               env_line == ["env DISCORD_TOKEN=absent MY_API_KEY=absent PATH=present KEEP_ME=present"], env_line)
         cleaned = speech.piper_worker_env({"DISCORD_TOKEN": "x", "Some_Secret": "x", "DB_PASSWORD": "x",
-                                           "OPENAI_API_KEY": "x", "PATH": "p", "TTS_THREADS": "6"})
-        check("piper_worker_env drops secret-looking names (any case) and nothing else",
-              cleaned == {"PATH": "p", "TTS_THREADS": "6"}, cleaned)
+                                           "OPENAI_API_KEY": "x", "ELEVENLABS_API_KEY": "x",
+                                           "PATH": "p", "TTS_THREADS": "6", "ELEVENLABS_VOICE_ID": "v"})
+        check("piper_worker_env drops secret-looking names (any case, ELEVENLABS_API_KEY included) and nothing else",
+              cleaned == {"PATH": "p", "TTS_THREADS": "6", "ELEVENLABS_VOICE_ID": "v"}, cleaned)
+        check("...and the ElevenLabs key specifically never reaches the Piper worker",
+              "ELEVENLABS_API_KEY" not in speech.piper_worker_env({"ELEVENLABS_API_KEY": "sk_x", "PATH": "p"}))
     finally:
         for k in ("DISCORD_TOKEN", "MY_API_KEY", "KEEP_ME"):
             os.environ.pop(k, None)
