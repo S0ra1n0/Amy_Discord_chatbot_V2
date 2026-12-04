@@ -556,7 +556,7 @@ If you just want Amy quieter, prefer Discord's own per-user volume slider (right
 3. All conversations are saved to a local SQLite database (`amy_memory.db`) — history persists across restarts
 4. A background task runs every 24 hours and deletes conversation history older than `DB_PRUNE_DAYS` (default 30 days)
 5. Non-admin users are rate-limited to 5 chat messages per hour; excess messages receive a cooldown reply
-6. Chat responses stream token-by-token: Amy sends a "Thinking..." placeholder then edits it live as the model generates output
+6. Chat responses stream token-by-token: Amy sends a "Thinking..." placeholder then edits it live as the model generates output. If you stop Amy while a reply is still being written, that reply is dropped quietly (since 2026-12-05; it used to log a "Streaming error ... Event loop is closed" traceback)
 7. Any reply or streamed response longer than Discord's 2000-character limit is automatically split across multiple messages, breaking at a word/line boundary where possible
 8. Use `/toggle` (Admin only) to enable/disable bot chat responses without shutting down the bot. The choice is **saved**, so it survives a restart — if Amy is quiet after a restart, check whether she was toggled off
 9. Use `/status` (Admin only) to check bot state, Ollama connectivity, memory stats, and how many users are currently throttled

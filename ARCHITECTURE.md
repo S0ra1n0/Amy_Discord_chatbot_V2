@@ -458,6 +458,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   back to the event loop (`loop.call_soon_threadsafe`, in `music.make_after_callback`), or it
   silently stalls. The coroutine is created on the loop, inside that callback, and started
   with `spawn()`.
+- **The chat streaming thread hands chunks to the loop with `llm.post_to_loop`**, never a raw
+  `call_soon_threadsafe`: when Amy shuts down mid-reply the loop is closed, and the thread must
+  stop pulling the stream and return quietly (no ERROR traceback, no second raise from the
+  sentinel in its `finally`). Any other `RuntimeError` is still raised.
 - **Position comes from the clock, not FFmpeg**, which exposes no playback cursor.
   `GuildPlayer.mark_started/paused/resumed/stopped` maintain it. **Every `vc.pause()` and
   `vc.resume()` call site must update it**, or the progress bar and `/seek` drift.

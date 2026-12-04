@@ -307,5 +307,34 @@ assert len([l for l in _many.splitlines() if l.startswith('- "@')]) == llm.PEOPL
     "FAIL people_note must cap the list"
 print("people_note: OK")
 
+# ---- post_to_loop: a closed event loop ends the streaming thread quietly (live 2026-12-05) ----
+import asyncio as _asyncio
+_seen = []
+_open = _asyncio.new_event_loop()
+try:
+    assert llm.post_to_loop(_open, _seen.append, "x") is True, "FAIL post_to_loop on an open loop"
+    _open.run_until_complete(_asyncio.sleep(0))
+    assert _seen == ["x"], "FAIL post_to_loop must schedule the callback: %r" % _seen
+finally:
+    _open.close()
+assert llm.post_to_loop(_open, _seen.append, "y") is False, "FAIL post_to_loop on a closed loop"
+
+
+class _OddLoop:
+    """Open, but call_soon_threadsafe fails for another reason: that must not be swallowed."""
+    def is_closed(self):
+        return False
+
+    def call_soon_threadsafe(self, *a):
+        raise RuntimeError("something else")
+
+
+try:
+    llm.post_to_loop(_OddLoop(), _seen.append, "z")
+    raise AssertionError("FAIL post_to_loop swallowed a RuntimeError from an open loop")
+except RuntimeError as e:
+    assert str(e) == "something else", "FAIL post_to_loop changed the error: %r" % e
+print("post_to_loop: OK")
+
 print()
 print("ALL LLM TESTS PASSED")

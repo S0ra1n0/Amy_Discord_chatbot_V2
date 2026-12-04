@@ -601,6 +601,81 @@ _out, _m, _ = _drive([_httpx.ConnectError("down")], user="lost question", chan=4
 assert _out is None and _m.edits[-1] == amy.CHAT_ERROR_MESSAGE, "FAIL connect error: %r" % _m.edits
 assert all(x["content"] != "lost question" for x in amy.db.get_messages("srv", 4344, limit=50)), \
     "FAIL error path must pop the stored question"
+
+# ---- Closed event loop mid-reply (live 2026-12-05) -----------------------------------------
+# Amy stopped mid-reply: the streaming thread hit "Event loop is closed",
+# logged it as "Streaming error" with a traceback at ERROR, and its finally raised again. Now
+# the thread stops pulling the stream and returns quietly. The loop proxy refuses everything
+# after the 2nd chunk, as a closed loop would, and hands the consumer one sentinel so this
+# test can finish (in a real shutdown nobody is waiting).
+import logging as _logging
+
+
+class _ClosingLoop:
+    def __init__(self, real):
+        self.real, self.closed, self.unblocked = real, False, False
+
+    def is_closed(self):
+        return self.closed
+
+    def call_soon_threadsafe(self, cb, *args):
+        if self.closed:
+            if not self.unblocked:
+                self.unblocked = True
+                self.real.call_soon_threadsafe(cb, None)
+            raise RuntimeError("Event loop is closed")
+        return self.real.call_soon_threadsafe(cb, *args)
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+
+_pulled = []
+_proxy_box = {}
+
+
+def _closing_stream():
+    for i in range(5):
+        _pulled.append(i)
+        if i == 2:
+            _proxy_box["loop"].closed = True    # Amy shut down while this chunk was generated
+        yield _chunk("part%d " % i)
+
+
+class _Errors(_logging.Handler):
+    def __init__(self):
+        super().__init__(_logging.ERROR)
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+
+_errs = _Errors()
+_amy_log = _logging.getLogger("amy")
+_amy_log.addHandler(_errs)
+_real_grl = amy.asyncio.get_running_loop
+
+
+def _proxy_loop():
+    _proxy_box["loop"] = _ClosingLoop(_real_grl())
+    return _proxy_box["loop"]
+
+
+amy.asyncio.get_running_loop = _proxy_loop
+try:
+    try:
+        _drive([_closing_stream()], user="shutdown question", chan=4360)   # own channel: no shared history
+        _raised = None
+    except RuntimeError as e:      # the old worker's re-raise surfaced through `await future`
+        _raised = e
+finally:
+    amy.asyncio.get_running_loop = _real_grl
+    _amy_log.removeHandler(_errs)
+assert _raised is None, "FAIL closed loop: the worker raised %r" % _raised
+assert not _errs.records, "FAIL closed loop logged at ERROR: %r" % [r.getMessage() for r in _errs.records]
+assert _pulled == [0, 1, 2], "FAIL closed loop: the worker kept pulling the stream: %r" % _pulled
+print("closed event loop mid-reply: OK (quiet, stream dropped)")
 # tool call: pass one asks for a search, pass two (no tools) answers with the results appended
 _searched = []
 

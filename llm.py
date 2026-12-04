@@ -388,3 +388,20 @@ def final_reply(accumulated: str, done_reason: Optional[str]) -> Tuple[str, bool
     if done_reason == "length":
         return OUT_OF_ROOM_MESSAGE, True
     return NO_ANSWER_MESSAGE, False
+
+
+def post_to_loop(loop: Any, callback: Callable[..., Any], *args: Any) -> bool:
+    """
+    Hand a callback from the streaming thread to the event loop. False when the loop is closed:
+    Amy is shutting down, nobody is waiting for the reply, so the thread should just stop.
+    Live 2026-12-05: stopping Amy mid-reply logged "Streaming error ... Event loop is closed"
+    with a traceback at ERROR, and the sentinel in the worker's `finally` raised again.
+    Any other RuntimeError is still raised.
+    """
+    try:
+        loop.call_soon_threadsafe(callback, *args)
+    except RuntimeError:
+        if loop.is_closed():
+            return False
+        raise
+    return True

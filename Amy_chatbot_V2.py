@@ -793,7 +793,9 @@ async def chat_streaming(
                 reason = chunk.get('done_reason')
                 if reason:
                     error_flag["done_reason"] = reason
-                loop.call_soon_threadsafe(chunk_queue.put_nowait, content)
+                if not llm.post_to_loop(loop, chunk_queue.put_nowait, content):
+                    log.debug("Event loop closed mid-reply (shutting down); stream dropped")
+                    return      # the finally's sentinel is dropped the same way
         except httpx.ConnectError as e:
             log.warning(f"Ollama unavailable during stream: {e}")
             error_flag["occurred"] = True
@@ -801,7 +803,7 @@ async def chat_streaming(
             log.exception("Streaming error")
             error_flag["occurred"] = True
         finally:
-            loop.call_soon_threadsafe(chunk_queue.put_nowait, None)  # Sentinel: stream done
+            llm.post_to_loop(loop, chunk_queue.put_nowait, None)  # Sentinel: stream done
 
     active_msg = discord_msg
     committed_len = 0  # Length of display text already finalized into prior messages
