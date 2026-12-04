@@ -1437,7 +1437,7 @@ try:
 
     # Vietnamese: one utterance, one language, one voice. Only an engine that says it speaks
     # Vietnamese is asked; if the first sentence can't be read the short English line is said
-    # instead; a later failure is skipped, never switched to English midway.
+    # instead; a later failure ends the reply there, never switched to English midway.
     class _ViEngine(_speech.FakeEngine):
         def __init__(self, can=True, fail_on=()):
             super().__init__()
@@ -1488,7 +1488,7 @@ try:
           (eng_race.vi_spoken, eng_race.spoken))
     eng_late = _ViEngine(fail_on=(2,))
     q = speak_vi_engine(eng_late, VI_TEXT + " Cảm ơn bạn rất nhiều vì đã lắng nghe mình.")
-    check("a LATER sentence failing is skipped - never switched to English midway",
+    check("a LATER sentence failing ends the reply there - never switched to English midway",
           len(eng_late.vi_spoken) == 2 and eng_late.spoken == [] and bool(q.speech), (eng_late.vi_spoken, eng_late.spoken))
     check("every sentence of one reply carries the SAME utterance object (it pins the voice), a new reply a new one",
           len(eng_ok.utterances) == 2 and eng_ok.utterances[0] is not None

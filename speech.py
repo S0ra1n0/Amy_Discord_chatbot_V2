@@ -207,12 +207,12 @@ def is_english(text: str) -> bool:
 
 
 # ---- Vietnamese check ----------------------------------------------------------------------
-# Vietnamese is told apart by its letters, not by a word list. A text is Vietnamese when it has at
+# Vietnamese is told apart mainly by its letters. A text is Vietnamese when it has at
 # least one DECISIVE word (below), at least MIN_VI_STRONG_SHARE of its words carry a decisive or
 # supporting mark, AND at least MIN_VI_MARKED_SHARE carry any mark: ordinary Vietnamese is about half
 # strong, while an English sentence with a borrowed "Pho" or a food name ("bánh mì") stays far below
-# it. Unaccented Vietnamese ("toi thich nghe nhac") and short replies with no decisive mark ("Xin
-# chào", "Vâng", "Có", "Không sao") can't be told from other languages: not Vietnamese.
+# it. OR (short replies with no decisive letter) the second signal further down. Unaccented
+# Vietnamese ("toi thich nghe nhac") can't be told from other languages: not Vietnamese.
 MIN_VI_STRONG_SHARE = 0.2
 MIN_VI_MARKED_SHARE = 0.3
 # DECISIVE marks: o-horn, u-horn and the toned letters of Latin Extended Additional U+1EA0-1EF9,
@@ -227,17 +227,59 @@ _VI_WEAK = re.compile("[àáâãèéêìíòóôõ"
                       "ÒÓÔÕÙÚÝĩũĨŨ]")
 
 
+# SECOND signal, for short replies that have no decisive letter ("Xin chào.", "Không có gì.", "Có."):
+# a small set of very common Vietnamese words, matched as whole words after NFC and lowercasing,
+# WITH their diacritics (the unaccented forms don't count: unaccented Vietnamese stays out of scope).
+# A short reply is Vietnamese when ALL of these hold: it has one of these words; it has a letter
+# with a Vietnamese mark (non-ASCII - the next rule makes every non-ASCII letter Vietnamese-capable);
+# it has no letter Vietnamese never uses (ș ț ł ž š č ć ř ñ ç ß ü î ... and every non-Latin script);
+# and at least MIN_VI_SHORT_SHARE of its words are Vietnamese-looking (a function word or a word with
+# a Vietnamese letter). The share gate keeps "Chào means hello." and "Say có to everyone" English: a
+# lone Vietnamese word in an English sentence never flips it. (We gate on the share rather than on
+# is_english: its 25% threshold would still let "Chào means hello." through.)
+# Pruned from the candidates because other languages use them: là (French, Italian), and ones that
+# the decisive rule already covers: được ạ bạn những với sẽ. "bài" is also a pinyin syllable (bài),
+# so "Mẹ học bài." is carried by "học" (no c in Yoruba or pinyin). "ngon" is the one ASCII entry
+# ("Bánh mì ngon."): it only counts together with an accented word.
+MIN_VI_SHORT_SHARE = 0.5
+_VI_FUNCTION_WORDS = frozenset({
+    "không", "có", "gì", "tôi", "mình", "đâu", "quá", "này", "đó", "rồi", "vâng", "chào",
+    "nhé", "của", "cũng", "đã", "đang", "học", "ngon"})
+_VI_LETTERS = frozenset(
+    "àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ")
+
+
+def _vietnam_letter(c: str) -> bool:
+    return c.lower() in _VI_LETTERS
+
+
+def _is_short_vietnamese(nfc: str, words: List[str]) -> bool:
+    """The second signal (see above). `nfc` is the NFC text, `words` its words. Pure."""
+    for c in nfc:                                        # a letter Vietnamese never uses: not Vietnamese
+        if c.isalpha() and ord(c) > 127 and not _vietnam_letter(c):
+            return False
+    if not any(w.lower() in _VI_FUNCTION_WORDS for w in words):
+        return False
+    if not any(_vietnam_letter(c) for c in nfc):         # no Vietnamese mark at all ("ngon" alone)
+        return False
+    looks = sum(1 for w in words if w.lower() in _VI_FUNCTION_WORDS or any(_vietnam_letter(c) for c in w))
+    return looks / len(words) >= MIN_VI_SHORT_SHARE
+
+
 def is_vietnamese(text: str) -> bool:
-    """Whether `text` is Vietnamese by its letter marks (see above). NFC first. Pure."""
-    words = _WORD.findall(unicodedata.normalize("NFC", text))
+    """Whether `text` is Vietnamese by its letter marks, or short Vietnamese by its function words (see above). NFC first. Pure."""
+    nfc = unicodedata.normalize("NFC", text)
+    words = _WORD.findall(nfc)
     if not words:
         return False
     decisive = sum(1 for w in words if _VI_DECISIVE.search(w))
     strong = decisive + sum(1 for w in words if not _VI_DECISIVE.search(w) and _VI_SUPPORT.search(w))
     marked = strong + sum(1 for w in words if not (_VI_DECISIVE.search(w) or _VI_SUPPORT.search(w))
                           and _VI_WEAK.search(w))
-    return (decisive > 0 and strong / len(words) >= MIN_VI_STRONG_SHARE
-            and marked / len(words) >= MIN_VI_MARKED_SHARE)
+    if (decisive > 0 and strong / len(words) >= MIN_VI_STRONG_SHARE
+            and marked / len(words) >= MIN_VI_MARKED_SHARE):
+        return True
+    return _is_short_vietnamese(nfc, words)
 
 
 # ---- Sentence splitting ---------------------------------------------------------------------
@@ -527,8 +569,9 @@ def missing_model_files(model_dir: str, voices: Sequence[str]) -> List[str]:
 class Utterance:
     """
     One spoken reply in a language other than English, shared by all its sentences. The engine
-    records the voice that read the first sentence in `voice` and sticks to it for the rest: a later
-    failure is skipped, never handed to another voice (one reply, one voice). `warned` makes the
+    records the voice that read the first sentence in `voice` and sticks to it for the rest: the
+    reply ends at the first later failure (the remaining sentences are dropped), never handed to
+    another voice (one reply, one voice). `warned` makes the
     sentence-failure warning once per utterance.
     """
 

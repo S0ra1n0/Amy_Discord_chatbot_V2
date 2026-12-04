@@ -106,12 +106,40 @@ for text, want in [
     ("Chào bạn!", True),
     ("Ừ, mình nghe đây.", True),
     ("Dạ, được ạ. Mình rất vui.", True),
-    ("Mẹ học bài.", False),                                              # only ẹ/ọ: not decisive
-    ("Xin chào.", False),                                                # documented limits: no decisive mark
-    ("Không sao.", False),
-    ("Vâng.", False),
+    # short replies: the second signal (a common Vietnamese function word, with its diacritics)
+    ("Không có gì.", True),
+    ("Tôi là Amy.", True),
+    ("Mình là Amy.", True),
+    ("Không sao đâu.", True),
+    ("Mình nghĩ là có.", True),
+    ("Hay quá!", True),
+    ("Bánh mì ngon.", True),
+    ("Đi đâu đó?", True),
+    ("Xin chào.", True),
+    ("Vâng.", True),
+    ("Có.", True),
+    ("Mẹ học bài.", True),
+    ("Không sao.", True),
+    # a lone Vietnamese word in another language never flips it (share gate)
+    ("Chào means hello in Vietnamese.", False),
+    ("Say có to everyone.", False),
+    ("Try the Bánh Mì.", False),
+    # other languages with the same letters or the same short words
+    ("Il est là.", False),                                               # French: là is NOT in the list
+    ("Non, il est là-bas, très loin.", False),
+    ("Não sei, você está lá?", False),                                   # Portuguese
+    ("Áno, je tu.", False),                                              # Slovak/Czech
+    ("Nǐ hǎo ma?", False),                                               # pinyin with tone marks
+    ("Xièxie, wǒ hěn hǎo.", False),
+    ("Ni hao, wo hen hao.", False),
+    ("Chào, ça va? Có", False),                                          # a letter Vietnamese never uses (ç)
+    ("Vâng, đây là cheia mea, mulțumesc.", False),                       # ț, no decisive letter
+    ("Vâng, đã xong. Żyję.", False),                                     # ż, ę
 ]:
     check("%r -> %s" % (text[:44], want), VI(text) is want, VI(text))
+check("NFD short Vietnamese is recognised, NFD pinyin/French are not",
+      VI(unicodedata.normalize("NFD", "Xin chào.")) and VI(unicodedata.normalize("NFD", "Mẹ học bài."))
+      and not VI(unicodedata.normalize("NFD", "Nǐ hǎo ma?")) and not VI(unicodedata.normalize("NFD", "Il est là.")))
 check("NFD Yoruba/Romanian are not Vietnamese either",
       not VI(unicodedata.normalize("NFD", "Ẹ káàárọ̀, ṣé dáadáa ni?"))
       and not VI(unicodedata.normalize("NFD", "Bună ziua, mă bucur să te văd.")))

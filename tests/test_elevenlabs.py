@@ -1461,6 +1461,13 @@ eng.synthesize("English line.")
 check("...while an English failure still just says the fallback speaks",
       "short English line" not in " ".join(m for _, m in records.records) and "using piper" in " ".join(m for _, m in records.records))
 
+records.clear()
+eng, http, made, clock = build_vi(vi=(GOOD_VI, TimeoutError("slow")), main=(GOOD,))
+reply_sentences(eng, 2)
+adv = " ".join(m for lvl, m in records.records if lvl >= logging.WARNING and "Vietnamese voice" in m)
+check("the Vietnamese voice failing mid-reply: the log says the rest of that reply is dropped and later replies use the main voice",
+      "rest of a reply already under way is dropped" in adv and "later replies use the main voice" in adv, adv)
+
 print()
 print("=== Vietnamese: the voice is a slot another provider can fill ===")
 
@@ -1503,6 +1510,23 @@ check("a slot that can't work is skipped: the main voice reads it (model support
       and eng.vi_status() == "other provider, 3 requests; working (the main voice reads it meanwhile)", eng.vi_status())
 eng.close()
 check("close() closes the slot", slot.closed == 1)
+
+
+class LongDefaultSlot(OtherProviderSlot):
+    """Its own default is 60 s: if the engine passes no budget it would take that."""
+    def try_speak(self, text, repeating=False, timeout=None):
+        self.asked.append(timeout if timeout is not None else 60.0)
+        return b"\x07\x00" * 1600
+
+
+slot2 = LongDefaultSlot()
+eng = el.ElevenLabsEngine(KEY, VOICE, make_fallback=lambda: FakeFallback(), http=RoutedHttp(**{VOICE: [GOOD]}),
+                          clock=Clock(), vi_slot=slot2)
+eng.load()
+eng.synthesize_lang(VI_TEXT, "vi")
+check("the FIRST voice gets the shared budget too (the engine's timeout), not None / its own longer default",
+      len(slot2.asked) == 1 and abs(slot2.asked[0] - el.REQUEST_TIMEOUT) < 0.01, slot2.asked)
+eng.close()
 
 print()
 print("=== Vietnamese: through the bot and Speaker ===")

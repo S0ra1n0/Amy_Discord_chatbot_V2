@@ -200,8 +200,12 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   NFD text can't pass as English: needs one DECISIVE word (o-horn, u-horn or a toned letter of
   U+1EA0-1EF9 except dot-below e/o, which Yoruba uses; d-bar and a-breve alone, as in Croatian and
   Romanian, never decide), `MIN_VI_STRONG_SHARE` of words with a decisive or supporting mark and
-  `MIN_VI_MARKED_SHARE` with any; a lone "Phở" in English stays English; unaccented Vietnamese and
-  short replies with no decisive mark - "Xin chào", "Vâng", "Có", "Không sao" - are not detected).
+  `MIN_VI_MARKED_SHARE` with any; OR the second, independent signal for short replies
+  (`_is_short_vietnamese`): a whole word from `_VI_FUNCTION_WORDS` (with its diacritics; "là" is
+  deliberately absent - French/Italian - and so is "bài", a pinyin syllable), no letter outside
+  the Vietnamese alphabet anywhere (ç ț ż ṣ ü, non-Latin scripts; ã/õ are Vietnamese and allowed),
+  and at least `MIN_VI_SHORT_SHARE` of the words Vietnamese-looking, so "Chào means hello." stays
+  English. Despite its name this branch has no length cap: the share gate is its only limit. A lone "Phở" in English stays English; unaccented Vietnamese is not detected).
   `vi_ok` is `speaker.engine.speaks("vi")`: only
   `ElevenLabsEngine` ever says yes (a Vietnamese slot or the main voice with a model that isn't in
   `NO_VIETNAMESE_MODELS`, and not cooling down); the base `SpeechEngine.synthesize_lang` raises

@@ -713,7 +713,8 @@ class ElevenLabsEngine(speech.SpeechEngine, speech.VoiceSlot):
         Vietnamese slot, then the main voice) - nothing has been heard yet, so failing over is fine -
         within a single REQUEST_TIMEOUT budget in total, and the voice that gets audio is pinned in
         `utterance`. Every later sentence goes to that voice only; if it fails the sentence is
-        refused (skipped by the caller), never handed to another voice. Piper and Kokoro are never
+        refused and the caller ends the reply there (the rest is dropped), never handing it to
+        another voice. Piper and Kokoro are never
         asked: they can't read Vietnamese.
         """
         if lang != "vi":
@@ -733,7 +734,7 @@ class ElevenLabsEngine(speech.SpeechEngine, speech.VoiceSlot):
             left = deadline - self._clock()
             if i > 0 and left < MIN_ATTEMPT_SECONDS:
                 break                                # the time went on the first voice: say the English line
-            pcm = voice.try_speak(text, repeating, left if i > 0 else None)
+            pcm = voice.try_speak(text, repeating, left)    # the engine's budget, for every slot
             if pcm is not None:
                 if utterance is not None and pinned is None:
                     utterance.voice = voice
@@ -823,12 +824,17 @@ class ElevenLabsEngine(speech.SpeechEngine, speech.VoiceSlot):
         fb = self._stand_in()
         if lang == "vi" and self._main is None:     # Vietnamese is never given to the fallback engine
             fb = f"{fb} (a short English line for Vietnamese)"
-        advice = {"config": f" - check {self._names[0]}, {self._names[1]} and {self._names[2]}; using {fb} until Amy restarts",
-                  "quota": f" - credits used up; using {fb} for the next hour",
-                  "rate": f" - too many requests; using {fb} for a minute",
-                  "transient": f" - using {fb} for the next {cooldown:.0f} seconds",
-                  "request": (f" - the same error twice; using {fb} for {cooldown / 60:.0f} minutes"
-                              if cooldown else f" - this line is spoken by {fb}")}[e.kind]
+        use = f"using {fb}"
+        spoken_by = f"spoken by {fb}"
+        if self._main is not None:                  # the own Vietnamese voice: a reply under way can't be handed over
+            use = f"the rest of a reply already under way is dropped, later replies use {fb}"
+            spoken_by = "dropped if the reply is already under way"
+        advice = {"config": f" - check {self._names[0]}, {self._names[1]} and {self._names[2]}; {use} until Amy restarts",
+                  "quota": f" - credits used up; {use} for the next hour",
+                  "rate": f" - too many requests; {use} for a minute",
+                  "transient": f" - {use} for the next {cooldown:.0f} seconds",
+                  "request": (f" - the same error twice; {use} for {cooldown / 60:.0f} minutes"
+                              if cooldown else f" - this line is {spoken_by}")}[e.kind]
         # WARNING when the situation changes. The same failure again is INFO after a long
         # cool-down (once an hour is worth a line) and DEBUG otherwise (it could be every 30 s).
         if self._unhealthy != e.kind or entering_pause:
