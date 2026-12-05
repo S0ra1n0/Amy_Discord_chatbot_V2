@@ -150,6 +150,22 @@ check("decomposed (NFD) Vietnamese is recognised after NFC",
 check("the mixed Vietnamese-and-English reply is not 'English' either (one voice, not the English path)",
       VI("Mình đang phát Blinding Lights của The Weeknd cho bạn nhé.")
       and not speech.is_english("Mình đang phát Blinding Lights của The Weeknd cho bạn nhé."))
+# looks_english: positive evidence for the model's "reply in English" note (review 2026-12-05:
+# unaccented Vietnamese and a bare emoji passed is_english and were pushed to English)
+EN = speech.looks_english
+check("looks_english: English questions and short English",
+      EN("What time is it?") and EN("Why?") and EN("Can you play something for me please")
+      and EN("thanks Amy") and EN("I like this song"))
+check("looks_english: unaccented Vietnamese is not English evidence",
+      not EN("Ban la ai?") and not EN("ban co the mo nhac khong") and not EN("toi thich nghe nhac")
+      and not EN("do an ngon qua") and not EN("me oi, an com chua"))
+check("looks_english: emoji, numbers, punctuation and 'ok' alone are not English evidence",
+      not EN("\U0001f602") and not EN("123") and not EN("??") and not EN("") and not EN("ok"))
+check("looks_english: other languages are not English evidence",
+      not EN("Apa kabar?") and not EN("Hola, como estas") and not EN("Привет, как дела?")
+      and not EN("Hôm nay trời đẹp, bạn có muốn nghe nhạc không?"))
+check("looks_english: a mostly accented text with one English word is still not English",
+      not EN("Bạn có biết bài này không, what?"))
 check("a local engine speaks English only; Vietnamese is refused, never fed to it",
       speech.FakeEngine().speaks("en") and not speech.FakeEngine().speaks("vi"))
 try:

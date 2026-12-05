@@ -3708,7 +3708,7 @@ async def on_message(msg: discord.Message) -> None:
         # English for an English one right after a Vietnamese reply (the model copies that reply).
         prev = llm.last_reply(db.get_messages(server_id, channel_id, limit=4))
         notes = llm.turn_notes(_people_note(msg), llm.reply_language_note(
-            speech.is_vietnamese(text), speech.is_english(text),
+            speech.is_vietnamese(text), speech.looks_english(text),
             bool(prev) and speech.is_vietnamese(prev)))
         reply = await chat_streaming(text, server_id, channel_id, thinking_msg,
                                      people_note=notes)

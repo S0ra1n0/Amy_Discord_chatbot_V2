@@ -25,7 +25,7 @@ one guards against.
 | `logs.py` | Logging setup: console plus a rotating file, and `log_failure` for boundary catch-alls | **nothing external** |
 | `mixer.py` | `SpeechQueue` and `Mixer`: Amy's voice mixed over the music, with ducking and the hold-music mode | discord |
 | `voicelines.py` | What Amy says out loud: confirmation phrasings, speakable titles and times, how a chat reply becomes speech, the paraphrase prompt | llm, speech (both pure) |
-| `speech.py` | Amy's voice: text clean-up, English check, sentence splitting, voice recipes, audio framing, the swappable engines (Kokoro, Piper; ElevenLabs lives in `elevenlabs_tts.py`) and the `Speaker` | Kokoro/PyTorch **only when loaded**; Piper never (it runs in `piper_worker.py`'s process) |
+| `speech.py` | Amy's voice: text clean-up, English check (and `looks_english`, positive evidence for the reply-language note), sentence splitting, voice recipes, audio framing, the swappable engines (Kokoro, Piper; ElevenLabs lives in `elevenlabs_tts.py`) and the `Speaker` | Kokoro/PyTorch **only when loaded**; Piper never (it runs in `piper_worker.py`'s process) |
 | `piper_worker.py` | Piper as its own process: loads the voice, answers one JSON line per sentence on stdin with a length-prefixed PCM frame on stdout, exits when stdin closes. Never imported by Amy; started by `PiperEngine` | piper, onnxruntime (its own process); **no Amy module** |
 | `elevenlabs_tts.py` | The optional ElevenLabs engine: settings parsing, the request and error classification, the replay cache (`AudioCache`) and `ElevenLabsEngine` with its fallback and cool-downs. Playback only. One HTTPS POST with the standard library, no SDK | speech, config (both pure) |
 | `database.py` | SQLite: history, bot-wide and per-server settings (with a cached flag lookup), voice channels, queue snapshots, schema migrations | sqlite3 |
@@ -776,15 +776,18 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   never written to the database: status goes stale. `invisible` is always shown as offline.
 - **A Vietnamese question gets a per-turn "answer in Vietnamese" note, for the same reason.**
   `on_message` joins the notes with `llm.turn_notes(_people_note(msg), llm.reply_language_note(
-  speech.is_vietnamese(text), speech.is_english(text), <last reply was Vietnamese>))` (the last
+  speech.is_vietnamese(text), speech.looks_english(text), <last reply was Vietnamese>))` (the last
   reply from `llm.last_reply(db.get_messages(..., limit=4))`) and passes the result as
   `people_note=`. The prompt's Language rule alone lost to the English channel history on
   qwen3.5:2b (live 2026-12-05). Same rules as the people note: on this turn's copy only, never
   stored. Detection is `speech.is_vietnamese`, so unaccented Vietnamese gets no note.
   The reverse also happened the same day: right after a Vietnamese reply, an English question was
   answered in Vietnamese. So an English question gets the English note **only when Amy's last
-  reply was Vietnamese** - never on every English turn, because unaccented Vietnamese passes
-  `is_english` and would be pushed to English.
+  reply was Vietnamese** - never on every English turn - and only with positive evidence:
+  `speech.looks_english` (readable as English AND one common English word from a list that leaves
+  out words that are also unaccented Vietnamese: the, to, do, can, it...). `is_english` alone is
+  not enough for the model: unaccented Vietnamese, Indonesian and a bare emoji all pass it and were
+  pushed to English (review 2026-12-05). `is_english` stays the voice check ("can Kokoro read it").
 
 ## Web search
 

@@ -206,6 +206,24 @@ def is_english(text: str) -> bool:
     return foreign / len(words) <= MAX_FOREIGN_WORD_SHARE
 
 
+# is_english answers "can the English voice read it", so unaccented Vietnamese ("ban la ai"),
+# Indonesian and a bare emoji all pass. Asking the MODEL for English needs positive evidence: one
+# of these common English words. Left out on purpose because they are also unaccented Vietnamese
+# words: the to do a an in on it can my me he be not at (thể tô do à ăn in ổn ít cần mỹ mẹ hè bé
+# nốt át). A message with none of them simply gets no note.
+_EN_FUNCTION_WORDS = frozenset({
+    "what", "who", "why", "how", "where", "when", "which", "is", "are", "was", "were", "does",
+    "did", "will", "would", "could", "should", "have", "has", "you", "your", "i", "this", "that",
+    "these", "those", "of", "and", "for", "with", "from", "about", "they", "we", "she", "her",
+    "his", "there", "here", "please", "tell", "give", "just", "yes", "hello", "thanks", "thank"})
+
+
+def looks_english(text: str) -> bool:
+    """English by positive evidence: readable as English AND has a common English word. Pure."""
+    words = _WORD.findall(unicodedata.normalize("NFC", text))
+    return is_english(text) and any(w.lower() in _EN_FUNCTION_WORDS for w in words)
+
+
 # ---- Vietnamese check ----------------------------------------------------------------------
 # Vietnamese is told apart mainly by its letters. A text is Vietnamese when it has at
 # least one DECISIVE word (below), at least MIN_VI_STRONG_SHARE of its words carry a decisive or

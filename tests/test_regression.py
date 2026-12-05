@@ -1042,6 +1042,11 @@ for _label, _prev, _text, _want in [
      "<@%d> Ban la ai?" % _ME_ID, ""),
     ("Russian after a Vietnamese reply", "Hôm nay trời đẹp, bạn có muốn nghe nhạc không?",
      "<@%d> Привет, как дела?" % _ME_ID, ""),
+    # review 2026-12-05: is_english alone pushed these to English
+    ("unaccented Vietnamese after a Vietnamese reply", "Hôm nay trời đẹp, bạn có muốn nghe nhạc không?",
+     "<@%d> ban co the mo nhac khong?" % _ME_ID, ""),
+    ("an emoji after a Vietnamese reply", "Hôm nay trời đẹp, bạn có muốn nghe nhạc không?",
+     "<@%d> \U0001f602" % _ME_ID, ""),
 ]:
     amy.db.store_message(_G.id, 5150, "user", "earlier question")
     amy.db.store_message(_G.id, 5150, "assistant", _prev)
