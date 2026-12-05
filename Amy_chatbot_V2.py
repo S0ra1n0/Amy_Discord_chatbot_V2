@@ -3704,9 +3704,12 @@ async def on_message(msg: discord.Message) -> None:
         log.debug("Processing as streaming chat...")
         thinking_msg = await msg.reply("⏳ Thinking...")
         # Per-turn notes ride on the model's copy of this message only (never stored): the
-        # tagged members' status, and "answer in Vietnamese" when the question is Vietnamese.
-        notes = llm.turn_notes(_people_note(msg),
-                               llm.reply_language_note(speech.is_vietnamese(text)))
+        # tagged members' status, and the reply language - Vietnamese for a Vietnamese question,
+        # English for an English one right after a Vietnamese reply (the model copies that reply).
+        prev = llm.last_reply(db.get_messages(server_id, channel_id, limit=4))
+        notes = llm.turn_notes(_people_note(msg), llm.reply_language_note(
+            speech.is_vietnamese(text), speech.is_english(text),
+            bool(prev) and speech.is_vietnamese(prev)))
         reply = await chat_streaming(text, server_id, channel_id, thinking_msg,
                                      people_note=notes)
         # Spoken too, but only to someone in the call with her (D4) - and in the

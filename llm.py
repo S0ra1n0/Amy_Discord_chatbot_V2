@@ -396,15 +396,35 @@ VIETNAMESE_REPLY_NOTE = ("(System note, not from the user: the user wrote in Vie
                          "Vietnamese unless they ask for another language. Do not mention this note.)")
 
 
-def reply_language_note(vietnamese: bool) -> str:
+ENGLISH_REPLY_NOTE = ("(System note, not from the user: the user wrote in English. Reply in "
+                      "English unless they ask for another language. Do not mention this note.)")
+
+
+def last_reply(history: Iterable[Dict[str, Any]]) -> str:
+    """Amy's most recent reply in a channel's history (oldest first), "" when there is none."""
+    for row in reversed(list(history)):
+        if row.get("role") == "assistant":
+            return str(row.get("content") or "")
+    return ""
+
+
+def reply_language_note(vietnamese: bool, english: bool = False,
+                        last_reply_vietnamese: bool = False) -> str:
     """
-    A per-turn note asking for a Vietnamese answer, "" otherwise. Live 2026-12-05: with the
-    prompt's Language rule, qwen3.5:2b still answered Vietnamese questions in English - it copies
-    the (English) channel history over a system-prompt rule - and only switched when the user
-    wrote "speak Vietnamese" in the message itself. So the same instruction rides on the user
-    turn, like the people note (never stored, never shown).
+    A per-turn note asking for the user's language, "" when none is needed.
+    - A Vietnamese message gets the Vietnamese note. Live 2026-12-05: with the prompt's Language
+      rule, qwen3.5:2b still answered Vietnamese questions in English - it copies the (English)
+      channel history over a system-prompt rule - and switched only when told in the message.
+    - An English message gets the English note only right after a Vietnamese reply: live the same
+      day, the next English question was answered in Vietnamese, copied from that reply. Not on
+      every English turn: unaccented Vietnamese reads as "English" and would be pushed to English.
+    Like the people note, it rides on the user turn only (never stored, never shown).
     """
-    return VIETNAMESE_REPLY_NOTE if vietnamese else ""
+    if vietnamese:
+        return VIETNAMESE_REPLY_NOTE
+    if english and last_reply_vietnamese:
+        return ENGLISH_REPLY_NOTE
+    return ""
 
 
 def turn_notes(*notes: str) -> str:

@@ -344,6 +344,18 @@ assert "not from the user" in llm.VIETNAMESE_REPLY_NOTE and "Do not mention this
 assert "unless they ask for another language" in llm.VIETNAMESE_REPLY_NOTE, \
     "FAIL 'translate this into English' must still win over the note"
 assert llm.reply_language_note(False) == "", "FAIL language note must be empty for other text"
+# English note only right after a Vietnamese reply (the model copied that reply's language)
+assert llm.reply_language_note(False, True, True) == llm.ENGLISH_REPLY_NOTE, "FAIL English after Vietnamese"
+assert llm.reply_language_note(False, True, False) == "", "FAIL English after English needs no note"
+assert llm.reply_language_note(False, False, True) == "", "FAIL other language gets no English note"
+assert llm.reply_language_note(True, True, True) == llm.VIETNAMESE_REPLY_NOTE, "FAIL Vietnamese wins"
+assert "Reply in English" in llm.ENGLISH_REPLY_NOTE and "Do not mention this note" in llm.ENGLISH_REPLY_NOTE
+assert llm.last_reply([]) == "", "FAIL last_reply of no history"
+assert llm.last_reply([{"role": "assistant", "content": "a"}, {"role": "user", "content": "q"}]) == "a", \
+    "FAIL last_reply must skip a later user turn"
+assert llm.last_reply([{"role": "assistant", "content": "a"},
+                       {"role": "assistant", "content": "b"}]) == "b", "FAIL last_reply must take the newest"
+assert llm.last_reply([{"role": "user", "content": "q"}]) == "", "FAIL last_reply with no reply"
 assert llm.turn_notes("", "") == "", "FAIL turn_notes of nothing must be empty"
 assert llm.turn_notes("A", "") == "A" and llm.turn_notes("", "B") == "B", "FAIL turn_notes with one note"
 assert llm.turn_notes("A", "B") == "A\n\nB", "FAIL turn_notes must join with a blank line"

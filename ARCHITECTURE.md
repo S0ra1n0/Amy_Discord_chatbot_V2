@@ -19,7 +19,7 @@ one guards against.
 | `lyrics.py` | `/lyrics`: title to search terms, choosing a LRCLIB record, timestamp stripping, paging, the one LRCLIB request | httpx |
 | `access.py` | Who may do what with the music: the `Level` enum, `access_level`, the one `ACTIONS` table, `allowed`, `skip_decision`, `votes_needed` and `tally_votes` | **nothing external** |
 | `markup.py` | `escape_markdown`: makes stranger-controlled text (titles, lyrics) render literally in Discord | **nothing external** |
-| `llm.py` | Reasoning modes, leak detection, probe judging, startup model choice, system prompt, the decisions of a streamed chat reply (overflow, live/final text, empty-answer reason, tool round), whether a message is chat at all (`should_chat`) and whether it is addressed to Amy (`is_addressed`), the text the model sees (`chat_text`), the per-turn note on tagged members' status (`people_note`), the per-turn "answer in Vietnamese" note (`reply_language_note`, joined by `turn_notes`), the streaming thread's hand-off to the event loop (`post_to_loop`) | **nothing external** |
+| `llm.py` | Reasoning modes, leak detection, probe judging, startup model choice, system prompt, the decisions of a streamed chat reply (overflow, live/final text, empty-answer reason, tool round), whether a message is chat at all (`should_chat`) and whether it is addressed to Amy (`is_addressed`), the text the model sees (`chat_text`), the per-turn note on tagged members' status (`people_note`), the per-turn "answer in Vietnamese" / "answer in English" notes (`reply_language_note`, with `last_reply` for Amy's previous reply, joined by `turn_notes`), the streaming thread's hand-off to the event loop (`post_to_loop`) | **nothing external** |
 | `config.py` | Parsing settings: a bad value warns and falls back instead of crashing | **nothing external** |
 | `models.py` | `ModelManager`: the active model, `/model` switching and probing, warm-up, the startup check | ollama, database, llm |
 | `logs.py` | Logging setup: console plus a rotating file, and `log_failure` for boundary catch-alls | **nothing external** |
@@ -775,11 +775,16 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   a system note, measured 0/3 vs 3/3). The tool-call round, rebuilt from `messages`, keeps it. It is
   never written to the database: status goes stale. `invisible` is always shown as offline.
 - **A Vietnamese question gets a per-turn "answer in Vietnamese" note, for the same reason.**
-  `on_message` joins the notes with `llm.turn_notes(_people_note(msg),
-  llm.reply_language_note(speech.is_vietnamese(text)))` and passes the result as `people_note=`.
-  The prompt's Language rule alone lost to the English channel history on qwen3.5:2b (live
-  2026-12-05). Same rules as the people note: on this turn's copy only, never stored. Detection is
-  `speech.is_vietnamese`, so unaccented Vietnamese gets no note.
+  `on_message` joins the notes with `llm.turn_notes(_people_note(msg), llm.reply_language_note(
+  speech.is_vietnamese(text), speech.is_english(text), <last reply was Vietnamese>))` (the last
+  reply from `llm.last_reply(db.get_messages(..., limit=4))`) and passes the result as
+  `people_note=`. The prompt's Language rule alone lost to the English channel history on
+  qwen3.5:2b (live 2026-12-05). Same rules as the people note: on this turn's copy only, never
+  stored. Detection is `speech.is_vietnamese`, so unaccented Vietnamese gets no note.
+  The reverse also happened the same day: right after a Vietnamese reply, an English question was
+  answered in Vietnamese. So an English question gets the English note **only when Amy's last
+  reply was Vietnamese** - never on every English turn, because unaccented Vietnamese passes
+  `is_english` and would be pushed to English.
 
 ## Web search
 

@@ -1026,7 +1026,29 @@ _drive_on_message(_InMsg("<@%d> <@%d> có online không?" % (_ME_ID, _BOB_ID), g
                          mentions=[_ME_ID, _BOB_ID]), _notes)
 assert _notes and '"@Bob"' in _notes[0] and _notes[0].endswith("\n\n" + _VI_NOTE), \
     "FAIL people note and language note must both ride on the turn: %r" % (_notes,)
-print("language note: OK (Vietnamese questions ask for a Vietnamese answer)")
+# Live the same day: right after a Vietnamese reply, an English question was answered in
+# Vietnamese (copied from that reply). An English question after a Vietnamese reply gets the
+# English note; after an English reply it gets none (unaccented Vietnamese reads as English and
+# must not be pushed to English every turn).
+_EN_NOTE = amy.llm.ENGLISH_REPLY_NOTE
+for _label, _prev, _text, _want in [
+    ("English after a Vietnamese reply", "Hôm nay trời đẹp, bạn có muốn nghe nhạc không?",
+     "<@%d> What time is it?" % _ME_ID, _EN_NOTE),
+    ("English after an English reply", "It is sunny today.",
+     "<@%d> What time is it?" % _ME_ID, ""),
+    ("Vietnamese after a Vietnamese reply", "Hôm nay trời đẹp, bạn có muốn nghe nhạc không?",
+     "<@%d> Bây giờ là mấy giờ?" % _ME_ID, _VI_NOTE),
+    ("unaccented Vietnamese after an English reply", "It is sunny today.",
+     "<@%d> Ban la ai?" % _ME_ID, ""),
+    ("Russian after a Vietnamese reply", "Hôm nay trời đẹp, bạn có muốn nghe nhạc không?",
+     "<@%d> Привет, как дела?" % _ME_ID, ""),
+]:
+    amy.db.store_message(_G.id, 5150, "user", "earlier question")
+    amy.db.store_message(_G.id, 5150, "assistant", _prev)
+    _notes = []
+    _drive_on_message(_InMsg(_text, guild=_G, mentions=[_ME_ID]), _notes)
+    assert _notes == [_want], "FAIL language note %s: %r" % (_label, _notes)
+print("language note: OK (Vietnamese questions ask for Vietnamese; English after a Vietnamese reply asks for English)")
 
 # chat_streaming appends the note to the model's copy of this turn's user message (and so the
 # tool round) only
