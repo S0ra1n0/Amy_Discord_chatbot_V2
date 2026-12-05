@@ -1003,6 +1003,31 @@ _notes = []
 _drive_on_message(_InMsg("is <@%d> there?" % _BOB_ID, mentions=[_BOB_ID]), _notes)    # DM
 assert _notes and '"@Bob": status unknown' in _notes[0], "FAIL DM status must be unknown: %r" % (_notes,)
 
+# ---- Vietnamese question -> "answer in Vietnamese" note on the turn (live 2026-12-05) -------
+# The prompt's Language rule wasn't enough for qwen3.5:2b: it answered Vietnamese questions in
+# English (copying the English history) and switched only when told so in the message itself.
+_VI_NOTE = amy.llm.VIETNAMESE_REPLY_NOTE
+for _label, _text, _want in [
+    ("Vietnamese question", "<@%d> Hôm nay bạn thấy thế nào?" % _ME_ID, True),
+    ("short Vietnamese", "<@%d> Bạn là ai?" % _ME_ID, True),
+    ("English question", "<@%d> How are you today?" % _ME_ID, False),
+    ("English with one Vietnamese word", "<@%d> Is Phở a soup?" % _ME_ID, False),
+    ("unaccented Vietnamese (not detected)", "<@%d> Ban la ai?" % _ME_ID, False),
+]:
+    _notes = []
+    _drive_on_message(_InMsg(_text, guild=_G, mentions=[_ME_ID]), _notes)
+    assert len(_notes) == 1, "FAIL language note %s: chat not called" % _label
+    assert (_VI_NOTE in _notes[0]) is _want, "FAIL language note %s: %r" % (_label, _notes[0])
+    if not _want:
+        assert _notes[0] == "", "FAIL language note %s: unexpected note %r" % (_label, _notes[0])
+# both notes together: the people note and the language note, separated by a blank line
+_notes = []
+_drive_on_message(_InMsg("<@%d> <@%d> có online không?" % (_ME_ID, _BOB_ID), guild=_G,
+                         mentions=[_ME_ID, _BOB_ID]), _notes)
+assert _notes and '"@Bob"' in _notes[0] and _notes[0].endswith("\n\n" + _VI_NOTE), \
+    "FAIL people note and language note must both ride on the turn: %r" % (_notes,)
+print("language note: OK (Vietnamese questions ask for a Vietnamese answer)")
+
 # chat_streaming appends the note to the model's copy of this turn's user message (and so the
 # tool round) only
 _got_convos = []

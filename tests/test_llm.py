@@ -336,5 +336,18 @@ except RuntimeError as e:
     assert str(e) == "something else", "FAIL post_to_loop changed the error: %r" % e
 print("post_to_loop: OK")
 
+# ---- reply_language_note / turn_notes (live 2026-12-05) ---------------------------------------
+assert llm.reply_language_note(True) == llm.VIETNAMESE_REPLY_NOTE, "FAIL language note for Vietnamese"
+assert "Reply in Vietnamese" in llm.VIETNAMESE_REPLY_NOTE, "FAIL the note must ask for Vietnamese"
+assert "not from the user" in llm.VIETNAMESE_REPLY_NOTE and "Do not mention this note" in \
+    llm.VIETNAMESE_REPLY_NOTE, "FAIL the note must be marked as a system note the model doesn't echo"
+assert "unless they ask for another language" in llm.VIETNAMESE_REPLY_NOTE, \
+    "FAIL 'translate this into English' must still win over the note"
+assert llm.reply_language_note(False) == "", "FAIL language note must be empty for other text"
+assert llm.turn_notes("", "") == "", "FAIL turn_notes of nothing must be empty"
+assert llm.turn_notes("A", "") == "A" and llm.turn_notes("", "B") == "B", "FAIL turn_notes with one note"
+assert llm.turn_notes("A", "B") == "A\n\nB", "FAIL turn_notes must join with a blank line"
+print("reply_language_note / turn_notes: OK")
+
 print()
 print("ALL LLM TESTS PASSED")

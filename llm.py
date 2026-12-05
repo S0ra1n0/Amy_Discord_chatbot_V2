@@ -390,6 +390,28 @@ def final_reply(accumulated: str, done_reason: Optional[str]) -> Tuple[str, bool
     return NO_ANSWER_MESSAGE, False
 
 
+# Marked as a system note so the 2B model neither takes it as the user's words nor answers it
+# ("Understood, I will..."), and soft enough that "translate this into English" still wins.
+VIETNAMESE_REPLY_NOTE = ("(System note, not from the user: the user wrote in Vietnamese. Reply in "
+                         "Vietnamese unless they ask for another language. Do not mention this note.)")
+
+
+def reply_language_note(vietnamese: bool) -> str:
+    """
+    A per-turn note asking for a Vietnamese answer, "" otherwise. Live 2026-12-05: with the
+    prompt's Language rule, qwen3.5:2b still answered Vietnamese questions in English - it copies
+    the (English) channel history over a system-prompt rule - and only switched when the user
+    wrote "speak Vietnamese" in the message itself. So the same instruction rides on the user
+    turn, like the people note (never stored, never shown).
+    """
+    return VIETNAMESE_REPLY_NOTE if vietnamese else ""
+
+
+def turn_notes(*notes: str) -> str:
+    """The non-empty per-turn notes, joined by a blank line ("" when there are none)."""
+    return "\n\n".join(n for n in notes if n)
+
+
 def post_to_loop(loop: Any, callback: Callable[..., Any], *args: Any) -> bool:
     """
     Hand a callback from the streaming thread to the event loop. False when the loop is closed:

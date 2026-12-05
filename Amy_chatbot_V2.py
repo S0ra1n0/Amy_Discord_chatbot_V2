@@ -3703,8 +3703,12 @@ async def on_message(msg: discord.Message) -> None:
 
         log.debug("Processing as streaming chat...")
         thinking_msg = await msg.reply("⏳ Thinking...")
+        # Per-turn notes ride on the model's copy of this message only (never stored): the
+        # tagged members' status, and "answer in Vietnamese" when the question is Vietnamese.
+        notes = llm.turn_notes(_people_note(msg),
+                               llm.reply_language_note(speech.is_vietnamese(text)))
         reply = await chat_streaming(text, server_id, channel_id, thinking_msg,
-                                     people_note=_people_note(msg))
+                                     people_note=notes)
         # Spoken too, but only to someone in the call with her (D4) - and in the
         # background: the paraphrase and synthesis take seconds and the text is already out.
         if reply and msg.guild is not None and in_call_with_amy(msg.guild, msg.author.id):
