@@ -159,6 +159,13 @@ s, probs = el.parse_voice_settings("2", "abc", "5")
 check("voice settings: clamped or ignored, each problem named",
       s == {"stability": 1.0, "speed": 1.2} and len(probs) == 3
       and "ELEVENLABS_SIMILARITY" in probs[1] and "ignoring" in probs[1], (s, probs))
+s, probs = el.parse_voice_settings("0.8", "", "abc", prefix="ELEVENLABS_VI_")
+check("voice settings with the VI prefix: problems name ELEVENLABS_VI_*, not the main settings",
+      s == {"stability": 0.8} and len(probs) == 1 and "ELEVENLABS_VI_SPEED" in probs[0], (s, probs))
+s, probs = el.parse_voice_settings("calm", "x", "", prefix="ELEVENLABS_VI_")
+check("...every setting's problem carries the VI prefix",
+      s == {} and len(probs) == 2 and "ELEVENLABS_VI_STABILITY" in probs[0]
+      and "ELEVENLABS_VI_SIMILARITY" in probs[1], (s, probs))
 check("credit rates: flash and turbo 0.5, multilingual 1, unknown None",
       el.credit_rate("eleven_flash_v2_5") == 0.5 and el.credit_rate("eleven_turbo_v2_5") == 0.5
       and el.credit_rate("eleven_multilingual_v2") == 1.0 and el.credit_rate("eleven_v4") is None)
@@ -1087,7 +1094,7 @@ QUOTA, NO_VOICE = (402, b'{"detail": {"code": "insufficient_credits"}}'), (404, 
 
 
 def build_vi(main=(GOOD,), vi=(GOOD_VI,), vi_key=VI_KEY, vi_voice=VI_VOICE, vi_model="", model=OK_MODEL,
-             key=KEY, voice=VOICE, cache=None):
+             key=KEY, voice=VOICE, cache=None, settings=None, vi_settings=None):
     """(engine, routed http, fallbacks made, clock) with a Vietnamese voice."""
     http = RoutedHttp(**{VOICE: main, VI_VOICE: vi})
     made, clock = [], Clock()
@@ -1097,7 +1104,8 @@ def build_vi(main=(GOOD,), vi=(GOOD_VI,), vi_key=VI_KEY, vi_voice=VI_VOICE, vi_m
         return made[-1]
 
     eng = el.ElevenLabsEngine(key, voice, model=model, fallback="piper", make_fallback=make, cache=cache,
-                              http=http, clock=clock, vi_voice_id=vi_voice, vi_api_key=vi_key, vi_model=vi_model)
+                              http=http, clock=clock, vi_voice_id=vi_voice, vi_api_key=vi_key, vi_model=vi_model,
+                              voice_settings=settings, vi_voice_settings=vi_settings)
     eng.load()
     return eng, http, made, clock
 
@@ -1128,6 +1136,18 @@ check("ELEVENLABS_VI_MODEL is the Vietnamese voice's model", http.calls[0][2]["m
 eng, http, made, clock = build_vi(vi_key="")
 eng.synthesize_lang(VI_TEXT, "vi")
 check("a blank VI key means the main key", http.calls[0][:2] == (VI_VOICE, KEY), http.calls)
+# 2026-12-08: the user wanted English a little faster and Vietnamese calmer - each voice needs its
+# own settings, and neither may leak into the other's requests.
+eng, http, made, clock = build_vi(settings={"speed": 1.05}, vi_settings={"stability": 0.8, "speed": 1.0})
+eng.synthesize_lang(VI_TEXT, "vi")
+eng.synthesize("Hello there, friend.")
+check("ELEVENLABS_VI_* settings go to the Vietnamese voice, the main ones to the main voice only",
+      http.calls[0][0] == VI_VOICE and http.calls[0][2].get("voice_settings") == {"stability": 0.8, "speed": 1.0}
+      and http.calls[1][0] == VOICE and http.calls[1][2].get("voice_settings") == {"speed": 1.05}, http.calls)
+eng, http, made, clock = build_vi(settings={"speed": 1.05})
+eng.synthesize_lang(VI_TEXT, "vi")
+check("...blank VI settings: the main voice's speed is NOT sent to the Vietnamese voice",
+      "voice_settings" not in http.calls[0][2], http.calls)
 
 eng, http, made, clock = build_vi(vi_voice="")
 check("no Vietnamese voice set: the MAIN voice reads Vietnamese (the temporary fallback)",

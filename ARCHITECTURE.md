@@ -225,8 +225,12 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `close`), so another provider can fill it without touching the routing. Today it is a second,
   voice-only `ElevenLabsEngine` built from `ELEVENLABS_VI_VOICE_ID` / `_VI_API_KEY` / `_VI_MODEL`
   (blank key/model = the main ones; a set-but-unusable key or an English-only model switches it off with
-  a warning naming the setting). Order: slot, then the main voice, then nothing (a refusal, never the
-  fallback engine). Each ElevenLabs voice has its OWN cool-down state and counters; with the SAME key a
+  a warning naming the setting). Its voice settings are its OWN, `ELEVENLABS_VI_STABILITY`,
+  `ELEVENLABS_VI_SIMILARITY` and `ELEVENLABS_VI_SPEED` (`parse_voice_settings`, prefix "ELEVENLABS_VI_", passed as
+  `vi_voice_settings`); the main voice's settings must never reach it - blank means the Vietnamese
+  voice's designed settings, not "inherit" (each voice is tuned by ear on its own). When the main
+  voice covers Vietnamese, it uses its own (main) settings. Order: slot, then the main voice, then
+  nothing (a refusal, never the fallback engine). Each ElevenLabs voice has its OWN cool-down state and counters; with the SAME key a
   quota whose body code says credits are used up (`_QUOTA_CODES`), a 429 or a 401 is shared
   (`_share_failure`/`_adopt`: credits, rate and key belong to the account); a bare 402 (a plan
   refusing one Library voice), a 404 or a 5xx stays with its voice. Cache keys include voice id, model, settings and the

@@ -181,6 +181,13 @@ for _problem in _el_problems:
                                      os.getenv("ELEVENLABS_VI_MODEL"))
 for _problem in _vi_problems:
     log.warning(_problem)
+# The Vietnamese voice's own stability / similarity / speed (never the main voice's). Blank = the
+# settings that voice was designed with.
+ELEVENLABS_VI_SETTINGS, _vi_set_problems = elevenlabs_tts.parse_voice_settings(
+    os.getenv("ELEVENLABS_VI_STABILITY"), os.getenv("ELEVENLABS_VI_SIMILARITY"),
+    os.getenv("ELEVENLABS_VI_SPEED"), prefix="ELEVENLABS_VI_")
+for _problem in _vi_set_problems:
+    log.warning(_problem)
 # How loud the music stays while Amy speaks over it: 0.3 = 30%, 1.0 = not lowered at all.
 DUCK_LEVEL: float = _setting(config.parse_float("DUCK_LEVEL", os.getenv("DUCK_LEVEL"),
                                                 default=mixer.DEFAULT_DUCK, minimum=0.0,
@@ -350,7 +357,7 @@ def make_engine() -> speech.SpeechEngine:
             voice_settings=ELEVENLABS_SETTINGS,
             cache=elevenlabs_tts.AudioCache(elevenlabs_tts.CACHE_DIR),
             vi_voice_id=ELEVENLABS_VI_VOICE_ID, vi_api_key=ELEVENLABS_VI_API_KEY,
-            vi_model=ELEVENLABS_VI_MODEL)
+            vi_model=ELEVENLABS_VI_MODEL, vi_voice_settings=ELEVENLABS_VI_SETTINGS)
     return make_local_engine(TTS_ENGINE)
 
 

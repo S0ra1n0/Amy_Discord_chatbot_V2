@@ -316,7 +316,8 @@ check("no ELEVENLABS_VI_* settings: no Vietnamese voice (the main voice reads Vi
 code, res, out = probe({**BASE, "ELEVENLABS_VI_VOICE_ID": "ViVoice_2"})
 el = res and res["elevenlabs"]
 check("only ELEVENLABS_VI_VOICE_ID set: the engine gets the voice, and the main key and model",
-      el and el["vi"] == {"voice_id": "ViVoice_2", "model": "eleven_flash_v2_5", "key_given": True, "same_key": True}, el)
+      el and el["vi"] == {"voice_id": "ViVoice_2", "model": "eleven_flash_v2_5", "settings": {},
+                          "key_given": True, "same_key": True}, el)
 check("...the description says a Vietnamese voice is on, and shows no id or key",
       res is not None and res["voice_description"] == "ElevenLabs eleven_flash_v2_5 + Vietnamese voice (eleven_flash_v2_5) (fallback: piper)"
       and "ViVoice_2" not in res["voice_description"], res and res["voice_description"])
@@ -324,8 +325,20 @@ code, res, out = probe({**BASE, "ELEVENLABS_VI_VOICE_ID": "ViVoice_2", "ELEVENLA
                         "ELEVENLABS_VI_MODEL": "eleven_v3"})
 el = res and res["elevenlabs"]
 check("its own key and model reach it, and neither key is in any output",
-      el and el["vi"] == {"voice_id": "ViVoice_2", "model": "eleven_v3", "key_given": True, "same_key": False}
+      el and el["vi"] == {"voice_id": "ViVoice_2", "model": "eleven_v3", "settings": {},
+                          "key_given": True, "same_key": False}
       and VI_SECRET not in out and SECRET not in out, el)
+code, res, out = probe({**BASE, "ELEVENLABS_VI_VOICE_ID": "ViVoice_2", "ELEVENLABS_SPEED": "1.05",
+                        "ELEVENLABS_VI_STABILITY": "0.8", "ELEVENLABS_VI_SPEED": "1.0"})
+el = res and res["elevenlabs"]
+check("ELEVENLABS_VI_STABILITY/_SPEED reach the Vietnamese voice; ELEVENLABS_SPEED stays on the main one",
+      el and el["vi"] and el["vi"]["settings"] == {"stability": 0.8, "speed": 1.0}
+      and el["settings"] == {"speed": 1.05}, el)
+code, res, out = probe({**BASE, "ELEVENLABS_VI_VOICE_ID": "ViVoice_2", "ELEVENLABS_VI_STABILITY": "calm"})
+el = res and res["elevenlabs"]
+check("a bad ELEVENLABS_VI_STABILITY warns by its own name and is ignored",
+      el and el["vi"] and el["vi"]["settings"] == {}
+      and any("[WARNING]" in l and "ELEVENLABS_VI_STABILITY" in l for l in out.splitlines()), out[-400:])
 code, res, out = probe({**BASE, "ELEVENLABS_VI_VOICE_ID": "bad/id", "ELEVENLABS_VI_MODEL": "no good"})
 el = res and res["elevenlabs"]
 check("a bad VI voice id or model warns by setting name and is dropped, never a crash",

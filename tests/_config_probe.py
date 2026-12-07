@@ -41,7 +41,8 @@ SCRUBBED = ("HISTORY_LIMIT", "DB_PRUNE_DAYS", "WEB_SEARCH", "OLLAMA_THINK", "OLL
             "VOICE_LEVEL", "TTS_ENGINE", "PIPER_VOICE", "PIPER_LENGTH", "PIPER_PITCH",
             "PIPER_SOFT", "ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID", "ELEVENLABS_MODEL",
             "ELEVENLABS_FALLBACK", "ELEVENLABS_STABILITY", "ELEVENLABS_SIMILARITY",
-            "ELEVENLABS_SPEED")
+            "ELEVENLABS_SPEED", "ELEVENLABS_VI_VOICE_ID", "ELEVENLABS_VI_API_KEY", "ELEVENLABS_VI_MODEL",
+            "ELEVENLABS_VI_STABILITY", "ELEVENLABS_VI_SIMILARITY", "ELEVENLABS_VI_SPEED")
 REPLY = "PROBE_REPLY "
 _worker = None
 
@@ -120,6 +121,7 @@ def _report(amy):
                         "has_cache": amy.speaker.engine.cache is not None,
                         "vi": ({"voice_id": amy.speaker.engine._vi.voice_id,
                                 "model": amy.speaker.engine._vi.model,
+                                "settings": amy.speaker.engine._vi.voice_settings,
                                 "key_given": bool(amy.speaker.engine._vi._api_key),
                                 "same_key": amy.speaker.engine._vi._api_key == amy.speaker.engine._api_key}
                                if amy.speaker.engine._vi is not None else None),

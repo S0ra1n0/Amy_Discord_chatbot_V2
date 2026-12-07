@@ -151,16 +151,17 @@ def parse_fallback(raw: Optional[str]) -> Tuple[str, Optional[str]]:
 
 
 def parse_voice_settings(stability: Optional[str], similarity: Optional[str],
-                         speed: Optional[str]) -> Tuple[Dict[str, float], List[str]]:
+                         speed: Optional[str], prefix: str = "ELEVENLABS_") -> Tuple[Dict[str, float], List[str]]:
     """
-    The optional ELEVENLABS_STABILITY / _SIMILARITY / _SPEED. Blank ones are left out of the
-    request, so the voice keeps the settings it was designed with. Returns (settings, problems).
+    The optional ELEVENLABS_STABILITY / _SIMILARITY / _SPEED (or, with prefix "ELEVENLABS_VI_",
+    the Vietnamese voice's own). Blank ones are left out of the request, so the voice keeps the
+    settings it was designed with. Returns (settings, problems).
     """
     out: Dict[str, float] = {}
     problems: List[str] = []
-    for name, key, raw, lo, hi in (("ELEVENLABS_STABILITY", "stability", stability, 0.0, 1.0),
-                                   ("ELEVENLABS_SIMILARITY", "similarity_boost", similarity, 0.0, 1.0),
-                                   ("ELEVENLABS_SPEED", "speed", speed, 0.7, 1.2)):
+    for name, key, raw, lo, hi in ((prefix + "STABILITY", "stability", stability, 0.0, 1.0),
+                                   (prefix + "SIMILARITY", "similarity_boost", similarity, 0.0, 1.0),
+                                   (prefix + "SPEED", "speed", speed, 0.7, 1.2)):
         if raw is None or not raw.strip():
             continue
         value, problem = config.parse_float(name, raw, default=-1.0, minimum=lo, maximum=hi)
@@ -472,7 +473,8 @@ class ElevenLabsEngine(speech.SpeechEngine, speech.VoiceSlot):
                  timeout: float = REQUEST_TIMEOUT,
                  fallback_check: Optional[Callable[[], Optional[str]]] = None,
                  vi_voice_id: str = "", vi_api_key: str = "", vi_model: str = "",
-                 vi_slot: Optional[speech.VoiceSlot] = None) -> None:
+                 vi_slot: Optional[speech.VoiceSlot] = None,
+                 vi_voice_settings: Optional[Dict[str, float]] = None) -> None:
         self._api_key = api_key
         self.voice_id = voice_id
         self.model = model
@@ -516,13 +518,15 @@ class ElevenLabsEngine(speech.SpeechEngine, speech.VoiceSlot):
             # The Vietnamese voice is a second, voice-only engine of this class: its own key, voice,
             # model, cool-down and counters, and no fallback of its own (the main voice and then the
             # "short English line" stand in). It shares this engine's HTTP layer and clock.
+            # Its voice settings are its OWN (ELEVENLABS_VI_STABILITY/...), never the main voice's:
+            # blank ones keep the settings the Vietnamese voice was designed with.
             vi_key, vi_model_id = vi_api_key or api_key, vi_model or model
             if not supports_vietnamese(vi_model_id):
                 which = "ELEVENLABS_VI_MODEL" if vi_model else "ELEVENLABS_MODEL (ELEVENLABS_VI_MODEL is blank)"
                 self.vi_ignored = f"{which} is {vi_model_id}, which can't read Vietnamese"
             else:
                 vi = ElevenLabsEngine(vi_key, vi_voice_id, model=vi_model_id, fallback=fallback,
-                                      cache=cache, timeout=timeout,
+                                      voice_settings=vi_voice_settings, cache=cache, timeout=timeout,
                                       http=lambda u, h, b, t: self._http(u, h, b, t),
                                       clock=lambda: self._clock())
                 vi._names = ("ELEVENLABS_VI_API_KEY or ELEVENLABS_API_KEY", "ELEVENLABS_VI_VOICE_ID",
