@@ -392,8 +392,16 @@ def final_reply(accumulated: str, done_reason: Optional[str]) -> Tuple[str, bool
 
 # Marked as a system note so the 2B model neither takes it as the user's words nor answers it
 # ("Understood, I will..."), and soft enough that "translate this into English" still wins.
+# The style half (2026-12-08): without it qwen3.5:4b answered in written, textbook Vietnamese
+# (30-40 word sentences, bookish words, "Tôi") that sounded robotic when spoken. Measured on 4b with
+# the same four questions: "mình"/"bạn", shorter everyday sentences, and "no longer than in
+# English" kept it from growing longer. (qwen3.5:2b stays poor in Vietnamese either way.)
 VIETNAMESE_REPLY_NOTE = ("(System note, not from the user: the user wrote in Vietnamese. Reply in "
-                         "Vietnamese unless they ask for another language. Do not mention this note.)")
+                         "Vietnamese unless they ask for another language. Write it as natural spoken "
+                         "Vietnamese, the way a calm young Vietnamese person talks to a friend: short "
+                         "sentences, everyday words rather than formal or bookish ones, call yourself "
+                         "\"mình\" and the user \"bạn\". Not like an essay or a textbook, and no longer "
+                         "than the same answer in English. Do not mention this note.)")
 
 
 ENGLISH_REPLY_NOTE = ("(System note, not from the user: the user wrote in English. Reply in "

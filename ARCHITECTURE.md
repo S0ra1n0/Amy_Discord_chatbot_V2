@@ -781,6 +781,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `people_note=`. The prompt's Language rule alone lost to the English channel history on
   qwen3.5:2b (live 2026-12-05). Same rules as the people note: on this turn's copy only, never
   stored. Detection is `speech.is_vietnamese`, so unaccented Vietnamese gets no note.
+  The Vietnamese note also carries the STYLE (2026-12-08): natural spoken Vietnamese, short
+  everyday sentences, "mình"/"bạn", no longer than in English. Without it qwen3.5:4b wrote
+  textbook Vietnamese that sounded robotic when spoken. Change the wording only after comparing
+  replies on the model (the same few questions, before and after).
   The reverse also happened the same day: right after a Vietnamese reply, an English question was
   answered in Vietnamese. So an English question gets the English note **only when Amy's last
   reply was Vietnamese** - never on every English turn - and only with positive evidence:

@@ -343,6 +343,12 @@ assert "not from the user" in llm.VIETNAMESE_REPLY_NOTE and "Do not mention this
     llm.VIETNAMESE_REPLY_NOTE, "FAIL the note must be marked as a system note the model doesn't echo"
 assert "unless they ask for another language" in llm.VIETNAMESE_REPLY_NOTE, \
     "FAIL 'translate this into English' must still win over the note"
+# 2026-12-08: without a style request qwen3.5:4b wrote textbook Vietnamese ("Tôi", 30-40 word
+# sentences) that sounded robotic spoken; the note asks for natural spoken Vietnamese.
+for _want in ("natural spoken Vietnamese", "short sentences", "\"mình\"", "\"bạn\"",
+              "no longer than the same answer in English"):
+    assert _want in llm.VIETNAMESE_REPLY_NOTE, "FAIL the Vietnamese note must ask for %s" % _want
+assert "mình" not in llm.ENGLISH_REPLY_NOTE, "FAIL the English note must not carry the Vietnamese style"
 assert llm.reply_language_note(False) == "", "FAIL language note must be empty for other text"
 # English note only right after a Vietnamese reply (the model copied that reply's language)
 assert llm.reply_language_note(False, True, True) == llm.ENGLISH_REPLY_NOTE, "FAIL English after Vietnamese"
