@@ -181,11 +181,28 @@ def credit_rate(model: str) -> Optional[float]:
     return None
 
 
-def format_elevenlabs(model: str, fallback: str, vi_model: str = "") -> str:
+_SETTING_LABELS = (("stability", "stability"), ("similarity_boost", "similarity"), ("speed", "speed"))
+
+
+def format_settings(settings: Optional[Dict[str, float]]) -> str:
+    """'stability 0.6, speed 0.92' for the settings chosen in .env ("" for none). Numbers only. Pure."""
+    s = settings or {}
+    return ", ".join(f"{label} {s[key]:g}" for key, label in _SETTING_LABELS if key in s)
+
+
+def format_elevenlabs(model: str, fallback: str, vi_model: str = "",
+                      settings: Optional[Dict[str, float]] = None,
+                      vi_settings: Optional[Dict[str, float]] = None) -> str:
     """'ElevenLabs eleven_flash_v2_5 (fallback: piper)', for /voice and the log. `vi_model` set
-    means a separate Vietnamese voice is configured (its model is shown, never its id or key)."""
-    vi = f" + Vietnamese voice ({vi_model})" if vi_model else ""
-    return f"ElevenLabs {model}{vi} (fallback: {fallback})"
+    means a separate Vietnamese voice is configured (its model is shown, never its id or key).
+    The settings chosen in .env are shown too, so a missing or mistyped line is visible."""
+    main = format_settings(settings)
+    main = f" ({main})" if main else ""
+    vi = ""
+    if vi_model:
+        vs = format_settings(vi_settings)
+        vi = f" + Vietnamese voice ({vi_model}{', ' + vs if vs else ''})"
+    return f"ElevenLabs {model}{main}{vi} (fallback: {fallback})"
 
 
 # ---- The request and what comes back (pure) -----------------------------------------------------
@@ -337,6 +354,85 @@ def urllib_post(url: str, headers: Dict[str, str], body: bytes, timeout: float) 
     return value
 
 
+# ---- The voice's saved settings ---------------------------------------------------------------
+# ElevenLabs' docs say request voice_settings "override stored settings" but not what happens to
+# the fields a request leaves out (saved values or API defaults?). So when some settings are chosen
+# in .env, Amy reads the voice's SAVED settings once at load and sends the chosen ones on top of
+# them: a blank setting then really keeps the saved value, whichever way the API behaves.
+STORED_SETTING_KEYS = ("stability", "similarity_boost", "style", "use_speaker_boost", "speed")
+SETTINGS_TIMEOUT = 5.0
+SettingsFetch = Callable[[str, str], Optional[Dict[str, float]]]
+
+
+def settings_url(voice_id: str) -> str:
+    return f"{API_HOST}/v1/voices/{voice_id}/settings"
+
+
+def parse_stored_settings(body: bytes) -> Optional[Dict[str, float]]:
+    """GET .../settings -> the voice's saved settings (known keys; numbers, and the boost flag). None if unreadable. Pure."""
+    try:
+        data = json.loads(body[:8192])
+    except (ValueError, RecursionError):           # RecursionError: deeply nested junk
+        return None
+    if not isinstance(data, dict):
+        return None
+    out: Dict[str, float] = {}
+    for key in STORED_SETTING_KEYS:
+        value = data.get(key)
+        if key == "use_speaker_boost":
+            if isinstance(value, bool):
+                out[key] = value
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            out[key] = float(value)
+    return out
+
+
+def merge_settings(stored: Optional[Dict[str, float]], chosen: Dict[str, float]) -> Dict[str, float]:
+    """What to send: nothing when nothing is chosen (the voice uses its saved settings), else the
+    chosen ones on top of the saved ones; only the chosen ones when the saved ones couldn't be read. Pure."""
+    if not chosen:
+        return {}
+    if stored is None:
+        return dict(chosen)
+    return {**stored, **chosen}
+
+
+def _get_settings(api_key: str, voice_id: str, timeout: float) -> Optional[Dict[str, float]]:
+    """The GET itself, on whatever thread calls it. See fetch_voice_settings."""
+    req = urllib.request.Request(settings_url(voice_id), method="GET",
+                                 headers={"xi-api-key": api_key, "User-Agent": USER_AGENT})
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                return None
+            return parse_stored_settings(resp.read(8192))
+    except (OSError, ValueError, http.client.HTTPException):    # HTTPError and URLError are OSErrors
+        return None
+
+
+def fetch_voice_settings(api_key: str, voice_id: str, timeout: float = SETTINGS_TIMEOUT,
+                         get: Callable[[str, str, float], Optional[Dict[str, float]]] = _get_settings
+                         ) -> Optional[Dict[str, float]]:
+    """
+    The voice's saved settings from ElevenLabs (free, no characters), None on any failure. Never
+    raises, never logs. Like urllib_post, the WHOLE call - DNS lookup and a slow reply included - is
+    cut off after `timeout`: it runs on a helper thread that is no longer waited for, so a stuck
+    resolver can't keep the voice "loading".
+    """
+    box: List[Optional[Dict[str, float]]] = []
+
+    def work() -> None:
+        try:
+            box.append(get(api_key, voice_id, timeout))
+        except Exception:           # boundary: whatever it was, the answer is "couldn't read them"
+            box.append(None)
+
+    thread = threading.Thread(target=work, name="elevenlabs-settings", daemon=True)
+    thread.start()
+    thread.join(timeout)
+    return box[0] if box else None
+
+
 # ---- The replay cache ---------------------------------------------------------------------------
 def cache_key(voice_id: str, model: str, voice_settings: Dict[str, float], text: str) -> str:
     """Identity of one rendered line: voice, model, settings, output format and the exact text."""
@@ -474,7 +570,8 @@ class ElevenLabsEngine(speech.SpeechEngine, speech.VoiceSlot):
                  fallback_check: Optional[Callable[[], Optional[str]]] = None,
                  vi_voice_id: str = "", vi_api_key: str = "", vi_model: str = "",
                  vi_slot: Optional[speech.VoiceSlot] = None,
-                 vi_voice_settings: Optional[Dict[str, float]] = None) -> None:
+                 vi_voice_settings: Optional[Dict[str, float]] = None,
+                 settings_fetch: Optional[SettingsFetch] = None) -> None:
         self._api_key = api_key
         self.voice_id = voice_id
         self.model = model
@@ -489,7 +586,9 @@ class ElevenLabsEngine(speech.SpeechEngine, speech.VoiceSlot):
         self.fallback_name = fallback
         self._make_fallback = make_fallback
         self._fallback_check = fallback_check    # cheap "is the fallback installed?" test, run at load
-        self.voice_settings = dict(voice_settings or {})
+        self._chosen = dict(voice_settings or {})        # what .env chose; voice_settings is what is SENT
+        self.voice_settings = dict(self._chosen)        # becomes chosen-on-top-of-saved at load
+        self._settings_fetch = settings_fetch           # None = never ask (tests, and the default)
         self.cache = cache
         self._http: HttpPost = http or urllib_post
         self._clock = clock
@@ -524,9 +623,12 @@ class ElevenLabsEngine(speech.SpeechEngine, speech.VoiceSlot):
             if not supports_vietnamese(vi_model_id):
                 which = "ELEVENLABS_VI_MODEL" if vi_model else "ELEVENLABS_MODEL (ELEVENLABS_VI_MODEL is blank)"
                 self.vi_ignored = f"{which} is {vi_model_id}, which can't read Vietnamese"
+                if vi_voice_settings:
+                    self.vi_ignored += " (so ELEVENLABS_VI_STABILITY/_SIMILARITY/_SPEED do nothing either)"
             else:
                 vi = ElevenLabsEngine(vi_key, vi_voice_id, model=vi_model_id, fallback=fallback,
-                                      voice_settings=vi_voice_settings, cache=cache, timeout=timeout,
+                                      voice_settings=vi_voice_settings, settings_fetch=settings_fetch,
+                                      cache=cache, timeout=timeout,
                                       http=lambda u, h, b, t: self._http(u, h, b, t),
                                       clock=lambda: self._clock())
                 vi._names = ("ELEVENLABS_VI_API_KEY or ELEVENLABS_API_KEY", "ELEVENLABS_VI_VOICE_ID",
@@ -557,6 +659,7 @@ class ElevenLabsEngine(speech.SpeechEngine, speech.VoiceSlot):
                         f"Amy will speak with the {self.fallback_name} fallback voice instead of ElevenLabs")
             self._fallback_engine()                 # always needed now: fail the load if it can't run
         else:
+            self._apply_saved_settings()
             log.info(f"ElevenLabs voice configured ({self.model}); the {self.fallback_name} "
                      "fallback loads only if it is needed")
             problem = self._fallback_check() if self._fallback_check else None
@@ -564,6 +667,18 @@ class ElevenLabsEngine(speech.SpeechEngine, speech.VoiceSlot):
                 log.warning(f"ELEVENLABS_FALLBACK={self.fallback_name} isn't ready ({problem}) - "
                             "if ElevenLabs fails, those lines will not be spoken")
         self._loaded = True
+
+    def _apply_saved_settings(self) -> None:
+        """At load, on the loading thread: send the chosen settings on top of the voice's saved ones (see merge_settings)."""
+        self.voice_settings = dict(self._chosen)
+        if not self._chosen or self._settings_fetch is None:
+            return
+        stored = self._settings_fetch(self._api_key, self.voice_id)
+        if stored is None:
+            log.info(f"Couldn't read the saved voice settings of the {self._label} voice; the settings left "
+                     "blank in .env may use ElevenLabs' defaults instead of the voice's own")
+            return
+        self.voice_settings = merge_settings(stored, self._chosen)
 
     def _load_vietnamese(self) -> None:
         """Set up the Vietnamese voice and say, once, what Vietnamese will sound like. Names settings, never values."""
@@ -579,6 +694,7 @@ class ElevenLabsEngine(speech.SpeechEngine, speech.VoiceSlot):
             if vi.missing:
                 log.warning(f"{' and '.join(vi.missing)} not usable in .env - the main voice reads Vietnamese instead")
             else:
+                vi._apply_saved_settings()
                 log.info(f"ElevenLabs Vietnamese voice configured ({vi.model})")
         if not supports_vietnamese(self.model) and unusable and not self.vi_ignored:
             log.info(f"The main ElevenLabs model ({self.model}) can't read Vietnamese and no Vietnamese voice is "

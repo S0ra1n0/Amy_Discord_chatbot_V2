@@ -1094,7 +1094,7 @@ QUOTA, NO_VOICE = (402, b'{"detail": {"code": "insufficient_credits"}}'), (404, 
 
 
 def build_vi(main=(GOOD,), vi=(GOOD_VI,), vi_key=VI_KEY, vi_voice=VI_VOICE, vi_model="", model=OK_MODEL,
-             key=KEY, voice=VOICE, cache=None, settings=None, vi_settings=None):
+             key=KEY, voice=VOICE, cache=None, settings=None, vi_settings=None, fetch=None):
     """(engine, routed http, fallbacks made, clock) with a Vietnamese voice."""
     http = RoutedHttp(**{VOICE: main, VI_VOICE: vi})
     made, clock = [], Clock()
@@ -1105,7 +1105,7 @@ def build_vi(main=(GOOD,), vi=(GOOD_VI,), vi_key=VI_KEY, vi_voice=VI_VOICE, vi_m
 
     eng = el.ElevenLabsEngine(key, voice, model=model, fallback="piper", make_fallback=make, cache=cache,
                               http=http, clock=clock, vi_voice_id=vi_voice, vi_api_key=vi_key, vi_model=vi_model,
-                              voice_settings=settings, vi_voice_settings=vi_settings)
+                              voice_settings=settings, vi_voice_settings=vi_settings, settings_fetch=fetch)
     eng.load()
     return eng, http, made, clock
 
@@ -1148,6 +1148,98 @@ eng, http, made, clock = build_vi(settings={"speed": 1.05})
 eng.synthesize_lang(VI_TEXT, "vi")
 check("...blank VI settings: the main voice's speed is NOT sent to the Vietnamese voice",
       "voice_settings" not in http.calls[0][2], http.calls)
+
+# Review 2026-12-08: ElevenLabs' docs don't say whether fields a request leaves out keep the
+# voice's saved values or fall to API defaults. So the chosen settings go on top of the SAVED ones.
+print()
+print("=== chosen settings go on top of the voice's saved settings ===")
+SAVED_MAIN = {"stability": 0.3, "similarity_boost": 0.9, "style": 0.2, "use_speaker_boost": True, "speed": 1.0}
+SAVED_VI = {"stability": 0.4, "similarity_boost": 0.8, "style": 0.5, "use_speaker_boost": False, "speed": 1.0}
+check("parse_stored_settings keeps the known numbers and the boost flag",
+      el.parse_stored_settings(b'{"stability": 1, "similarity_boost": 0.75, "style": 0, "use_speaker_boost": true,'
+                               b' "speed": 1, "clone_strength": null, "extra": "x"}')
+      == {"stability": 1.0, "similarity_boost": 0.75, "style": 0.0, "use_speaker_boost": True, "speed": 1.0})
+check("parse_stored_settings: junk, a list or a wrong type -> None or left out",
+      el.parse_stored_settings(b"not json") is None and el.parse_stored_settings(b"[1]") is None
+      and el.parse_stored_settings(b'{"stability": "high", "use_speaker_boost": 1}') == {})
+check("merge_settings: nothing chosen sends nothing; chosen wins over saved; unreadable saved -> chosen only",
+      el.merge_settings(SAVED_MAIN, {}) == {}
+      and el.merge_settings(SAVED_MAIN, {"speed": 1.05}) == {**SAVED_MAIN, "speed": 1.05}
+      and el.merge_settings(None, {"speed": 1.05}) == {"speed": 1.05})
+asked = []
+
+
+def fake_fetch(key, voice):
+    asked.append((key, voice))
+    return dict(SAVED_VI if voice == VI_VOICE else SAVED_MAIN)
+
+
+eng, http, made, clock = build_vi(settings={"speed": 1.05}, vi_settings={"stability": 0.6, "speed": 0.92},
+                                  fetch=fake_fetch)
+eng.synthesize_lang(VI_TEXT, "vi")
+eng.synthesize("Hello there, friend.")
+check("each voice's saved settings are read once at load, with its own key",
+      sorted(asked) == sorted([(KEY, VOICE), (VI_KEY, VI_VOICE)]), asked)
+check("the Vietnamese request carries its saved settings with the VI choices on top",
+      http.calls[0][2].get("voice_settings") == {**SAVED_VI, "stability": 0.6, "speed": 0.92}, http.calls[0])
+check("the English request carries the main voice's saved settings with ELEVENLABS_SPEED on top",
+      http.calls[1][2].get("voice_settings") == {**SAVED_MAIN, "speed": 1.05}, http.calls[1])
+asked.clear()
+eng, http, made, clock = build_vi(fetch=fake_fetch)
+eng.synthesize_lang(VI_TEXT, "vi")
+eng.synthesize("Hello there, friend.")
+check("nothing chosen: nothing is fetched and no settings are sent (the voice uses its own)",
+      asked == [] and all("voice_settings" not in c[2] for c in http.calls), (asked, http.calls))
+records.clear()
+eng, http, made, clock = build_vi(settings={"speed": 1.05}, fetch=lambda k, v: None)
+eng.synthesize("Hello there, friend.")
+check("saved settings unreadable: only the chosen ones are sent, and an INFO line says so (no key)",
+      http.calls[-1][2].get("voice_settings") == {"speed": 1.05}
+      and any(lvl == logging.INFO and "Couldn't read the saved voice settings" in m for lvl, m in records.records)
+      and KEY not in records.everything() and not records.warnings(), records.records)
+_host = el.API_HOST
+el.API_HOST = "http://127.0.0.1:9"                 # nothing listens there: refused at once
+try:
+    try:
+        _got, _err = el.fetch_voice_settings(KEY, VOICE, timeout=2), ""
+    except Exception as e:      # the check below reports it as a FAIL, not a crash
+        _got, _err = "raised", type(e).__name__
+    check("fetch_voice_settings never raises: an unreachable host gives None", _got is None, _err)
+finally:
+    el.API_HOST = _host
+# Review: urllib's timeout doesn't cover the DNS lookup - a stuck one must not keep the voice loading.
+import threading as _th
+_release = _th.Event()
+_t0 = time.monotonic()
+_got = el.fetch_voice_settings(KEY, VOICE, timeout=0.3, get=lambda k, v, t: _release.wait(30) and None)
+_took = time.monotonic() - _t0
+_release.set()
+check("fetch_voice_settings stops waiting at its timeout even if the request hangs (a stuck DNS lookup)",
+      _got is None and _took < 2.0, "%.1f s" % _took)
+
+
+def _boom(k, v, t):
+    raise RuntimeError("anything")
+
+
+_escaped = []
+_old_hook = _th.excepthook
+_th.excepthook = lambda a: _escaped.append(a.exc_type.__name__)     # an exception leaving the helper thread
+try:
+    _got = el.fetch_voice_settings(KEY, VOICE, get=_boom)
+finally:
+    _th.excepthook = _old_hook
+check("...and a getter that raises anything still gives None, caught inside the helper (no thread traceback)",
+      _got is None and _escaped == [], _escaped)
+try:
+    _got = el.parse_stored_settings(b"[" * 8192)
+except RecursionError:
+    _got = "raised RecursionError"
+check("parse_stored_settings: deeply nested junk gives None, not a RecursionError", _got is None, _got)
+check("format_elevenlabs shows the chosen settings for each voice (numbers only)",
+      el.format_elevenlabs("m", "piper", vi_model="v", settings={"speed": 1.05},
+                           vi_settings={"stability": 0.6, "similarity_boost": 0.8, "speed": 0.92})
+      == "ElevenLabs m (speed 1.05) + Vietnamese voice (v, stability 0.6, similarity 0.8, speed 0.92) (fallback: piper)")
 
 eng, http, made, clock = build_vi(vi_voice="")
 check("no Vietnamese voice set: the MAIN voice reads Vietnamese (the temporary fallback)",

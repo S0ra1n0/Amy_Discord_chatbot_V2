@@ -336,6 +336,17 @@ check("ELEVENLABS_VI_STABILITY/_SPEED reach the Vietnamese voice; ELEVENLABS_SPE
       and el["settings"] == {"speed": 1.05}, el)
 code, res, out = probe({**BASE, "ELEVENLABS_VI_VOICE_ID": "ViVoice_2", "ELEVENLABS_VI_STABILITY": "calm"})
 el = res and res["elevenlabs"]
+code, res, out = probe({**BASE, "ELEVENLABS_VI_SPEED": "0.92"})
+check("ELEVENLABS_VI_* settings without ELEVENLABS_VI_VOICE_ID: a warning says they do nothing",
+      any("[WARNING]" in l and "ELEVENLABS_VI_VOICE_ID is not" in l for l in out.splitlines()), out[-400:])
+code, res, out = probe({**BASE, "ELEVENLABS_VI_VOICE_ID": "ViVoice_2", "ELEVENLABS_SPEED": "1.05",
+                        "ELEVENLABS_VI_STABILITY": "0.6"})
+check("the voice description shows the chosen settings of both voices",
+      res is not None and res["voice_description"]
+      == "ElevenLabs eleven_flash_v2_5 (speed 1.05) + Vietnamese voice (eleven_flash_v2_5, stability 0.6) (fallback: piper)"
+      and not any("ELEVENLABS_VI_VOICE_ID is not" in l for l in out.splitlines()), res and res["voice_description"])
+code, res, out = probe({**BASE, "ELEVENLABS_VI_VOICE_ID": "ViVoice_2", "ELEVENLABS_VI_STABILITY": "calm"})
+el = res and res["elevenlabs"]
 check("a bad ELEVENLABS_VI_STABILITY warns by its own name and is ignored",
       el and el["vi"] and el["vi"]["settings"] == {}
       and any("[WARNING]" in l and "ELEVENLABS_VI_STABILITY" in l for l in out.splitlines()), out[-400:])

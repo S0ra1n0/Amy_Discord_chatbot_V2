@@ -329,7 +329,8 @@ def describe_voice() -> str:
             ELEVENLABS_MODEL, ELEVENLABS_FALLBACK,
             vi_model=(ELEVENLABS_VI_MODEL or ELEVENLABS_MODEL)
             if ELEVENLABS_VI_VOICE_ID
-            and elevenlabs_tts.supports_vietnamese(ELEVENLABS_VI_MODEL or ELEVENLABS_MODEL) else "")
+            and elevenlabs_tts.supports_vietnamese(ELEVENLABS_VI_MODEL or ELEVENLABS_MODEL) else "",
+            settings=ELEVENLABS_SETTINGS, vi_settings=ELEVENLABS_VI_SETTINGS)
     if TTS_ENGINE == "piper":
         return speech.format_piper(PIPER_VOICE, PIPER_LENGTH, PIPER_PITCH, PIPER_SOFT)
     return f"{speech.format_recipe(AMY_VOICE)} at {TTS_SPEED}x"
@@ -347,6 +348,9 @@ def make_local_engine(name: str) -> speech.SpeechEngine:
 def make_engine() -> speech.SpeechEngine:
     """The engine TTS_ENGINE names. ElevenLabs builds its fallback only when first needed."""
     if TTS_ENGINE == "elevenlabs":
+        if ELEVENLABS_VI_SETTINGS and not ELEVENLABS_VI_VOICE_ID:
+            log.warning("ELEVENLABS_VI_STABILITY/_SIMILARITY/_SPEED are set but ELEVENLABS_VI_VOICE_ID is not: "
+                        "they do nothing - the main voice reads Vietnamese with the main settings")
         return elevenlabs_tts.ElevenLabsEngine(
             ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID, model=ELEVENLABS_MODEL,
             fallback=ELEVENLABS_FALLBACK,
@@ -357,7 +361,8 @@ def make_engine() -> speech.SpeechEngine:
             voice_settings=ELEVENLABS_SETTINGS,
             cache=elevenlabs_tts.AudioCache(elevenlabs_tts.CACHE_DIR),
             vi_voice_id=ELEVENLABS_VI_VOICE_ID, vi_api_key=ELEVENLABS_VI_API_KEY,
-            vi_model=ELEVENLABS_VI_MODEL, vi_voice_settings=ELEVENLABS_VI_SETTINGS)
+            vi_model=ELEVENLABS_VI_MODEL, vi_voice_settings=ELEVENLABS_VI_SETTINGS,
+            settings_fetch=elevenlabs_tts.fetch_voice_settings)
     return make_local_engine(TTS_ENGINE)
 
 

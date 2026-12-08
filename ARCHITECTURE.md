@@ -229,7 +229,14 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `ELEVENLABS_VI_SIMILARITY` and `ELEVENLABS_VI_SPEED` (`parse_voice_settings`, prefix "ELEVENLABS_VI_", passed as
   `vi_voice_settings`); the main voice's settings must never reach it - blank means the Vietnamese
   voice's designed settings, not "inherit" (each voice is tuned by ear on its own). When the main
-  voice covers Vietnamese, it uses its own (main) settings. Order: slot, then the main voice, then
+  voice covers Vietnamese, it uses its own (main) settings. **Chosen settings are sent on top of the
+  voice's SAVED settings** (`fetch_voice_settings` once per voice at load, on the loading thread,
+  bounded like `urllib_post` - a helper thread with one overall deadline, DNS lookup included;
+  `merge_settings`): ElevenLabs' docs don't say what a request's omitted fields fall back to, so a
+  partial `voice_settings` could reset them to API defaults. Nothing chosen = nothing fetched and
+  nothing sent; saved settings unreadable = only the chosen ones, with one INFO line. The engine
+  takes the fetcher as `settings_fetch` (None in tests: no network). `describe_voice` shows the
+  chosen settings of each voice (`format_settings`, numbers only). Order: slot, then the main voice, then
   nothing (a refusal, never the fallback engine). Each ElevenLabs voice has its OWN cool-down state and counters; with the SAME key a
   quota whose body code says credits are used up (`_QUOTA_CODES`), a 429 or a 401 is shared
   (`_share_failure`/`_adopt`: credits, rate and key belong to the account); a bare 402 (a plan
