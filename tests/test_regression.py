@@ -787,6 +787,100 @@ assert all(x["content"] != "cut question" for x in amy.db.get_messages("srv", 43
     "FAIL cut stream must pop the stored question"
 print("chat_streaming P1-P3: OK (open think, second-pass window, unsendable page)")
 
+# ---- the error after a finished page is a NEW message, never an overwrite (paging_broken) -----
+class _NoSendRecording(_NoSendMsg):
+    def __init__(self):
+        super().__init__()
+        self.send_attempts = []
+
+    async def send(self, content=None, **kw):
+        self.send_attempts.append(content)
+        raise _dc.HTTPException(_Resp(), "no permission")
+
+
+def _cut_after_page():
+    yield _chunk("word " * 300)
+    yield _chunk("word " * 300)
+    raise _httpx.ConnectError("down")
+
+
+_saved_iv, _saved_chat, _saved_ws2 = amy.STREAM_EDIT_INTERVAL, amy.ollama.chat, amy.WEB_SEARCH
+amy.STREAM_EDIT_INTERVAL = 0
+amy.ollama.chat, amy.WEB_SEARCH = (lambda **kw: _cut_after_page()), False
+try:
+    _rec = _NoSendRecording()
+    _out = _asyncio.run(amy.chat_streaming("cut again", "srv", 4351, _rec))
+finally:
+    amy.STREAM_EDIT_INTERVAL, amy.ollama.chat, amy.WEB_SEARCH = _saved_iv, _saved_chat, _saved_ws2
+assert _out is None, "FAIL cut stream must return None: %r" % (_out,)
+assert _rec.send_attempts[-1] == amy.CHAT_ERROR_MESSAGE, \
+    "FAIL error after a finished page must be sent as a new message: %r" % _rec.send_attempts
+assert amy.CHAT_ERROR_MESSAGE not in _rec.edits, "FAIL the finished page was overwritten with the error"
+
+# ---- edit throttle: live edits at most once per STREAM_EDIT_INTERVAL --------------------------
+def _live_edits(interval):
+    saved = amy.STREAM_EDIT_INTERVAL
+    amy.STREAM_EDIT_INTERVAL = interval
+    try:
+        _o, m, _c = _drive([[_chunk("a "), _chunk("b "), _chunk("c "), _chunk("d", None), _chunk("", "stop")]],
+                           chan=4352)
+    finally:
+        amy.STREAM_EDIT_INTERVAL = saved
+    return [e for e in m.edits if e.endswith("▌")]
+
+
+assert len(_live_edits(0)) >= 3, "FAIL with no throttle every chunk edits the live message"
+assert _live_edits(3600) == [], "FAIL the edit throttle: no live edit before STREAM_EDIT_INTERVAL has passed"
+
+# ---- the second pass starts clean: pass one's stop reason must not explain pass two's answer ---
+_tc3 = [{"function": {"name": "web_search", "arguments": {"query": "q3"}}}]
+_saved_ws = (amy.websearch.search, amy.websearch.enrich)
+amy.websearch.search, amy.websearch.enrich = _fake_search, _fake_enrich
+try:
+    _out, _m, _ = _drive([[_chunk("", "length", _tc3)], [_chunk("")]], user="q3", search=True, chan=4353)
+finally:
+    amy.websearch.search, amy.websearch.enrich = _saved_ws
+assert _out == amy.llm.NO_ANSWER_MESSAGE, \
+    "FAIL pass one's 'length' must not carry into an empty second pass: %r" % (_out,)
+
+# ---- a stream that failed after asking for a tool runs no search -----------------------------
+def _tool_then_down():
+    yield _chunk("", None, _tc3)
+    raise _httpx.ConnectError("down")
+
+
+_searched.clear()
+amy.websearch.search, amy.websearch.enrich = _fake_search, _fake_enrich
+try:
+    _out, _m, _calls = _drive([_tool_then_down()], user="q4", search=True, chan=4354)
+finally:
+    amy.websearch.search, amy.websearch.enrich = _saved_ws
+assert _out is None and _searched == [] and len(_calls) == 1, \
+    "FAIL an errored pass must not run its tool call: %r %r" % (_out, _searched)
+
+# ---- a failure that escapes the worker thread is re-raised, not lost ("await future") ---------
+_real_ptl = amy.llm.post_to_loop
+
+
+def _ptl_raises_on_sentinel(loop, fn, arg):
+    ok = _real_ptl(loop, fn, arg)
+    if arg is None:
+        raise ValueError("escaped the worker")
+    return ok
+
+
+amy.llm.post_to_loop = _ptl_raises_on_sentinel
+try:
+    try:
+        _drive([[_chunk("x", "stop")]], user="q5", chan=4355)
+        _escaped_exc = None
+    except ValueError as e:
+        _escaped_exc = e
+finally:
+    amy.llm.post_to_loop = _real_ptl
+assert _escaped_exc is not None, "FAIL an exception that escapes the worker thread must be re-raised"
+print("chat_streaming: OK (error after a finished page is a new message, edit throttle, clean second pass)")
+
 # ---- on_message: only conversation reaches chat (seen live 2026-11-02) ----------------------
 # Discord's "X joined the server" system message (new_member, empty content, authored by the
 # new member) used to count against that member's rate limit, get a "Thinking..." reply and be

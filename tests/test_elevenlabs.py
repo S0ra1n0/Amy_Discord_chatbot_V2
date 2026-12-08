@@ -1289,6 +1289,25 @@ _took = time.monotonic() - _t0
 _release.set()
 check("fetch_voice_settings stops waiting at its timeout even if the request hangs (a stuck DNS lookup)",
       _got is None and _took < 2.0, "%.1f s" % _took)
+# run_with_deadline, the one helper under urllib_post and fetch_voice_settings, directly.
+_names = []
+check("run_with_deadline: a result comes back as ('ok', value), run on a daemon thread of the given name",
+      el.run_with_deadline(lambda: (_names.append((_th.current_thread().name, _th.current_thread().daemon)), 42)[1],
+                           2.0, "dl-test") == ("ok", 42) and _names == [("dl-test", True)], _names)
+def _raises_key():
+    raise KeyError("k")
+
+
+_kind, _exc = el.run_with_deadline(_raises_key, 2.0, "dl-test")
+check("run_with_deadline: an exception is carried over as ('err', the exception), not swallowed",
+      _kind == "err" and isinstance(_exc, KeyError), (_kind, _exc))
+_release = _th.Event()
+_t0 = time.monotonic()
+_out = el.run_with_deadline(lambda: _release.wait(30), 0.3, "dl-test")
+_took = time.monotonic() - _t0
+_release.set()
+check("run_with_deadline: a call that hangs gives ('timeout', None) at the deadline, not when it ends",
+      _out == ("timeout", None) and _took < 2.0, (_out, "%.1f s" % _took))
 
 
 def _boom(k, v, t):

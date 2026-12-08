@@ -749,6 +749,164 @@ def cleanup_guild_music(guild_id: int) -> None:
 #----Streaming Chat------
 STREAM_EDIT_INTERVAL: float = 1.5  # Seconds between Discord message edits during streaming
 
+def stream_worker(loop: asyncio.AbstractEventLoop, chunk_queue: "asyncio.Queue[Optional[str]]",
+                  state: llm.StreamState, convo: List[Dict[str, Any]], offer_tools: bool) -> None:
+    """Pump one Ollama stream into the queue. Tool calls are captured, not queued."""
+    try:
+        # Passed explicitly rather than via **kwargs: the ollama stubs are overloaded
+        # and a kwargs dict defeats overload matching. The mode is looked up per model,
+        # because think=False is right for one model and ruinous for another.
+        active = model_manager.current     # once, so the name and its mode agree
+        thinking = think_value(model_manager.think_mode_for(active))
+        if offer_tools:
+            stream = ollama.chat(model=active, messages=convo, stream=True,
+                                 think=thinking,
+                                 keep_alive=OLLAMA_KEEP_ALIVE,
+                                 tools=[websearch.WEB_SEARCH_TOOL])
+        else:
+            stream = ollama.chat(model=active, messages=convo, stream=True,
+                                 think=thinking,
+                                 keep_alive=OLLAMA_KEEP_ALIVE)
+        for chunk in stream:
+            message = chunk['message']
+            calls = message.get('tool_calls') or []
+            if calls:
+                state.tool_calls = list(calls)
+            content = message['content']
+            # Remember why generation stopped, so an empty answer can be explained
+            reason = chunk.get('done_reason')
+            if reason:
+                state.done_reason = reason
+            if not llm.post_to_loop(loop, chunk_queue.put_nowait, content):
+                log.debug("Event loop closed mid-reply (shutting down); stream dropped")
+                return      # the finally's sentinel is dropped the same way
+    except httpx.ConnectError as e:
+        log.warning(f"Ollama unavailable during stream: {e}")
+        state.occurred = True
+    except Exception:       # thread boundary: the reply must still end, with the error shown
+        log.exception("Streaming error")
+        state.occurred = True
+    finally:
+        llm.post_to_loop(loop, chunk_queue.put_nowait, None)  # Sentinel: stream done
+
+
+class LiveReply:
+    """
+    The Discord side of one streamed reply: the message being edited, how much of the text is
+    already finalized into earlier messages, and the text so far. Every Discord edit of the
+    reply goes through here.
+    """
+
+    def __init__(self, msg: discord.Message) -> None:
+        self.active_msg = msg
+        self.committed_len = 0  # Length of display text already finalized into prior messages
+        self.accumulated = ""
+        self.last_edit = time.monotonic()
+        self.paging_broken = False  # A new page could not be sent: stop paging and stop touching messages
+
+    async def flush_overflow(self, display: str) -> None:
+        """While pending text overflows the Discord limit, finalize the active message and start a new one."""
+        if self.paging_broken:
+            return
+        for chunk in plan_overflow(display, self.committed_len):
+            try:
+                await self.active_msg.edit(content=chunk)
+            except discord.HTTPException:
+                pass
+            self.committed_len += len(chunk)
+            try:
+                self.active_msg = await self.active_msg.channel.send("⏳ Thinking...")
+            except discord.HTTPException as e:
+                # Rate limit or missing permission. The active message now holds a finished
+                # page, so leave it alone from here on; the rest of the reply is still stored.
+                log.warning(f"Could not send a further page of the reply: {e}")
+                self.paging_broken = True
+                return
+
+    async def add_chunk(self, chunk: str) -> None:
+        """Take streamed text; at most once per STREAM_EDIT_INTERVAL page it and edit the live message."""
+        self.accumulated += chunk
+        now = time.monotonic()
+        if now - self.last_edit >= STREAM_EDIT_INTERVAL:
+            display = get_display_text(self.accumulated)
+            await self.flush_overflow(display)
+            if not self.paging_broken:
+                try:
+                    await self.active_msg.edit(content=live_message_text(display, self.committed_len))
+                    self.last_edit = now
+                except discord.HTTPException:
+                    pass
+
+    async def set_status(self, text: str) -> None:
+        """Best-effort status line in the live message ("Searching the web...")."""
+        try:
+            await self.active_msg.edit(content=text)
+        except discord.HTTPException:
+            pass
+
+    def restart(self) -> None:
+        """Second pass: the first produced a tool call, not prose. Pages already sent for pass-one
+        prose stay as they are; the new answer pages from its own start in the active message,
+        so the window restarts at 0."""
+        self.accumulated = ""
+        self.committed_len = 0
+
+    async def finish(self, final_response: str) -> None:
+        """The last page and the final edit of the live message."""
+        await self.flush_overflow(final_response)
+        if not self.paging_broken:
+            try:
+                await self.active_msg.edit(content=final_message_text(final_response, self.committed_len))
+            except discord.HTTPException as e:
+                log.error(f"Failed to edit final message: {e}")
+
+    async def show_error(self) -> None:
+        try:
+            if self.paging_broken:      # the active message is a finished page: don't overwrite it
+                await self.active_msg.channel.send(CHAT_ERROR_MESSAGE)
+            else:
+                await self.active_msg.edit(content=CHAT_ERROR_MESSAGE)
+        except discord.HTTPException:
+            pass
+
+
+async def consume_stream(loop: asyncio.AbstractEventLoop, state: llm.StreamState, live: LiveReply,
+                         convo: List[Dict[str, Any]], offer_tools: bool) -> None:
+    """Run one streaming pass, editing the live message as tokens arrive."""
+    chunk_queue: "asyncio.Queue[Optional[str]]" = asyncio.Queue()
+    future = loop.run_in_executor(None, stream_worker, loop, chunk_queue, state, convo, offer_tools)
+    while True:
+        chunk = await chunk_queue.get()
+        if chunk is None:
+            break
+        await live.add_chunk(chunk)
+    await future  # Re-raise any thread exception
+
+
+async def web_search_round(live: LiveReply, messages: List[Dict[str, Any]], call: Any,
+                           user_message: str) -> List[Dict[str, Any]]:
+    """Run the one search a tool call asked for and return the conversation for the second pass."""
+    query = tool_call_query(call, user_message)
+    # Freshness is inferred from the query wording rather than asked of the model - a
+    # second tool parameter measurably cost search decisions (see websearch.py).
+    recency = websearch.infer_recency(query)
+    log.info(f"Web search requested: {query!r} (recency={recency or 'any'})")
+
+    await live.set_status(f"🔍 Searching the web for **{query[:80]}**...")
+
+    # Two phases so the live message reflects what's actually happening: the result
+    # list arrives in about a second, reading the pages themselves takes a few more.
+    results = await websearch.search(query, recency=recency, with_content=False)
+    if results:
+        await live.set_status(f"📖 Reading {len(results)} source(s) for **{query[:60]}**...")
+        await websearch.enrich(results)
+    # tool_name ties the result back to the call. Without it the model treats the
+    # results as an unattributed blob and may insist it has no web access at all.
+    return tool_round_messages(
+        messages, call, websearch.WEB_SEARCH_TOOL["function"]["name"],
+        websearch.format_for_model(query, results, recency=recency))
+
+
 async def chat_streaming(
     user_message: str,
     server_id: Union[int, str],
@@ -764,173 +922,37 @@ async def chat_streaming(
     Returns the final reply text (so it can also be spoken), or None if it failed.
     """
     loop = asyncio.get_running_loop()
-    chunk_queue: asyncio.Queue = asyncio.Queue()
-    error_flag: Dict[str, Any] = {"occurred": False, "done_reason": None, "tool_calls": []}
+    state = llm.StreamState()
 
     db.store_message(server_id, channel_id, "user", user_message)
     # Only the most recent turns are replayed; the full conversation stays in the database.
     history = db.get_messages(server_id, channel_id, limit=HISTORY_LIMIT)
+    messages = llm.build_chat_messages(system_with_time(system_prompt, datetime.now()), history, people_note)
 
-    messages = [{"role": "system",
-                 "content": system_with_time(system_prompt, datetime.now())}] + history
-    if people_note:
-        # On the current user turn, not the system message: a tiny model copies its own earlier
-        # (wrong) answer from the history over a system note. A copy of the dict, so the stored
-        # history is untouched; `messages` is also what the tool-call round is rebuilt from.
-        messages[-1] = {**messages[-1], "content": messages[-1]["content"] + "\n\n" + people_note}
-
-    def stream_worker(convo, offer_tools: bool) -> None:
-        """Pump one Ollama stream into the queue. Tool calls are captured, not queued."""
-        try:
-            # Passed explicitly rather than via **kwargs: the ollama stubs are overloaded
-            # and a kwargs dict defeats overload matching. The mode is looked up per model,
-            # because think=False is right for one model and ruinous for another.
-            active = model_manager.current     # once, so the name and its mode agree
-            thinking = think_value(model_manager.think_mode_for(active))
-            if offer_tools:
-                stream = ollama.chat(model=active, messages=convo, stream=True,
-                                     think=thinking,
-                                     keep_alive=OLLAMA_KEEP_ALIVE,
-                                     tools=[websearch.WEB_SEARCH_TOOL])
-            else:
-                stream = ollama.chat(model=active, messages=convo, stream=True,
-                                     think=thinking,
-                                     keep_alive=OLLAMA_KEEP_ALIVE)
-            for chunk in stream:
-                message = chunk['message']
-                calls = message.get('tool_calls') or []
-                if calls:
-                    error_flag["tool_calls"] = list(calls)
-                content = message['content']
-                # Remember why generation stopped, so an empty answer can be explained
-                reason = chunk.get('done_reason')
-                if reason:
-                    error_flag["done_reason"] = reason
-                if not llm.post_to_loop(loop, chunk_queue.put_nowait, content):
-                    log.debug("Event loop closed mid-reply (shutting down); stream dropped")
-                    return      # the finally's sentinel is dropped the same way
-        except httpx.ConnectError as e:
-            log.warning(f"Ollama unavailable during stream: {e}")
-            error_flag["occurred"] = True
-        except Exception:       # thread boundary: the reply must still end, with the error shown
-            log.exception("Streaming error")
-            error_flag["occurred"] = True
-        finally:
-            llm.post_to_loop(loop, chunk_queue.put_nowait, None)  # Sentinel: stream done
-
-    active_msg = discord_msg
-    committed_len = 0  # Length of display text already finalized into prior messages
-    accumulated = ""
-    last_edit = time.monotonic()
-    paging_broken = False  # A new page could not be sent: stop paging and stop touching messages
-
-    async def flush_overflow(display: str) -> None:
-        """While pending text overflows the Discord limit, finalize the active message and start a new one."""
-        nonlocal active_msg, committed_len, paging_broken
-        if paging_broken:
-            return
-        for chunk in plan_overflow(display, committed_len):
-            try:
-                await active_msg.edit(content=chunk)
-            except discord.HTTPException:
-                pass
-            committed_len += len(chunk)
-            try:
-                active_msg = await active_msg.channel.send("⏳ Thinking...")
-            except discord.HTTPException as e:
-                # Rate limit or missing permission. The active message now holds a finished
-                # page, so leave it alone from here on; the rest of the reply is still stored.
-                log.warning(f"Could not send a further page of the reply: {e}")
-                paging_broken = True
-                return
-
-    async def consume_stream(convo, offer_tools: bool) -> None:
-        """Run one streaming pass, editing the live message as tokens arrive."""
-        nonlocal accumulated, last_edit
-        future = loop.run_in_executor(None, stream_worker, convo, offer_tools)
-        while True:
-            chunk = await chunk_queue.get()
-            if chunk is None:
-                break
-            accumulated += chunk
-
-            now = time.monotonic()
-            if now - last_edit >= STREAM_EDIT_INTERVAL:
-                display = get_display_text(accumulated)
-                await flush_overflow(display)
-                if not paging_broken:
-                    try:
-                        await active_msg.edit(content=live_message_text(display, committed_len))
-                        last_edit = now
-                    except discord.HTTPException:
-                        pass
-        await future  # Re-raise any thread exception
+    live = LiveReply(discord_msg)
 
     # Pass one. Tools are offered only when search is enabled; if the model asks to search
     # we run it and stream a second pass with the findings appended.
-    await consume_stream(messages, offer_tools=WEB_SEARCH)
+    await consume_stream(loop, state, live, messages, offer_tools=WEB_SEARCH)
 
-    call = tool_round_call(error_flag.get("tool_calls") or [], error_flag["occurred"])
+    call = tool_round_call(state.tool_calls, state.occurred)
     if call is not None:                     # one search per message - no tool loops
-        query = tool_call_query(call, user_message)
-        # Freshness is inferred from the query wording rather than asked of the model - a
-        # second tool parameter measurably cost search decisions (see websearch.py).
-        recency = websearch.infer_recency(query)
-        log.info(f"Web search requested: {query!r} (recency={recency or 'any'})")
+        messages = await web_search_round(live, messages, call, user_message)
+        live.restart()
+        state.clear_pass()
+        await consume_stream(loop, state, live, messages, offer_tools=False)
 
-        try:
-            await active_msg.edit(content=f"🔍 Searching the web for **{query[:80]}**...")
-        except discord.HTTPException:
-            pass
-
-        # Two phases so the live message reflects what's actually happening: the result
-        # list arrives in about a second, reading the pages themselves takes a few more.
-        results = await websearch.search(query, recency=recency, with_content=False)
-        if results:
-            try:
-                await active_msg.edit(
-                    content=f"📖 Reading {len(results)} source(s) for **{query[:60]}**...")
-            except discord.HTTPException:
-                pass
-            await websearch.enrich(results)
-        # tool_name ties the result back to the call. Without it the model treats the
-        # results as an unattributed blob and may insist it has no web access at all.
-        messages = tool_round_messages(
-            messages, call, websearch.WEB_SEARCH_TOOL["function"]["name"],
-            websearch.format_for_model(query, results, recency=recency))
-
-        # Reset for the second pass; the first produced a tool call, not prose. Pages already
-        # sent for pass-one prose stay as they are; the new answer pages from its own start
-        # in the active message, so the window restarts at 0.
-        accumulated = ""
-        committed_len = 0
-        error_flag["tool_calls"] = []
-        error_flag["done_reason"] = None
-        await consume_stream(messages, offer_tools=False)
-
-    if error_flag["occurred"]:
+    if state.occurred:
         db.pop_last_message(server_id, channel_id)
-        try:
-            if paging_broken:      # the active message is a finished page: don't overwrite it
-                await active_msg.channel.send(CHAT_ERROR_MESSAGE)
-            else:
-                await active_msg.edit(content=CHAT_ERROR_MESSAGE)
-        except discord.HTTPException:
-            pass
+        await live.show_error()
         return None
 
-    final_response, hit_limit = final_reply(accumulated, error_flag.get("done_reason"))
+    final_response, hit_limit = final_reply(live.accumulated, state.done_reason)
     if hit_limit:
         log.warning("Model hit its token limit before producing an answer")
 
     db.store_message(server_id, channel_id, "assistant", final_response)
-
-    await flush_overflow(final_response)
-    if not paging_broken:
-        try:
-            await active_msg.edit(content=final_message_text(final_response, committed_len))
-        except discord.HTTPException as e:
-            log.error(f"Failed to edit final message: {e}")
+    await live.finish(final_response)
     return final_response
 #----------------------------------------------
 

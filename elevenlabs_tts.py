@@ -213,8 +213,13 @@ def request_url(voice_id: str) -> str:
     return f"{API_HOST}/v1/text-to-speech/{voice_id}?output_format={OUTPUT_FORMAT}"
 
 
+def auth_headers(api_key: str) -> Dict[str, str]:
+    """The key and User-Agent every request to ElevenLabs carries."""
+    return {"xi-api-key": api_key, "User-Agent": USER_AGENT}
+
+
 def request_headers(api_key: str) -> Dict[str, str]:
-    return {"xi-api-key": api_key, "Content-Type": "application/json", "User-Agent": USER_AGENT}
+    return {**auth_headers(api_key), "Content-Type": "application/json"}
 
 
 def request_body(text: str, model: str, voice_settings: Dict[str, float]) -> bytes:
@@ -330,6 +335,27 @@ def _post(url: str, headers: Dict[str, str], body: bytes, timeout: float) -> Tup
         raise OSError(type(e).__name__) from e
 
 
+def run_with_deadline(fn: Callable[[], Any], timeout: float, name: str) -> Tuple[str, Any]:
+    """
+    Run `fn` on a daemon helper thread called `name` and wait at most `timeout` seconds. Returns
+    ("ok", result), ("err", the exception it raised) or ("timeout", None); the thread is never
+    waited for again after a timeout (it ends on its own). Used for calls whose DNS lookup has no
+    timeout of its own.
+    """
+    box: List[Tuple[str, Any]] = []
+
+    def work() -> None:
+        try:
+            box.append(("ok", fn()))
+        except Exception as e:      # boundary: carry any failure over to the calling thread
+            box.append(("err", e))
+
+    thread = threading.Thread(target=work, name=name, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    return box[0] if box else ("timeout", None)
+
+
 def urllib_post(url: str, headers: Dict[str, str], body: bytes, timeout: float) -> Tuple[int, bytes, str]:
     """
     POST and return (status, body, Content-Type). An HTTP error status is a normal return; network
@@ -338,20 +364,9 @@ def urllib_post(url: str, headers: Dict[str, str], body: bytes, timeout: float) 
     own), is cut off after `timeout` seconds: it runs on a helper thread that the caller stops
     waiting for, and that thread ends by itself on its short per-operation timeout.
     """
-    box: List[Tuple[str, Any]] = []
-
-    def work() -> None:
-        try:
-            box.append(("ok", _post(url, headers, body, timeout)))
-        except Exception as e:      # boundary: carry any failure over to the calling thread
-            box.append(("err", e))
-
-    thread = threading.Thread(target=work, name="elevenlabs-post", daemon=True)
-    thread.start()
-    thread.join(timeout)
-    if not box:
+    kind, value = run_with_deadline(lambda: _post(url, headers, body, timeout), timeout, "elevenlabs-post")
+    if kind == "timeout":
         raise TimeoutError("no answer in time")
-    kind, value = box[0]
     if kind == "err":
         raise value
     return value
@@ -404,7 +419,7 @@ def merge_settings(stored: Optional[Dict[str, float]], chosen: Dict[str, float])
 def _get_settings(api_key: str, voice_id: str, timeout: float) -> Optional[Dict[str, float]]:
     """The GET itself, on whatever thread calls it. See fetch_voice_settings."""
     req = urllib.request.Request(settings_url(voice_id), method="GET",
-                                 headers={"xi-api-key": api_key, "User-Agent": USER_AGENT})
+                                 headers=auth_headers(api_key))
     try:
         with urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout) as resp:
             if resp.status != 200:
@@ -423,20 +438,16 @@ def fetch_voice_settings(api_key: str, voice_id: str, timeout: float = SETTINGS_
     cut off after `timeout`: it runs on a helper thread that is no longer waited for, so a stuck
     resolver can't keep the voice "loading".
     """
-    box: List[Optional[Dict[str, float]]] = []
-
-    def work() -> None:
+    def work() -> Optional[Dict[str, float]]:
         try:
-            box.append(get(api_key, voice_id, timeout))
+            return get(api_key, voice_id, timeout)
         except Exception as e:      # boundary: whatever it was, the answer is "couldn't read them"
             logs.log_failure("ElevenLabs saved settings: the request failed", e, (OSError, ValueError),
                              level=logging.DEBUG, logger=log)       # the caller logs the INFO line
-            box.append(None)
+            return None
 
-    thread = threading.Thread(target=work, name="elevenlabs-settings", daemon=True)
-    thread.start()
-    thread.join(timeout)
-    return box[0] if box else None
+    kind, value = run_with_deadline(work, timeout, "elevenlabs-settings")
+    return value if kind == "ok" else None
 
 
 # ---- The replay cache ---------------------------------------------------------------------------

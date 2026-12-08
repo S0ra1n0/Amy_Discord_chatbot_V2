@@ -367,5 +367,28 @@ assert llm.turn_notes("A", "") == "A" and llm.turn_notes("", "B") == "B", "FAIL 
 assert llm.turn_notes("A", "B") == "A\n\nB", "FAIL turn_notes must join with a blank line"
 print("reply_language_note / turn_notes: OK")
 
+# ---- build_chat_messages / StreamState (the pure parts split out of chat_streaming) -----------
+_hist = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"},
+         {"role": "user", "content": "is Bob online?"}]
+_stored = [dict(m) for m in _hist]
+_msgs = llm.build_chat_messages("SYS", _hist, "Bob is online.")
+assert _msgs[0] == {"role": "system", "content": "SYS"} and len(_msgs) == 4, "FAIL system first, then every turn: %r" % _msgs
+assert _msgs[-1] == {"role": "user", "content": "is Bob online?\n\nBob is online."}, \
+    "FAIL people_note must go on the last (current) user turn: %r" % _msgs[-1]
+assert _msgs[1:3] == _hist[:2], "FAIL earlier turns must be unchanged"
+assert _hist == _stored, "FAIL the stored history must never be mutated (the last dict is copied)"
+assert _msgs[-1] is not _hist[-1], "FAIL the last dict must be a copy"
+_plain = llm.build_chat_messages("SYS", _hist)
+assert _plain[-1] == _hist[-1] and "\n\n" not in _plain[-1]["content"], "FAIL no note: the turn is left as stored"
+assert llm.build_chat_messages("SYS", []) == [{"role": "system", "content": "SYS"}], "FAIL empty history"
+_st = llm.StreamState()
+assert (_st.occurred, _st.done_reason, _st.tool_calls) == (False, None, []), "FAIL StreamState defaults"
+assert llm.StreamState().tool_calls is not _st.tool_calls, "FAIL tool_calls must not be shared between states"
+_st.occurred, _st.done_reason, _st.tool_calls = True, "stop", [1]
+_st.clear_pass()
+assert _st.tool_calls == [] and _st.done_reason is None and _st.occurred is True, \
+    "FAIL clear_pass resets the pass's call and reason, never the error flag"
+print("build_chat_messages / StreamState: OK")
+
 print()
 print("ALL LLM TESTS PASSED")

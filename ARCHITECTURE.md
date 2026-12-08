@@ -147,7 +147,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   and ElevenLabs' short error code, nothing else), and `piper_worker_env` strips it
   (`ELEVENLABS_API_KEY` matches the secret-name rule). Redirects are never followed (urllib would
   resend the header). The 15 s limit covers the whole call, DNS included: `urllib_post` runs the
-  request on a helper thread it stops waiting for; each socket operation there may use the whole
+  request on a helper thread it stops waiting for (`run_with_deadline`, shared with
+  `fetch_voice_settings`); each socket operation there may use the whole
   limit, because the endpoint sends its headers only once the entire sentence is generated, and the
   thread's own deadline ends it. A request abandoned at the limit may still be billed and isn't
   counted. A 200 is refused only when its Content-Type is clearly not audio (`is_audio_reply`:
@@ -756,8 +757,12 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   without generating). It must never block and must swallow errors. An idle model is unloaded
   after about 5 minutes and reloading costs ~4.3s, hence the keep-alive on every call.
 - **Tool results need `tool_name`**, or the model ignores its own search results.
-- **`chat_streaming` only does the I/O.** The worker thread, the queue, the 1.5 s edit throttle
-  and the Discord calls stay in the bot; every decision is a pure `llm.py` helper:
+- **`chat_streaming` only does the I/O, and is a short orchestrator.** The worker thread
+  (`stream_worker`, module level; reports into an `llm.StreamState`), the queue, the 1.5 s edit
+  throttle and the Discord calls stay in the bot - the paging state of the live message lives in
+  `LiveReply` (every edit of the reply goes through it), one pass is `consume_stream`, the search
+  is `web_search_round`; every decision is a pure `llm.py` helper: `build_chat_messages` (system
+  text + history, `people_note` on a COPY of the last turn),
   `plan_overflow` (which pieces to finalize once pending text passes `STREAM_CHUNK_LIMIT`),
   `live_message_text` / `final_message_text`, `final_reply` (empty answer: token ceiling vs
   ordinary stop), `tool_round_call` / `tool_call_query` / `tool_round_messages` (one search,

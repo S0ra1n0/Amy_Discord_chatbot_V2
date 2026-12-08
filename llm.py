@@ -12,6 +12,7 @@ to import the entire bot, which builds a Discord client and opens its database.
 """
 
 import re
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -212,6 +213,33 @@ def system_with_time(system_prompt: str, now: datetime) -> str:
         f"{now.strftime('%Y-%m-%d %H:%M:%S')} ({now.strftime('%A')}). "
         "Use this information when answering questions about time."
     )
+
+
+def build_chat_messages(system_text: str, history: List[Dict[str, Any]],
+                        people_note: str = "") -> List[Dict[str, Any]]:
+    """
+    The messages the model sees: the system text, then the stored history. A people_note goes on
+    the current user turn (the last message), not the system message: a tiny model copies its own
+    earlier (wrong) answer from the history over a system note. The last dict is COPIED, so the
+    stored history is untouched; the result is also what the tool-call round is rebuilt from.
+    """
+    messages = [{"role": "system", "content": system_text}] + history
+    if people_note:
+        messages[-1] = {**messages[-1], "content": messages[-1]["content"] + "\n\n" + people_note}
+    return messages
+
+
+@dataclass
+class StreamState:
+    """What the streaming thread learned about one reply, read by the bot once the pass is over."""
+    occurred: bool = False                   # the stream failed (Ollama down, or any error)
+    done_reason: Optional[str] = None        # why generation stopped, to explain an empty answer
+    tool_calls: List[Any] = field(default_factory=list)
+
+    def clear_pass(self) -> None:
+        """Between the tool round's two passes: the first made a tool call, not prose."""
+        self.tool_calls = []
+        self.done_reason = None
 
 
 def plan_overflow(display: str, committed_len: int,
