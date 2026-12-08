@@ -3,7 +3,7 @@
 -c constraints.txt
 
 python-dotenv==1.2.4
-ollama==0.6.3
+ollama==0.6.5
 httpx==0.28.1
 
 # The [voice] extra is required - it pulls PyNaCl (pinned <1.6 by discord.py) and
