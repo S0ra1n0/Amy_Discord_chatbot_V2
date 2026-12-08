@@ -211,6 +211,18 @@ keeps its replies clean:
 
 Under `auto`, Ollama puts the reasoning in a separate field that never reaches Discord.
 
+Loading a big model can take a while, so `/model <name>` shows its progress by **editing one message** instead of leaving you at "thinking":
+
+```
+🧠 Switching to `qwen3:4b`... releasing `qwen3.5:2b`
+⏳ Loading `qwen3:4b` into memory... (this can take a while on a big model)
+🧠 Model switched to `qwen3:4b`            (plus the reasoning note, if any)
+⏳ Warming up...
+✅ Ready (loaded in 4.3s)                  (or: ⚠️ Couldn't preload it; the first reply will be slower)
+```
+
+If you pick yet another model before the warm-up ends, the older message says so (`ℹ️ Another model was chosen meanwhile.`) rather than claiming "Ready" for the wrong model. `/model` with no name, and the "not found" / "Ollama unreachable" answers, stay a single plain message; if Discord refuses the edits (at any point), you still get the final answer, with its reasoning note, as a normal reply. Amy stops waiting for "Ready" before Discord's 15-minute reply window closes and then says it is still loading in the background.
+
 Switching also **releases the previous model** from memory before loading the new one. Both
 resident at once fills an 8GB GPU — one measured switch took **337 seconds** that way, against
 **14 seconds** once the old model is freed first. If Amy can't work out how a model behaves

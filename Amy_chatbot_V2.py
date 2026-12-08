@@ -16,6 +16,7 @@ from typing import (Any, Awaitable, Callable, Dict, List, Optional, Tuple,
 
 from dotenv import dotenv_values, load_dotenv
 import ollama
+import aiohttp
 import discord
 from discord.ext import tasks
 from discord import app_commands
@@ -3469,7 +3470,40 @@ async def slash_status(interaction: discord.Interaction) -> None:
 @admin_only()
 async def slash_model(interaction: discord.Interaction, name: str = "") -> None:
     await interaction.response.defer()
-    await send_reply(interaction, await model_manager.switch(name))
+    shown = False
+
+    async def edit_reply(text: str) -> bool:
+        # The deferred "thinking" message is edited in place, stage by stage. A failed edit
+        # (deleted message, expired token, network trouble) is cosmetic: the switch itself
+        # carries on, so this is a boundary for the errors an edit can raise.
+        try:
+            await interaction.edit_original_response(content=text)
+        except (discord.HTTPException, aiohttp.ClientError, asyncio.TimeoutError) as e:
+            log.debug(f"/model progress edit failed: {type(e).__name__}: {e}")
+            return False
+        return True
+
+    async def progress(text: str) -> None:
+        nonlocal shown
+        shown = await edit_reply(text) or shown
+
+    result = await model_manager.switch(name, progress)
+    # Read the warm-up task before any await: a second /model could replace it meanwhile
+    warm_task = model_manager.warmup_task
+    if not shown:
+        # No name, a refusal, or every edit failed: the plain one-message answer
+        await send_reply(interaction, result)
+        return
+    if not await edit_reply(f"{result}\n{models.WARMING_LINE}"):
+        # Edits worked at first, then stopped (message deleted, token gone): the message now
+        # shows a stale "Switching/Loading", so the answer, with its reasoning note, goes out
+        # as a normal reply. If a failed edit had in fact reached Discord this can repeat the
+        # text once; that beats losing the answer. No "Ready" line is tracked then.
+        await send_reply(interaction, result)
+        return
+    age = (discord.utils.utcnow() - interaction.created_at).total_seconds()
+    line = await model_manager.wait_ready(name, warm_task, models.wait_budget(age))
+    await edit_reply(f"{result}\n{line}")
 
 
 @tree.command(name="forget", description="Wipe Amy's conversation memory for this channel")

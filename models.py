@@ -11,7 +11,7 @@ The rules that shaped this code are in ARCHITECTURE.md under "The model (Ollama)
 import asyncio
 import logging
 import time
-from typing import List, Optional, Tuple, Union
+from typing import Awaitable, Callable, List, Optional, Tuple, Union
 
 import httpx
 import ollama
@@ -42,6 +42,55 @@ PROBE_KEEP_ALIVE: str = "2m"
 PARAPHRASE_MAX_TOKENS: int = 120
 
 
+# How long /model waits for the background warm-up before it stops watching and says so. The
+# warm-up itself is never cancelled (shielded): this only bounds the progress message.
+WARM_WAIT_TIMEOUT: float = 600.0
+
+# A deferred interaction's token is good for 15 minutes; stop editing a little before that.
+INTERACTION_TOKEN_LIFE: float = 14 * 60.0
+
+WARMING_LINE ="⏳ Warming up..."
+WARM_FAILED_LINE = "⚠️ Couldn't preload it; the first reply will be slower"
+WARM_SUPERSEDED_LINE = "ℹ️ Another model was chosen meanwhile."
+WARM_TIMEOUT_LINE = "⚠️ Still loading in the background; the first reply may be slower"
+
+# Reports one stage of a /model switch (a message to show); see ModelManager.switch.
+ProgressCallback = Callable[[str], Awaitable[None]]
+
+
+def switch_progress_text(stage: str, name: str, previous: Optional[str] = None) -> str:
+    """
+    The /model progress message for `stage` ("switching" or "loading").
+
+    "switching" names the model being released, unless there is none or it is the same one.
+    """
+    if stage == "switching":
+        text = f"\U0001F9E0 Switching to `{name}`..."
+        if previous and previous != name:
+            text += f" releasing `{previous}`"
+        return text
+    if stage == "loading":
+        return (f"⏳ Loading `{name}` into memory... "
+                f"(this can take a while on a big model)")
+    raise ValueError(f"unknown switch stage: {stage!r}")
+
+
+def ready_line(ok: bool, seconds: float) -> str:
+    """The closing line of a /model switch once the warm-up has finished."""
+    if ok:
+        return f"✅ Ready (loaded in {seconds:.1f}s)"
+    return WARM_FAILED_LINE
+
+
+def wait_budget(token_age: float, cap: float = WARM_WAIT_TIMEOUT,
+                token_life: float = INTERACTION_TOKEN_LIFE) -> float:
+    """
+    Seconds /model may still wait for the warm-up: `cap`, but never past the interaction
+    token's life (`token_age` seconds already used), and never below 0.
+    """
+    return max(0.0, min(cap, token_life - token_age))
+
+
 def set_model_residency(name: str, keep_alive: Union[str, int]) -> None:
     """
     Load `name` and hold it for `keep_alive`, or unload it at once with keep_alive=0.
@@ -68,6 +117,8 @@ class ModelManager:
         self.current: str = db.get_setting("model") or default
         # Held so the warm-up task isn't garbage collected mid-flight
         self.warmup_task: Optional[asyncio.Task] = None
+        # How long the last finished warm-up took (what /model shows as "loaded in N.Ns")
+        self.last_warm_seconds: float = 0.0
 
     def think_mode_for(self, model_name: str) -> str:
         """
@@ -127,8 +178,25 @@ class ModelManager:
             log.info(f"{model_name} gave no usable reply in '{mode}' mode")
         return None
 
-    async def switch(self, name: str) -> str:
-        """Show the active Ollama model, or switch to another installed one (/model)."""
+    async def _report(self, progress: Optional[ProgressCallback], text: str) -> None:
+        """Show one progress stage. Never raises: a lost progress edit must not stop a switch."""
+        if progress is None:
+            return
+        try:
+            await progress(text)
+        except Exception as e:      # boundary: progress is cosmetic, the switch must finish
+            logs.log_failure("Could not show /model progress", e, (),
+                             level=logging.WARNING, logger=log)
+
+    async def switch(self, name: str, progress: Optional[ProgressCallback] = None) -> str:
+        """
+        Show the active Ollama model, or switch to another installed one (/model).
+
+        `progress`, if given, is awaited with a message at each slow stage of an actual switch
+        (installed -> releasing the old model, then loading the new one). The no-name and
+        refusal answers never call it. The returned text is the final answer; the warm-up
+        then runs on in the background (see wait_ready).
+        """
         if not name:
             return (f"\U0001F9E0 Current model: `{self.current}` "
                     f"(reasoning: {self.think_mode_for(self.current)})\nPass a name to switch.")
@@ -149,6 +217,7 @@ class ModelManager:
         # it - on an 8GB GPU that leaves ~300MB free, and one measured switch took 337s.
         # Freeing first: 14s.
         previous = self.current
+        await self._report(progress, switch_progress_text("switching", name, previous))
         if previous and previous != name:
             try:
                 await loop.run_in_executor(None, set_model_residency, previous, 0)
@@ -159,6 +228,8 @@ class ModelManager:
         # Establish how this model handles reasoning before committing to it. Without this,
         # switching to a model that ignores think=False silently fills Discord with the
         # model's internal monologue, several times slower, and nothing says why.
+        # This is the slow part (the probe makes Ollama load the model), so say so first.
+        await self._report(progress, switch_progress_text("loading", name))
         working = await self.probe_think_mode(name)
 
         self.current = name
@@ -178,6 +249,34 @@ class ModelManager:
             note = (f"\nℹ️ This one needs `{working}` reasoning mode rather than the usual "
                     f"`{self.think_default}`, so I've set that for it.")
         return f"\U0001F9E0 Model switched to `{name}`{note}"
+
+    async def wait_ready(self, name: str, task: Optional[asyncio.Task] = None,
+                         timeout: float = WARM_WAIT_TIMEOUT) -> str:
+        """
+        After switch(): wait for the warm-up it started and return the line to close the
+        /model message with ("Ready (loaded in N.Ns)" or why not). Never raises.
+
+        `task` is the warm-up switch() created: the caller reads `warmup_task` right after
+        switch() returns (before any await) and passes it, so a /model that runs while the
+        caller is busy editing cannot swap it. If another switch (or the startup check)
+        replaced the task or the active model meanwhile, this one's result would describe the
+        wrong model, so it says that instead. The wait is bounded and shielded: giving up
+        never cancels the load itself.
+        """
+        task = task or self.warmup_task
+        if task is None:
+            return WARM_FAILED_LINE
+        try:
+            ok = await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+        except asyncio.TimeoutError:
+            return WARM_TIMEOUT_LINE
+        except Exception as e:      # boundary: only a closing line, warm() itself swallows errors
+            logs.log_failure(f"Warm-up of '{name}' ended badly", e, (),
+                             level=logging.WARNING, logger=log)
+            return WARM_FAILED_LINE
+        if self.current != name or self.warmup_task is not task:
+            return WARM_SUPERSEDED_LINE
+        return ready_line(bool(ok), self.last_warm_seconds)
 
     def preload(self, name: str) -> None:
         """Load `name` and keep it resident for the keep-alive window. Blocking."""
@@ -204,7 +303,8 @@ class ModelManager:
             logs.log_failure(f"Could not warm '{target}', the first reply will be slower", e,
                              OLLAMA_ERRORS + (asyncio.TimeoutError,), level=logging.WARNING, logger=log)
             return False
-        log.info(f"Model '{target}' warmed in {time.monotonic() - started:.1f}s "
+        self.last_warm_seconds = time.monotonic() - started
+        log.info(f"Model '{target}' warmed in {self.last_warm_seconds:.1f}s "
                  f"(stays loaded for {self.keep_alive})")
         return True
 

@@ -746,6 +746,16 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   holds it resident, so switching loaded both at once; on an 8GB GPU one `/model` took 337s.
   Freeing first: 14s. The probe uses a short `PROBE_KEEP_ALIVE` so a rejected candidate
   doesn't stay loaded either.
+- **`/model` shows progress by editing one message, and progress is cosmetic.**
+  `ModelManager.switch(name, progress)` awaits the optional callback with
+  `switch_progress_text("switching"|"loading", ...)` before the slow steps (never for the
+  no-name or refusal answers); `_report` absorbs a failing callback. The handler closes the
+  message with `wait_ready(name, task=..., timeout=...)`, where `task` is `warmup_task` read right
+  after `switch()` returns (before any await). It waits on the shielded warm-up (bounded by
+  `wait_budget`: `WARM_WAIT_TIMEOUT`, but never past the 15-minute interaction token) and
+  returns `ready_line(ok, last_warm_seconds)`, or the "another model was chosen" line when
+  `current` or `warmup_task` changed, so a stale "Ready" is never shown. If edits stop working
+  after the first, the answer is sent as a normal reply instead of being lost.
 - **The probe needs about 256 tokens.** In `auto` mode the reasoning uses the budget first, so
   a small cap returns empty content. Empty content with a filled `thinking` field means the
   mode works.

@@ -287,6 +287,18 @@ class Interaction:
         self.followup = Followup(self)
         self.deleted_original = 0        # delete_original_response calls
         self.delete_raises = None        # an exception instance to raise from it
+        self.original_edits = []         # contents passed to edit_original_response
+        self.edit_raises = None          # an exception instance to raise from it ...
+        self.edit_raises_after = 0       # ... once this many edits have gone through
+        self.on_edit = None              # async callback(content) run after each edit
+        self.created_at = discord.utils.utcnow()    # when the interaction (token) began
+
+    async def edit_original_response(self, content=None, embed=None, view=None):
+        if self.edit_raises is not None and len(self.original_edits) >= self.edit_raises_after:
+            raise self.edit_raises
+        self.original_edits.append(content)
+        if self.on_edit is not None:
+            await self.on_edit(content)     # lets a test run something while an edit is in flight
 
     async def delete_original_response(self):
         self.deleted_original += 1

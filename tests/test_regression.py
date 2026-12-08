@@ -488,6 +488,224 @@ finally:
     (amy.ollama.chat, amy.ollama.list, amy.model_manager.think_default,
      amy.model_manager.current) = _m8_saved
 
+# ---- /model shows progress: switching -> loading -> warming -> ready, in one message ------
+# The probe loads the model, which can take minutes on a big one, and the admin used to stare
+# at "thinking". The texts are pure helpers; switch() reports the first two stages through an
+# optional callback; slash_model edits ONE message and closes it when the warm-up ends.
+from _fakes import Interaction as _FakeInteraction, Member as _FakeMember, Guild as _FakeGuild
+_sp = amy.models.switch_progress_text
+
+
+def _pg_texts():
+    assert _sp("switching", "b:4", "a:2") == "\U0001F9E0 Switching to `b:4`... releasing `a:2`", _sp("switching", "b:4", "a:2")
+    assert _sp("switching", "b:4") == "\U0001F9E0 Switching to `b:4`..."
+    assert _sp("switching", "b:4", "b:4") == "\U0001F9E0 Switching to `b:4`...", "same model: nothing to release"
+    assert _sp("switching", "b:4", "") == "\U0001F9E0 Switching to `b:4`..."
+    assert _sp("loading", "b:4") == ("⏳ Loading `b:4` into memory... "
+                                     "(this can take a while on a big model)"), _sp("loading", "b:4")
+    try:
+        _sp("nonsense", "b:4")
+        raise AssertionError("an unknown stage must raise")
+    except ValueError:
+        pass
+    assert amy.models.ready_line(True, 3.14159) == "✅ Ready (loaded in 3.1s)", amy.models.ready_line(True, 3.14159)
+    assert amy.models.ready_line(False, 3.1) == "⚠️ Couldn't preload it; the first reply will be slower"
+    assert amy.models.WARMING_LINE == "⏳ Warming up..."
+    print("switch progress texts: OK")
+
+
+try:
+    _pg_texts()
+except Exception as _pg_err:      # keep the runner's FAIL line
+    print("FAIL /model progress texts: %s" % (_pg_err,))
+    raise
+
+_pg_saved = (amy.ollama.chat, amy.ollama.list, amy.model_manager.think_default,
+             amy.model_manager.current, amy.model_manager.warmup_task)
+
+
+def _pg_setup(warm_fails=False, delay=0.0, gate=None):
+    """
+    A fake Ollama where big:4b probes clean under 'false'. Its warm-up can fail, take `delay`
+    seconds, or block until the test sets `gate` (a threading.Event): overlap tests use the
+    gate, so they depend on ordering and not on timing.
+    """
+    amy.model_manager.think_default = "false"
+    amy.model_manager.current = "old:1"
+    amy.ollama.list = lambda: {"models": [{"model": "old:1"}, {"model": "big:4b"},
+                                          {"model": "other:2"}]}
+
+    def chat(model=None, messages=None, think="unset", keep_alive=None, options=None, **kw):
+        if messages == [] and keep_alive != 0:         # the warm-up preload
+            if gate is not None:
+                gate.wait(10)           # a safety net only; the tests set it
+            if delay:
+                _time.sleep(delay)
+            if warm_fails:
+                raise ConnectionError("down")
+        return {"message": {"content": "2 + 2 = 4.", "thinking": ""}}
+    amy.ollama.chat = chat
+
+
+import time as _time
+try:
+    # switch(): progress is called in order, before the slow work it announces
+    _pg_setup()
+    seen = []
+    order = []
+    real_probe = amy.model_manager.probe_think_mode
+
+    async def _watch_probe(n):
+        order.append("probe")
+        return await real_probe(n)
+    amy.model_manager.probe_think_mode = _watch_probe
+
+    async def _cb(text):
+        seen.append(text)
+        order.append("progress")
+
+    async def _sw():
+        out = await amy.model_manager.switch("big:4b", _cb)
+        await amy.model_manager.warmup_task
+        return out
+    out = _asyncio.run(_sw())
+    del amy.model_manager.probe_think_mode
+    assert seen == [_sp("switching", "big:4b", "old:1"), _sp("loading", "big:4b")], seen
+    assert order == ["progress", "progress", "probe"], \
+        "both stages must be shown before the probe starts: %r" % order
+    assert "Model switched to `big:4b`" in out and "Warming" not in out, out
+
+    # no progress for the no-name, not-found and unreachable answers
+    seen.clear()
+    assert "Current model" in _asyncio.run(amy.model_manager.switch("", _cb))
+    assert "not found" in _asyncio.run(amy.model_manager.switch("nope:0", _cb))
+    amy.ollama.list = lambda: (_ for _ in ()).throw(ConnectionError("down"))
+    assert "Could not reach" in _asyncio.run(amy.model_manager.switch("big:4b", _cb))
+    assert seen == [], "answers that are not a switch must not show progress: %r" % seen
+
+    # a progress callback that blows up must not break the switch
+    _pg_setup()
+
+    async def _bad_cb(text):
+        raise RuntimeError("edit failed")
+    out = _asyncio.run(amy.model_manager.switch("big:4b", _bad_cb))
+    assert "Model switched to `big:4b`" in out and amy.model_manager.current == "big:4b"
+    print("switch(progress): OK (in order, before the probe, silent for non-switches, never fatal)")
+
+    # slash_model end to end
+    import datetime as _dt
+    import threading as _threading
+    import discord as _discord
+    import aiohttp as _aiohttp
+    _gone = _discord.HTTPException(type("R", (), {"status": 404, "reason": "x"})(), "gone")
+
+    async def _run_slash(name, warm_fails=False, delay=0.0, edit_raises=None, edit_after=0,
+                         gate=None, on_edit=None, age=0.0):
+        _pg_setup(warm_fails, delay, gate)
+        _who = _FakeMember(1)
+        it = _FakeInteraction(_who, _FakeGuild(1, _who))
+        it.edit_raises, it.edit_raises_after, it.on_edit = edit_raises, edit_after, on_edit
+        it.created_at = _discord.utils.utcnow() - _dt.timedelta(seconds=age)
+        try:
+            await amy.slash_model.callback(it, name)
+        finally:
+            if gate is not None:
+                gate.set()          # never leave a warm-up thread waiting
+        return it
+    amy.model_manager.warmup_task = None
+    it = _asyncio.run(_run_slash("big:4b"))
+    base = "\U0001F9E0 Model switched to `big:4b`"
+    e = it.original_edits
+    assert e[0] == _sp("switching", "big:4b", "old:1"), e
+    assert e[1] == _sp("loading", "big:4b"), e
+    assert e[2] == base + "\n⏳ Warming up...", e
+    assert e[3].startswith(base + "\n✅ Ready (loaded in ") and e[3].endswith("s)"), e
+    assert len(e) == 4 and it.sent == [], "one message, edited in place: %r %r" % (e, it.sent)
+
+    it = _asyncio.run(_run_slash("big:4b", warm_fails=True))
+    assert it.original_edits[-1] == base + "\n⚠️ Couldn't preload it; the first reply will be slower", \
+        it.original_edits
+    assert "Ready" not in "".join(it.original_edits)
+
+    # the plain answers stay one ordinary message
+    it = _asyncio.run(_run_slash(""))
+    assert it.original_edits == [] and "Current model" in it.sent[0].content, (it.original_edits, it.sent)
+    it = _asyncio.run(_run_slash("nope:0"))
+    assert it.original_edits == [] and "not found" in it.sent[0].content
+
+    # every edit failing, whatever the error: the answer still arrives as the normal reply
+    for _exc in (_gone, _asyncio.TimeoutError(), _aiohttp.ClientError("reset")):
+        it = _asyncio.run(_run_slash("big:4b", edit_raises=_exc))
+        assert amy.model_manager.current == "big:4b"
+        assert it.original_edits == [] and base in it.sent[0].content, \
+            (type(_exc).__name__, it.original_edits, it.sent)
+
+    # the first edits work, then they stop: the message is stuck on "Loading", so the RESULT
+    # (with its reasoning note) must still reach the user, as a normal reply
+    for _exc in (_gone, _asyncio.TimeoutError()):
+        it = _asyncio.run(_run_slash("big:4b", edit_raises=_exc, edit_after=2))
+        assert len(it.original_edits) == 2 and amy.model_manager.current == "big:4b", it.original_edits
+        assert len(it.sent) == 1 and it.sent[0].content == base, \
+            "the result must be delivered when edits fail after the first: %r" % it.sent
+    # ... and when only the final (Ready) edit fails, nothing is sent twice
+    it = _asyncio.run(_run_slash("big:4b", edit_raises=_gone, edit_after=3))
+    assert len(it.original_edits) == 3 and it.sent == [], (it.original_edits, it.sent)
+
+    # a second /model while the first is warming: no stale "Ready". The newer switch runs INSIDE
+    # the edit that posts "Warming up...", i.e. after the first handler has its task but before
+    # it waits; the gate keeps both warm-ups unfinished until then (no sleeps, no polling).
+    async def _newer_switch(target_models, gate):
+        async def hook(content):
+            if content.endswith(amy.models.WARMING_LINE):
+                for m in target_models:
+                    await amy.model_manager.switch(m)
+                gate.set()
+        return hook
+    for _later, _label in ((["other:2"], "another model"), (["other:2", "big:4b"], "the same model")):
+        _g = _threading.Event()
+        _hook = _asyncio.run(_newer_switch(_later, _g))
+        it = _asyncio.run(_run_slash("big:4b", gate=_g, on_edit=_hook))
+        assert it.original_edits[-1] == base + "\nℹ️ Another model was chosen meanwhile.", \
+            (_label, it.original_edits[-1])
+
+    # the elapsed time is the real warm-up time, not a placeholder (a lower bound: never flaky)
+    it = _asyncio.run(_run_slash("big:4b", delay=0.3))
+    _secs = float(it.original_edits[-1].split("loaded in ")[1].rstrip("s)"))
+    assert _secs >= 0.3, "the Ready line must show the warm-up's own duration: %r" % it.original_edits[-1]
+
+    # the wait for Ready is bounded by the interaction token, then says "still loading"
+    assert amy.models.wait_budget(0) == amy.models.WARM_WAIT_TIMEOUT
+    assert amy.models.wait_budget(amy.models.INTERACTION_TOKEN_LIFE - 100) == 100
+    assert amy.models.wait_budget(amy.models.INTERACTION_TOKEN_LIFE + 5) == 0.0
+    _g = _threading.Event()
+
+    async def _release_at_end(content):
+        if content.endswith(amy.models.WARM_TIMEOUT_LINE):
+            _g.set()
+    it = _asyncio.run(_run_slash("big:4b", gate=_g, on_edit=_release_at_end,
+                                 age=amy.models.INTERACTION_TOKEN_LIFE + 5))
+    assert it.original_edits[-1] == base + "\n" + amy.models.WARM_TIMEOUT_LINE, it.original_edits[-1]
+
+    # wait_ready itself is bounded, and giving up does not cancel the load
+    async def _bounded():
+        _g2 = _threading.Event()
+        _pg_setup(gate=_g2)
+        await amy.model_manager.switch("big:4b")
+        task = amy.model_manager.warmup_task
+        line = await amy.model_manager.wait_ready("big:4b", task, timeout=0.05)
+        assert line == amy.models.WARM_TIMEOUT_LINE, line
+        _g2.set()
+        assert await task is True and not task.cancelled(), "a timed-out wait must not cancel the load"
+    _asyncio.run(_bounded())
+    print("slash_model progress: OK (stages, Ready, failed warm-up, plain answers, failed edits, newer switch)")
+except BaseException as _pg_err:    # any failure (even a CancelledError) in the block above, so the runner sees a FAIL line
+    print("FAIL /model progress: %s" % (_pg_err,))
+    raise
+finally:
+    (amy.ollama.chat, amy.ollama.list, amy.model_manager.think_default,
+     amy.model_manager.current, amy.model_manager.warmup_task) = _pg_saved
+    amy.model_manager.__dict__.pop("probe_think_mode", None)
+
 # ---- a chat reply uses the ACTIVE model and that model's reasoning mode ----------------
 # The per-model think setting is the rule that keeps qwen3:4b from pasting its reasoning into
 # Discord, but nothing exercised the one place it's applied: chat_streaming's call to
