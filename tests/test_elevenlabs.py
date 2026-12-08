@@ -1207,6 +1207,79 @@ try:
     check("fetch_voice_settings never raises: an unreachable host gives None", _got is None, _err)
 finally:
     el.API_HOST = _host
+
+# Review 2026-12-08 (fix round): the real GET had no happy-path test. A local server stands in for
+# api.elevenlabs.io (el.API_HOST is read at call time, so it can be pointed there).
+_get_seen = []
+_NAN_BODY = (b'{"stability": NaN, "similarity_boost": Infinity, "speed": -Infinity,'
+             b' "style": 0.5, "use_speaker_boost": true}')
+
+
+class _SettingsHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        _get_seen.append((self.path, {k.lower(): v for k, v in self.headers.items()}))
+        if self.path == "/v1/voices/GoodVoice/settings":
+            status, body = 200, json.dumps(SAVED_MAIN).encode()
+        elif self.path == "/v1/voices/NanVoice/settings":
+            status, body = 200, _NAN_BODY
+        elif self.path == "/v1/voices/Accepted/settings":
+            status, body = 202, json.dumps(SAVED_MAIN).encode()
+        else:
+            status, body = 401, b'{"detail": {"code": "invalid_api_key"}}'
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+_srv = ThreadingHTTPServer(("127.0.0.1", 0), _SettingsHandler)
+threading.Thread(target=_srv.serve_forever, daemon=True).start()
+el.API_HOST = f"http://127.0.0.1:{_srv.server_address[1]}"
+try:
+    _got = el._get_settings(KEY, "GoodVoice", 5.0)
+    check("_get_settings asks GET /v1/voices/<id>/settings with the key in the xi-api-key header",
+          _get_seen and _get_seen[0][0] == "/v1/voices/GoodVoice/settings"
+          and _get_seen[0][1].get("xi-api-key") == KEY, _get_seen)
+    check("...and a 200 JSON body is parsed into the known keys", _got == SAVED_MAIN, _got)
+    check("fetch_voice_settings end to end: the same answer through the helper thread",
+          el.fetch_voice_settings(KEY, "GoodVoice", timeout=5.0) == SAVED_MAIN)
+    try:
+        _denied = (el._get_settings(KEY, "Denied", 5.0), el.fetch_voice_settings(KEY, "Denied", 5.0))
+    except Exception as e:      # reported below as a FAIL, not a crash
+        _denied = ("raised", type(e).__name__)
+    check("a 401 (a key that can't read voices) gives None, from both the GET and fetch_voice_settings",
+          _denied == (None, None), _denied)
+    check("a 2xx that isn't a 200 is not trusted either (None, even with a readable body)",
+          el._get_settings(KEY, "Accepted", 5.0) is None)
+    check("NaN and Infinity in the body are dropped, not sent back; the boost flag and finite numbers stay",
+          el.fetch_voice_settings(KEY, "NanVoice", 5.0) == {"style": 0.5, "use_speaker_boost": True})
+finally:
+    el.API_HOST = _host
+    _srv.shutdown()
+check("parse_stored_settings drops NaN, Infinity and -Infinity (json.loads accepts them)",
+      el.parse_stored_settings(_NAN_BODY) == {"style": 0.5, "use_speaker_boost": True})
+
+# the wording of the INFO line, and the ignored-VI-settings suffix
+records.clear()
+eng, http, made, clock = build_vi(vi_settings={"speed": 0.92}, fetch=lambda k, v: None)
+_infos = [m for lvl, m in records.records if lvl == logging.INFO and "Couldn't read the saved voice settings" in m]
+check("the VI voice's unreadable saved settings: one INFO line, no 'voice voice', naming the Vietnamese voice and the key hint",
+      len(_infos) == 1 and "voice voice" not in _infos[0] and "ElevenLabs Vietnamese voice" in _infos[0]
+      and "a key that can't read voices also does this" in _infos[0] and KEY not in _infos[0], _infos)
+records.clear()
+eng, http, made, clock = build_vi(settings={"speed": 1.05}, fetch=lambda k, v: None)
+_infos = [m for lvl, m in records.records if "Couldn't read the saved voice settings" in m]
+check("...and the main voice's line reads right too (no 'voice voice')",
+      len(_infos) == 1 and "voice voice" not in _infos[0] and "for ElevenLabs (" in _infos[0], _infos)
+eng, http, made, clock = build_vi(model="eleven_multilingual_v2", vi_settings={"stability": 0.5})
+check("an English-only VI model with VI settings chosen: vi_ignored says those settings do nothing either",
+      eng.vi_ignored.endswith(" (so ELEVENLABS_VI_STABILITY/_SIMILARITY/_SPEED do nothing either)"), eng.vi_ignored)
+eng, http, made, clock = build_vi(model="eleven_multilingual_v2")
+check("...but without VI settings the suffix is not added", "do nothing either" not in eng.vi_ignored and eng.vi_ignored, eng.vi_ignored)
 # Review: urllib's timeout doesn't cover the DNS lookup - a stuck one must not keep the voice loading.
 import threading as _th
 _release = _th.Event()
@@ -1223,6 +1296,11 @@ def _boom(k, v, t):
 
 
 _escaped = []
+records.clear()
+el.fetch_voice_settings(KEY, VOICE, get=_boom)
+check("...and that failure is logged at DEBUG only (type named, no key), not silently dropped and not a second INFO",
+      any(lvl == logging.DEBUG and "RuntimeError" in m for lvl, m in records.records)
+      and not any(lvl >= logging.INFO for lvl, m in records.records) and KEY not in records.everything(), records.records)
 _old_hook = _th.excepthook
 _th.excepthook = lambda a: _escaped.append(a.exc_type.__name__)     # an exception leaving the helper thread
 try:

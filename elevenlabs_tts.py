@@ -10,7 +10,8 @@ Rules this module keeps (ARCHITECTURE.md, "Speech"):
 - PLAYBACK ONLY. ElevenLabs' Prohibited Use Policy forbids using its output to train or tune
   a model. Nothing here writes audio anywhere except the small replay cache, and that cache is
   never read by any training or tuning tool.
-- No SDK: one HTTPS POST with the standard library. The key goes only in the `xi-api-key`
+- No SDK: standard library only - one HTTPS POST per line, plus one GET of the voice's saved
+  settings at load (only when a setting is chosen). The key goes only in the `xi-api-key`
   header, and is never logged, repr'd or put in an exception message.
 - Raw 16-bit PCM at 24 kHz is requested, so there is nothing to decode and the rate already
   matches the rest of the pipeline.
@@ -20,6 +21,7 @@ import hashlib
 import http.client
 import json
 import logging
+import math
 import os
 import re
 import struct
@@ -31,6 +33,7 @@ import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import config
+import logs
 import speech
 
 log = logging.getLogger("amy.elevenlabs")
@@ -382,7 +385,8 @@ def parse_stored_settings(body: bytes) -> Optional[Dict[str, float]]:
         if key == "use_speaker_boost":
             if isinstance(value, bool):
                 out[key] = value
-        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        elif (isinstance(value, (int, float)) and not isinstance(value, bool)
+              and math.isfinite(value)):                # json.loads accepts NaN and Infinity; they'd be sent back
             out[key] = float(value)
     return out
 
@@ -415,7 +419,7 @@ def fetch_voice_settings(api_key: str, voice_id: str, timeout: float = SETTINGS_
                          ) -> Optional[Dict[str, float]]:
     """
     The voice's saved settings from ElevenLabs (free, no characters), None on any failure. Never
-    raises, never logs. Like urllib_post, the WHOLE call - DNS lookup and a slow reply included - is
+    raises, and logs only at DEBUG (the caller says it at INFO). Like urllib_post, the WHOLE call - DNS lookup and a slow reply included - is
     cut off after `timeout`: it runs on a helper thread that is no longer waited for, so a stuck
     resolver can't keep the voice "loading".
     """
@@ -424,7 +428,9 @@ def fetch_voice_settings(api_key: str, voice_id: str, timeout: float = SETTINGS_
     def work() -> None:
         try:
             box.append(get(api_key, voice_id, timeout))
-        except Exception:           # boundary: whatever it was, the answer is "couldn't read them"
+        except Exception as e:      # boundary: whatever it was, the answer is "couldn't read them"
+            logs.log_failure("ElevenLabs saved settings: the request failed", e, (OSError, ValueError),
+                             level=logging.DEBUG, logger=log)       # the caller logs the INFO line
             box.append(None)
 
     thread = threading.Thread(target=work, name="elevenlabs-settings", daemon=True)
@@ -675,8 +681,9 @@ class ElevenLabsEngine(speech.SpeechEngine, speech.VoiceSlot):
             return
         stored = self._settings_fetch(self._api_key, self.voice_id)
         if stored is None:
-            log.info(f"Couldn't read the saved voice settings of the {self._label} voice; the settings left "
-                     "blank in .env may use ElevenLabs' defaults instead of the voice's own")
+            log.info(f"Couldn't read the saved voice settings for {self._label} (a key that can't read voices "
+                     "also does this); the settings left blank in .env may use ElevenLabs' defaults "
+                     "instead of the voice's own")
             return
         self.voice_settings = merge_settings(stored, self._chosen)
 

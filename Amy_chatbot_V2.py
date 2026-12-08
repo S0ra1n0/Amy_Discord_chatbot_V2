@@ -350,7 +350,8 @@ def make_engine() -> speech.SpeechEngine:
     if TTS_ENGINE == "elevenlabs":
         if ELEVENLABS_VI_SETTINGS and not ELEVENLABS_VI_VOICE_ID:
             log.warning("ELEVENLABS_VI_STABILITY/_SIMILARITY/_SPEED are set but ELEVENLABS_VI_VOICE_ID is not: "
-                        "they do nothing - the main voice reads Vietnamese with the main settings")
+                        "they do nothing: Vietnamese goes to the main voice with the main settings "
+                        "(or the English line, if its model can't read Vietnamese)")
         return elevenlabs_tts.ElevenLabsEngine(
             ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID, model=ELEVENLABS_MODEL,
             fallback=ELEVENLABS_FALLBACK,

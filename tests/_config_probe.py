@@ -125,6 +125,11 @@ def _report(amy):
                                 "key_given": bool(amy.speaker.engine._vi._api_key),
                                 "same_key": amy.speaker.engine._vi._api_key == amy.speaker.engine._api_key}
                                if amy.speaker.engine._vi is not None else None),
+                        "fetch_real": (amy.speaker.engine._settings_fetch
+                                       is amy.elevenlabs_tts.fetch_voice_settings),
+                        "vi_fetch_real": (amy.speaker.engine._vi._settings_fetch
+                                          is amy.elevenlabs_tts.fetch_voice_settings
+                                          if amy.speaker.engine._vi is not None else None),
                         "vi_ignored": amy.speaker.engine.vi_ignored,
                         "fallback_made": amy.speaker.engine._fallback is not None,
                         "fallback_kind": type(amy.speaker.engine._make_fallback()).__name__

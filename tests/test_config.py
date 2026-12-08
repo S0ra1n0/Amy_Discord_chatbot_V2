@@ -334,11 +334,14 @@ el = res and res["elevenlabs"]
 check("ELEVENLABS_VI_STABILITY/_SPEED reach the Vietnamese voice; ELEVENLABS_SPEED stays on the main one",
       el and el["vi"] and el["vi"]["settings"] == {"stability": 0.8, "speed": 1.0}
       and el["settings"] == {"speed": 1.05}, el)
-code, res, out = probe({**BASE, "ELEVENLABS_VI_VOICE_ID": "ViVoice_2", "ELEVENLABS_VI_STABILITY": "calm"})
-el = res and res["elevenlabs"]
+check("make_engine hands the real saved-settings fetcher to the main and the Vietnamese voice",
+      el and el["fetch_real"] is True and el["vi_fetch_real"] is True, el)
 code, res, out = probe({**BASE, "ELEVENLABS_VI_SPEED": "0.92"})
 check("ELEVENLABS_VI_* settings without ELEVENLABS_VI_VOICE_ID: a warning says they do nothing",
       any("[WARNING]" in l and "ELEVENLABS_VI_VOICE_ID is not" in l for l in out.splitlines()), out[-400:])
+check("...and says where Vietnamese goes instead (the main voice, or the English line)",
+      any("ELEVENLABS_VI_VOICE_ID is not" in l and "the main voice with the main settings" in l
+          and "the English line" in l for l in out.splitlines()), out[-400:])
 code, res, out = probe({**BASE, "ELEVENLABS_VI_VOICE_ID": "ViVoice_2", "ELEVENLABS_SPEED": "1.05",
                         "ELEVENLABS_VI_STABILITY": "0.6"})
 check("the voice description shows the chosen settings of both voices",

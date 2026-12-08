@@ -27,7 +27,7 @@ one guards against.
 | `voicelines.py` | What Amy says out loud: confirmation phrasings, speakable titles and times, how a chat reply becomes speech, the paraphrase prompt | llm, speech (both pure) |
 | `speech.py` | Amy's voice: text clean-up, English check (and `looks_english`, positive evidence for the reply-language note), sentence splitting, voice recipes, audio framing, the swappable engines (Kokoro, Piper; ElevenLabs lives in `elevenlabs_tts.py`) and the `Speaker` | Kokoro/PyTorch **only when loaded**; Piper never (it runs in `piper_worker.py`'s process) |
 | `piper_worker.py` | Piper as its own process: loads the voice, answers one JSON line per sentence on stdin with a length-prefixed PCM frame on stdout, exits when stdin closes. Never imported by Amy; started by `PiperEngine` | piper, onnxruntime (its own process); **no Amy module** |
-| `elevenlabs_tts.py` | The optional ElevenLabs engine: settings parsing, the request and error classification, the replay cache (`AudioCache`) and `ElevenLabsEngine` with its fallback and cool-downs. Playback only. One HTTPS POST with the standard library, no SDK | speech, config (both pure) |
+| `elevenlabs_tts.py` | The optional ElevenLabs engine: settings parsing, the request and error classification, the replay cache (`AudioCache`) and `ElevenLabsEngine` with its fallback and cool-downs. Playback only. An HTTPS POST per line, plus one GET of the voice's saved settings at load (only when a setting is chosen), with the standard library, no SDK | speech, config, logs |
 | `database.py` | SQLite: history, bot-wide and per-server settings (with a cached flag lookup), voice channels, queue snapshots, schema migrations | sqlite3 |
 | `commands_help.py` | `/help` text | — |
 
@@ -138,8 +138,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   (section 12) forbids using its output to train or tune any model, so `ElevenLabsEngine` only
   fetches audio and plays it: nothing from it may be written into a dataset or fed to Piper/Kokoro
   tuning, no tool in `tools/` may read `tts_cache/` or import `elevenlabs_tts` (`test_elevenlabs.py`
-  checks), and the only thing it writes is the replay cache below. The engine is one HTTPS POST
-  (`urllib_post`; no SDK, no new dependency) to the fixed host `api.elevenlabs.io`, asking for raw
+  checks), and the only thing it writes is the replay cache below. The engine is an HTTPS POST per
+  line (`urllib_post`; no SDK, no new dependency), plus one GET of the voice's saved settings at
+  load (`fetch_voice_settings`, only when a setting is chosen), both to the fixed host `api.elevenlabs.io`, asking for raw
   `pcm_24000` so nothing is decoded and the rate matches Kokoro's. It sends only Amy's sentence and
   the model id (plus `voice_settings` when some were chosen). The key travels only in the
   `xi-api-key` header; it is never logged, never in an exception message (failures log the status
@@ -189,7 +190,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `CACHE_MAX_ENTRIES` lines and `CACHE_MAX_BYTES`, oldest first (a hit counts as use). A file is
   written whole (temp file, then rename) and carries a magic header and a length; one that fails
   the check is deleted and treated as a miss, so a crash or a damaged disk can't play garbage. A
-  save failure (a locked OneDrive folder) logs one WARNING, then DEBUG. A cached line still plays
+  save failure (a locked OneDrive folder) logs one WARNING, then DEBUG. The settings in the key are
+  the merged ones (saved + chosen), so choosing a setting for the first time, or a voice's saved
+  settings changing, re-makes the cached lines once - different settings are different audio. A cached line still plays
   during a cool-down. Fallback audio is never cached. `/voice` shows
   `ElevenLabsEngine.status_line` (characters of SUCCESSFUL requests since start - failed ones count
   in `attempts` only - the credit estimate for models whose rate is known, and whether the
@@ -236,7 +239,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   partial `voice_settings` could reset them to API defaults. Nothing chosen = nothing fetched and
   nothing sent; saved settings unreadable = only the chosen ones, with one INFO line. The engine
   takes the fetcher as `settings_fetch` (None in tests: no network). `describe_voice` shows the
-  chosen settings of each voice (`format_settings`, numbers only). Order: slot, then the main voice, then
+  settings CHOSEN in .env for each voice (`format_settings`, numbers only; not the saved ones merged at load). Order: slot, then the main voice, then
   nothing (a refusal, never the fallback engine). Each ElevenLabs voice has its OWN cool-down state and counters; with the SAME key a
   quota whose body code says credits are used up (`_QUOTA_CODES`), a 429 or a 401 is shared
   (`_share_failure`/`_adopt`: credits, rate and key belong to the account); a bare 402 (a plan
