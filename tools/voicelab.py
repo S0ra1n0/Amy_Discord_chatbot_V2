@@ -1,19 +1,10 @@
-"""
-Voice lab: hear (and measure) Kokoro voices and blends side by side, to choose AMY_VOICE.
-
-    python tools/voicelab.py af_heart af_bella af_nicole
-    python tools/voicelab.py af_heart:0.7,af_bella:0.3 af_heart:0.5,af_bella:0.5 --speed 1.1
-
-Each voice or blend says the same five lines - a greeting, a song title, a long answer,
-numbers, a question - into one WAV in voicelab_out/, so you compare like with like. It also
-prints each one's average pitch, since "lighter / higher" is part of the brief.
-Needs the TTS install and the voices downloaded (python speech.py download a,b,c).
-"""
 import argparse
 import os
 import sys
 import time
 import wave
+
+DESCRIPTION = "Voice lab: hear (and measure) Kokoro voices and blends side by side, to choose AMY_VOICE."
 
 PROJ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJ)
@@ -28,30 +19,26 @@ LINES = [
     "Volume's at forty percent. That's number three in the queue, starting in 2 minutes 30.",
     "Did you want me to skip this one, or keep it going?",
 ]
-GAP = b"\x00\x00" * int(speech.ENGINE_RATE * 0.6)        # 0.6 s between lines
+GAP = b"\x00\x00" * int(speech.ENGINE_RATE * 0.6)
 
 
 def median_pitch_hz(pcm16: bytes, rate: int = speech.ENGINE_RATE) -> float:
-    """
-    Rough average voice pitch (median fundamental frequency of voiced 40 ms frames), by
-    autocorrelation. Good enough to rank voices against each other, not a lab measurement.
-    """
     import numpy as np
     x = np.frombuffer(pcm16, dtype="<i2").astype(np.float32) / 32768.0
     frame = int(rate * 0.04)
-    lo, hi = int(rate / 400), int(rate / 70)                  # search 70-400 Hz
+    lo, hi = int(rate / 400), int(rate / 70)
     loud = np.sqrt(np.mean(x ** 2)) * 0.5
     found = []
     for start in range(0, len(x) - frame, frame):
         f = x[start:start + frame]
         if np.sqrt(np.mean(f ** 2)) < loud:
-            continue                                          # silence or a quiet consonant
+            continue
         f = f - f.mean()
         ac = np.correlate(f, f, mode="full")[frame - 1:]
         if ac[0] <= 0:
             continue
         lag = lo + int(np.argmax(ac[lo:hi]))
-        if ac[lag] / ac[0] > 0.3:                             # clearly periodic = voiced
+        if ac[lag] / ac[0] > 0.3:
             found.append(rate / lag)
     return float(np.median(found)) if found else 0.0
 
@@ -65,7 +52,7 @@ def write_wav(path: str, pcm16: bytes, rate: int = speech.ENGINE_RATE) -> None:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    ap = argparse.ArgumentParser(description=DESCRIPTION)
     ap.add_argument("recipes", nargs="+", help="a voice (af_heart) or a blend (af_heart:0.6,af_bella:0.4)")
     ap.add_argument("--speed", type=float, default=1.0)
     args = ap.parse_args(argv)
@@ -78,7 +65,6 @@ def main(argv=None) -> int:
             return 2
         recipes.append((raw, recipe))
 
-    # Check every voice is downloaded before spending a minute rendering the others
     needed = sorted({n for _, r in recipes for n, _ in r})
     missing = speech.missing_model_files(speech.MODEL_DIR, needed)
     if missing:
