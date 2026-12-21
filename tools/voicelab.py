@@ -19,30 +19,26 @@ LINES = [
     "Volume's at forty percent. That's number three in the queue, starting in 2 minutes 30.",
     "Did you want me to skip this one, or keep it going?",
 ]
-GAP = b"\x00\x00" * int(speech.ENGINE_RATE * 0.6)        # 0.6 s between lines
+GAP = b"\x00\x00" * int(speech.ENGINE_RATE * 0.6)
 
 
 def median_pitch_hz(pcm16: bytes, rate: int = speech.ENGINE_RATE) -> float:
-    """
-    Rough average voice pitch (median fundamental frequency of voiced 40 ms frames), by
-    autocorrelation. Good enough to rank voices against each other, not a lab measurement.
-    """
     import numpy as np
     x = np.frombuffer(pcm16, dtype="<i2").astype(np.float32) / 32768.0
     frame = int(rate * 0.04)
-    lo, hi = int(rate / 400), int(rate / 70)                  # search 70-400 Hz
+    lo, hi = int(rate / 400), int(rate / 70)
     loud = np.sqrt(np.mean(x ** 2)) * 0.5
     found = []
     for start in range(0, len(x) - frame, frame):
         f = x[start:start + frame]
         if np.sqrt(np.mean(f ** 2)) < loud:
-            continue                                          # silence or a quiet consonant
+            continue
         f = f - f.mean()
         ac = np.correlate(f, f, mode="full")[frame - 1:]
         if ac[0] <= 0:
             continue
         lag = lo + int(np.argmax(ac[lo:hi]))
-        if ac[lag] / ac[0] > 0.3:                             # clearly periodic = voiced
+        if ac[lag] / ac[0] > 0.3:
             found.append(rate / lag)
     return float(np.median(found)) if found else 0.0
 
@@ -69,7 +65,6 @@ def main(argv=None) -> int:
             return 2
         recipes.append((raw, recipe))
 
-    # Check every voice is downloaded before spending a minute rendering the others
     needed = sorted({n for _, r in recipes for n, _ in r})
     missing = speech.missing_model_files(speech.MODEL_DIR, needed)
     if missing:

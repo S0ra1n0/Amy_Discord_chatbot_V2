@@ -1,5 +1,3 @@
-# commands_help.py
-"""Help command text for the Amy chatbot"""
 
 HELP_EVERYONE = """**Commands — Everyone:**
 `/help` - Show the command list
@@ -50,11 +48,6 @@ HELP_ADMIN = """
 
 
 def help_pages(is_admin: bool) -> list[str]:
-    """
-    The /help text as one page per embed description. Everyone gets the first; admins also
-    get the second. Descriptions hold 4096 characters (a plain message only 2000), so the
-    list can grow past what a text reply could carry.
-    """
     pages = [HELP_EVERYONE]
     if is_admin:
         pages.append(HELP_ADMIN.strip())
