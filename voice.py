@@ -5,7 +5,7 @@ from typing import Callable, Dict, Optional, Set, Union
 import discord
 
 DISCORD_ERRORS = (discord.DiscordException, asyncio.TimeoutError, OSError)
-VOICE_ERRORS = DISCORD_ERRORS + (RuntimeError,)     # connect() raises RuntimeError without PyNaCl
+VOICE_ERRORS = DISCORD_ERRORS + (RuntimeError,)  # connect() raises RuntimeError without PyNaCl or davey
 
 DEFAULT_CHANNEL_NAME: str = "Amy's Room"
 # Discord's channel name limit
