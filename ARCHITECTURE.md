@@ -621,7 +621,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   SLASH command it first deletes the public "thinking" message; for a button click it never
   deletes, since the original response is the now-playing card). A new control gets an `ACTIONS` entry
   and a `refusal` call in its handler, or `tests/test_access.py` fails (it walks every
-  `music_*` handler and spies on `access.allowed`). `ADMIN_WITHOUT_ROLE` keeps today's rule where
+  `music_*` handler and spies on `access.allowed`). Everyone in the call being a DJ with no DJ role
+  set is deliberate: a server that never sets a role is not narrowed by the levels
+  (`skip_decision` still asks for a vote there). `ADMIN_WITHOUT_ROLE` keeps today's rule where
   it was stricter than "everyone in the call": with no DJ role, only an admin removes somebody
   else's song. `/volume` and `/clearqueue` stay `is_admin()` checks. Skipping goes through
   `skip_decision` instead: ALLOWED for an admin, the requester, someone alone with Amy, or a DJ
@@ -633,8 +635,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   reads them), `access_refusal`, `skip_verdict` and `/dj show` (one read for every member) pass
   them down.
 - **Skip votes.** `access.votes_needed(humans, share)` (half = ceil(n/2), majority = n//2+1,
-  two-thirds = ceil(2n/3), never below 1) and `access.tally_votes(voters, present, share)` (only
-  voters still among the humans in Amy's channel count) are pure. State is `GuildPlayer.skip_votes`
+  two-thirds = ceil(2n/3), never below 1, an unknown share counts as half) and
+  `access.tally_votes(voters, present, share)` (only voters still among the humans in
+  Amy's channel count) are pure. State is `GuildPlayer.skip_votes`
   (ids) and `play_id`; `GuildPlayer.new_play()` clears the votes and bumps `play_id`. It is called by
   `music.play_track` (every advance: a new track, a `/loop` replay) and `stop_all`, **never by
   `_start` or `restart_at`**, so `/seek`, `/replay` and `/filter` restarting the same play keep the
