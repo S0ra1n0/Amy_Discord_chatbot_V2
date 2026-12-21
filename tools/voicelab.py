@@ -1,19 +1,10 @@
-"""
-Voice lab: hear (and measure) Kokoro voices and blends side by side, to choose AMY_VOICE.
-
-    python tools/voicelab.py af_heart af_bella af_nicole
-    python tools/voicelab.py af_heart:0.7,af_bella:0.3 af_heart:0.5,af_bella:0.5 --speed 1.1
-
-Each voice or blend says the same five lines - a greeting, a song title, a long answer,
-numbers, a question - into one WAV in voicelab_out/, so you compare like with like. It also
-prints each one's average pitch, since "lighter / higher" is part of the brief.
-Needs the TTS install and the voices downloaded (python speech.py download a,b,c).
-"""
 import argparse
 import os
 import sys
 import time
 import wave
+
+DESCRIPTION = "Voice lab: hear (and measure) Kokoro voices and blends side by side, to choose AMY_VOICE."
 
 PROJ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJ)
@@ -65,7 +56,7 @@ def write_wav(path: str, pcm16: bytes, rate: int = speech.ENGINE_RATE) -> None:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    ap = argparse.ArgumentParser(description=DESCRIPTION)
     ap.add_argument("recipes", nargs="+", help="a voice (af_heart) or a blend (af_heart:0.6,af_bella:0.4)")
     ap.add_argument("--speed", type=float, default=1.0)
     args = ap.parse_args(argv)
