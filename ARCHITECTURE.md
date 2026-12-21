@@ -400,11 +400,29 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   (`httpx.HTTPError`/`OSError`/`ValueError`/`ollama.ResponseError`; `/status` uses the same
   tuple); the after-callback catches `RuntimeError` (a closed loop); page fetches catch
   `websearch.FETCH_ERRORS` and log anything else with a traceback. The remaining broad catches
-  are boundaries and say so in a comment: `Mixer.read` (audio thread), `ModelManager.warm` and
+  are boundaries and say so with a `# boundary: <reason>` comment: `Mixer.read` (audio thread), `ModelManager.warm` and
   `paraphrase`, `Speaker.start`/`frames_for`, the web search/enrichment wrappers, the Opus
   probe fallback, and best-effort source cleanup - each logs through `log_failure` (or
   `exc_info`). `database.py`'s and `speech.download_piper`'s broad catches clean up and
   re-raise, and `_SafeConsoleHandler.emit` follows the logging contract (`handleError`).
+
+## Comments
+
+- **As few as possible (since 2026-12-21).** A clear name, a smaller function, a type or a test
+  says what code does, and the reason for a rule lives in this file, where reviews and the docs
+  audit see it. Comments in code drift from the code without anything failing. New code
+  (modules, tests and `tools/` alike) has no comments and no docstrings except:
+  1. `# boundary: <reason>` on a deliberate broad `except` (see "Error handling").
+  2. One line about a constraint outside our code that we cannot change (discord.py, Ollama,
+     ElevenLabs, FFmpeg, Windows, a Discord limit), with a link when there is one.
+  3. A type-checker or linter pragma that names its rule, such as `# type: ignore[arg-type]`,
+     when the checker is wrong.
+- **Never** narration, section banners, commented-out code, or a TODO without an issue link.
+- **Existing comments stay until their module gets a cleanup PR of its own.** That PR changes
+  only comments and docstrings, and its author proves that with a script comparing the
+  module's AST before and after (docstrings dropped from both), quoted in the PR. Any reason
+  still needed moves into this file. Unrelated changes leave old comments alone. The policy is
+  enforced in review for now, not by a linter.
 
 ## Settings
 
