@@ -886,6 +886,10 @@ which is exactly what CI does: every push and pull request runs the offline suit
 `pyright` on Windows (`.github/workflows/checks.yml`). The network and live tiers stay local,
 since they need YouTube, Ollama and a real bot token. A suite whose dependency is missing — Ollama not running, say — is reported as **SKIPPED**, never as passed. See [tests/README.md](tests/README.md).
 
+Changes go through a branch and a pull request, with a review and green CI before the owner
+merges. [CONTRIBUTING.md](CONTRIBUTING.md) has the branch, commit, PR and review rules and the
+definition of done; code comments are kept to a minimum ([ARCHITECTURE.md](ARCHITECTURE.md), "Comments").
+
 ## Troubleshooting
 
 **"Only a DJ can do that":**
