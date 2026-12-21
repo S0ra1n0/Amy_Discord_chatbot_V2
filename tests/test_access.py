@@ -138,7 +138,7 @@ for _share, _row in SHARE_TABLE.items():
     check("votes needed, %s, 1-6 people" % _share, {n: V(n, _share) for n in _row} == _row,
           {n: V(n, _share) for n in _row})
 check("votes needed is never below 1", all(V(0, s) == 1 for s in config.VOTE_SHARES))
-check("an unknown share counts as half", V(5, "banana") == V(5, "half"))
+check("an unknown share counts as half", V(4, "banana") == V(4, "half") == 2)
 T = access.tally_votes
 check("tally: leavers' votes are not counted", T({1, 2, 9}, {1, 2, 3}, "half") == (2, 2, True)
       and T({9}, {1, 2, 3}, "half") == (0, 2, False))

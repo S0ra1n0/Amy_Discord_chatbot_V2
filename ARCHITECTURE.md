@@ -635,8 +635,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   reads them), `access_refusal`, `skip_verdict` and `/dj show` (one read for every member) pass
   them down.
 - **Skip votes.** `access.votes_needed(humans, share)` (half = ceil(n/2), majority = n//2+1,
-  two-thirds = ceil(2n/3), never below 1, an unknown share counts as half) and `access.tally_votes(voters, present, share)` (only
-  voters still among the humans in Amy's channel count) are pure. State is `GuildPlayer.skip_votes`
+  two-thirds = ceil(2n/3), never below 1, an unknown share counts as half) and
+  `access.tally_votes(voters, present, share)` (only voters still among the humans in
+  Amy's channel count) are pure. State is `GuildPlayer.skip_votes`
   (ids) and `play_id`; `GuildPlayer.new_play()` clears the votes and bumps `play_id`. It is called by
   `music.play_track` (every advance: a new track, a `/loop` replay) and `stop_all`, **never by
   `_start` or `restart_at`**, so `/seek`, `/replay` and `/filter` restarting the same play keep the
