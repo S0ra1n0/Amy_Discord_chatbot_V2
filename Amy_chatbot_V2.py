@@ -1724,11 +1724,11 @@ async def idle_disconnect(guild: discord.Guild) -> None:
         player = music_manager.player_for(guild.id)
         if player.current is not None or player.queue:
             return
-        if player.pending_requests:
+        vc = voice.get_voice_client(guild)
+        if player.pending_requests or voice.is_reconnecting(vc):
             player.idle_task = asyncio.create_task(idle_disconnect(guild))
             return
-        vc = voice.get_voice_client(guild)
-        if vc is None or not vc.is_connected() or vc.is_playing():
+        if vc is None or vc.is_playing():
             return
         player.idle_task = None
         left = await voice.leave_voice(guild, voice_manager, on_cleanup=cleanup_guild_music)
@@ -3855,6 +3855,19 @@ async def on_voice_kicked(channel: voice.VocalChannel) -> None:
     voice_manager.unmark_created(channel.id)
 
 
+async def leave_once_empty(guild: discord.Guild, channel_id: int) -> Optional[str]:
+    while True:
+        await asyncio.sleep(voice.EMPTY_DISCONNECT_DELAY)
+        async with voice_manager.lock_for(guild.id):
+            vc = voice.get_voice_client(guild)
+            current = voice.joined_channel(vc)
+            if current is None or current.id != channel_id or voice.humans_in(current) > 0:
+                return None
+            if not voice.is_reconnecting(vc):
+                return await voice.leave_voice(
+                    guild, voice_manager, on_cleanup=cleanup_guild_music)
+
+
 @bot.event
 async def on_voice_state_update(
     member: discord.Member,
@@ -3867,7 +3880,7 @@ async def on_voice_state_update(
     if bot.user and member.id == bot.user.id:
         return
 
-    current = voice.active_channel(voice.get_voice_client(guild))
+    current = voice.joined_channel(voice.get_voice_client(guild))
 
     # A human left Amy's channel: an open skip vote may pass with fewer people. Before the
     # empty-channel return below (which recheck_skip_vote also respects: nobody left, no skip).
@@ -3880,13 +3893,13 @@ async def on_voice_state_update(
 
     # Grace period, so a quick reconnect doesn't kick Amy out
     channel_id = current.id
-    await asyncio.sleep(voice.EMPTY_DISCONNECT_DELAY)
-
-    async with voice_manager.lock_for(guild.id):
-        current = voice.active_channel(voice.get_voice_client(guild))
-        if current is None or current.id != channel_id or voice.humans_in(current) > 0:
-            return
-        left = await voice.leave_voice(guild, voice_manager, on_cleanup=cleanup_guild_music)
+    if channel_id in voice_manager.empty_timers:
+        return
+    voice_manager.empty_timers.add(channel_id)
+    try:
+        left = await leave_once_empty(guild, channel_id)
+    finally:
+        voice_manager.empty_timers.discard(channel_id)
     if left:
         log.info(f"Left empty voice channel: {left}")
 

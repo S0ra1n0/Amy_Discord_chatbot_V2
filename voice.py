@@ -74,11 +74,17 @@ def get_voice_client(guild: discord.Guild) -> Optional[discord.VoiceClient]:
     return vc if isinstance(vc, discord.VoiceClient) else None
 
 
-def active_channel(vc: Optional[discord.VoiceClient]) -> Optional[VocalChannel]:
-    if vc is None or not vc.is_connected():
-        return None
-    channel = vc.channel
+def joined_channel(vc: Optional[discord.VoiceClient]) -> Optional[VocalChannel]:
+    channel = None if vc is None else vc.channel
     return channel if isinstance(channel, (discord.VoiceChannel, discord.StageChannel)) else None
+
+
+def active_channel(vc: Optional[discord.VoiceClient]) -> Optional[VocalChannel]:
+    return None if is_reconnecting(vc) else joined_channel(vc)
+
+
+def is_reconnecting(vc: Optional[discord.VoiceClient]) -> bool:
+    return vc is not None and not vc.is_connected()
 
 
 def humans_in(channel: VocalChannel) -> int:
@@ -125,6 +131,7 @@ class VoiceManager:
     def __init__(self, db=None) -> None:
         self.db = db
         self.bot_created: Set[int] = set()
+        self.empty_timers: Set[int] = set()
         self._locks: Dict[int, asyncio.Lock] = {}
 
     def lock_for(self, guild_id: int) -> asyncio.Lock:

@@ -620,6 +620,14 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **The two timers that make Amy leave decide under the voice lock**, not before waiting for it:
   `idle_disconnect` (nothing playing, queued or being said) and the empty-channel timer in
   `on_voice_state_update` (same channel, still nobody in it).
+- **A leave timer that fires while discord.py is reconnecting voice waits again**; it must not give
+  up, because nothing else would start it. She still has a voice client then, only not a connected
+  one (`voice.is_reconnecting`), and `voice.joined_channel` still names her channel, where
+  `active_channel` answers None. So a last listener who leaves during the reconnect starts the
+  empty-channel timer too. Once the client is gone (a kick, a finished leave) both timers end.
+- **At most one empty-channel timer waits per channel** (`voice_manager.empty_timers`). Every voice
+  event in the server can start one, and discord.py may never finish a reconnect (an `OSError`
+  while it opens the voice socket ends its poller for good), so they would pile up.
 - **Only an admin moves Amy away from other people.** `decide_join_action` blocks anyone else, so
   an active session can't be pulled out from under its listeners.
 - **Amy self-deafens when she connects and after every move** (`voice.connect_to`,

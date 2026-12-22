@@ -812,23 +812,29 @@ class _VoiceSocket:
 
 class _Gateway:
     def __init__(self, state):
-        self.state, self.seen = state, []
+        self.state, self.seen, self.answering = state, [], asyncio.Event()
+        self.answering.set()
 
     async def voice_state(self, guild_id, channel_id, self_mute=False, self_deaf=False):
+        if channel_id is not None:
+            await self.answering.wait()
         asyncio.get_running_loop().call_soon(self.tell, channel_id)
 
     def tell(self, channel_id):
         if channel_id is None and self.seen[-1:] == [None]:
             return
         self.seen.append(channel_id)
-        self.state.parse_voice_state_update({
-            "guild_id": "500", "user_id": "1", "session_id": "s", "suppress": False,
-            "channel_id": channel_id and str(channel_id), "deaf": False, "mute": False,
-            "self_deaf": True, "self_mute": False, "self_video": False,
-            "request_to_speak_timestamp": None})
+        self.moves(1, channel_id)
         if channel_id is not None:
             self.state.parse_voice_server_update(
                 {"guild_id": "500", "token": "t", "endpoint": "voice.test"})
+
+    def moves(self, user_id, channel_id):
+        self.state.parse_voice_state_update({
+            "guild_id": "500", "user_id": str(user_id), "session_id": "s", "suppress": False,
+            "channel_id": channel_id and str(channel_id), "deaf": False, "mute": False,
+            "self_deaf": True, "self_mute": False, "self_video": False,
+            "request_to_speak_timestamp": None})
 
 
 class _NoDelay:
@@ -846,16 +852,19 @@ async def _until(happened):
 
 
 def _real_guild(state):
-    user = {"id": "1", "username": "Amy", "discriminator": "0", "avatar": None, "bot": True}
+    def member(user_id, name, bot):
+        return {"user": {"id": user_id, "username": name, "discriminator": "0", "avatar": None,
+                         "bot": bot},
+                "roles": [], "joined_at": "2026-01-01T00:00:00+00:00", "deaf": False,
+                "mute": False, "flags": 0}
     return discord.Guild(state=state, data={
-        "id": "500", "name": "Server", "owner_id": "42", "member_count": 1,
+        "id": "500", "name": "Server", "owner_id": "42", "member_count": 2,
         "roles": [{"id": "500", "name": "@everyone", "permissions": "0", "position": 0,
                    "color": 0, "colors": {"primary_color": 0}, "hoist": False,
                    "managed": False, "mentionable": False, "flags": 0}],
         "channels": [{"id": "779", "type": 2, "name": "Made", "position": 0, "bitrate": 64000,
                       "user_limit": 0, "permission_overwrites": []}],
-        "members": [{"user": user, "roles": [], "joined_at": "2026-01-01T00:00:00+00:00",
-                     "deaf": False, "mute": False, "flags": 0}]})
+        "members": [member("1", "Amy", True), member("99", "Listener", False)]})
 
 
 async def _made_room_after(happen):
@@ -911,6 +920,57 @@ async def _reconnects_then_socket_closes_before_the_kick_arrives(guild, vc, gate
     await _is_kicked(guild, vc, gateway)
 
 
+_timers_waiting = []
+
+
+def _empty_channel_timers():
+    return sum(task.get_name() == "discord.py: on_voice_state_update" for task in asyncio.all_tasks())
+
+
+def leaves_during_a_reconnect(start_timer, meanwhile=lambda gateway: None):
+    async def happen(guild, vc, gateway):
+        lock = amy.voice_manager.lock_for(500)
+        gateway.moves(USER, 779)
+        await _tick()
+        async with lock:
+            start_timer(guild, gateway)
+            await _tick()
+            gateway.answering.clear()
+            vc.ws.drop(4006)
+            await _until(lambda: gateway.seen == [779, None])
+        await _tick()
+        meanwhile(gateway)
+        await _tick()
+        _timers_waiting.append(_empty_channel_timers())
+        async with lock:
+            gateway.answering.set()
+            await _until(vc.is_connected)
+        await _until(lambda: True)
+    return happen
+
+
+def _listener_leaves(guild, gateway):
+    gateway.moves(USER, None)
+
+
+def _queue_runs_dry(guild, gateway):
+    player = amy.music_manager.player_for(500)
+    player.idle_task = asyncio.create_task(amy.idle_disconnect(guild))
+
+
+def _listener_returns(gateway):
+    gateway.moves(USER, 779)
+
+
+def _more_voice_events(gateway):
+    for _ in range(5):
+        gateway.moves(USER, None)
+
+
+def _song_is_queued(gateway):
+    amy.music_manager.player_for(500).queue.append(make_track(amy, "song"))
+
+
 async def _fake_voice_socket(connection, **options):
     return _VoiceSocket(connection)
 
@@ -932,7 +992,33 @@ try:
              ([779, None, 779, None], (False, False), []))):
         got = asyncio.run(_made_room_after(happen))
         verify(label, got == expect, got)
+
+    amy.music.IDLE_DISCONNECT_DELAY = amy.voice.EMPTY_DISCONNECT_DELAY = 0
+    left, stayed = (False, False), (True, True)
+    for label, happen, expect in (
+            ("empty-channel timer firing during a voice reconnect leaves once she is back",
+             leaves_during_a_reconnect(_listener_leaves), left),
+            ("...but stays when someone returned meanwhile",
+             leaves_during_a_reconnect(_listener_leaves, _listener_returns), stayed),
+            ("the last listener leaving during a voice reconnect still makes her leave",
+             leaves_during_a_reconnect(lambda guild, gateway: None,
+                                       lambda gateway: gateway.moves(USER, None)), left),
+            ("...and still leaves after more voice events meanwhile",
+             leaves_during_a_reconnect(_listener_leaves, _more_voice_events), left),
+            ("idle timer firing during a voice reconnect leaves once she is back",
+             leaves_during_a_reconnect(_queue_runs_dry), left),
+            ("...but stays when a song was queued meanwhile",
+             leaves_during_a_reconnect(_queue_runs_dry, _song_is_queued), stayed)):
+        amy.music_manager.cleanup(500)
+        amy.voice_manager._locks.pop(500, None)
+        _, *got = asyncio.run(_made_room_after(happen))
+        verify(label, got == [expect, [779]], got)
+    verify("voice events during a reconnect never add a second empty-channel timer",
+           _timers_waiting == [1, 0, 1, 1, 0, 0], _timers_waiting)
 finally:
+    amy.music.IDLE_DISCONNECT_DELAY, amy.voice.EMPTY_DISCONNECT_DELAY = _delays
+    amy.voice_manager._locks.pop(500, None)
+    amy.music_manager.cleanup(500)
     (discord.voice_state.ExponentialBackoff,
      discord.voice_state.DiscordVoiceWebSocket.from_connection_state) = _reconnect_real
 
