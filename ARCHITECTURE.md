@@ -588,12 +588,24 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 
 ## Voice
 
-- **`guild.voice_client` is typed `VoiceProtocol`**, not `VoiceClient`, and `vc.channel` is a
-  union. Narrow with `voice.get_voice_client()` / `voice.active_channel()`, or pyright fails.
+- **`guild.voice_client` is typed as VoiceProtocol** (discord.py's abstract base, with no
+  `is_connected`/`move_to`), not `VoiceClient`, and `vc.channel` is a union. Narrow with
+  `voice.get_voice_client()` / `voice.active_channel()`, or pyright fails.
 - **One typed handler per voice command** (`voice_join`, `voice_create`, `voice_leave`), each
   taking the interaction and an already-narrowed guild; `/create`'s name is passed as a string
   (whitespace collapsed, then `voice.sanitize_channel_name`). The slash commands call them
   directly after `voice_gate`/`require_guild`/`defer`.
+- **Connecting, moving and leaving run under `voice_manager.lock_for(guild.id)`**, one lock per
+  server, so two `/join` calls can't race.
+- **Only an admin moves Amy away from other people.** `decide_join_action` blocks anyone else, so
+  an active session can't be pulled out from under its listeners.
+- **Amy self-deafens when she connects** (`voice.connect_to`): she never needs to receive audio.
+  A move (`vc.move_to`) does not keep it: discord.py sends the new voice state with
+  `self_deaf=False`.
+- **`leave_voice` runs `on_cleanup` even when Amy is already disconnected**, so a stale queue
+  can't survive and resume later.
+- **Recorded Amy-created channels are swept in `on_ready`** (`sweep_orphan_channels`): one with
+  no humans is deleted, an occupied one is re-adopted, so leaving it later deletes it.
 
 ## Music commands
 
