@@ -159,7 +159,6 @@ print(("PASS" if results[-1] else "FAIL"), "| cooldown blocks after %d uses" % a
 results.append(record("owner is admin", amy.is_admin_member(Guild(OWNER, Member(OWNER)), OWNER) is True))
 print(("PASS" if results[-1] else "FAIL"), "| server owner counts as admin (cooldown exempt)")
 
-# 13. A move keeps Amy self-deafened, although discord.py's own move undeafens her
 _orig_announce = amy.announce
 amy.announce = lambda *a, **k: None
 old, new = VoiceChannel(99, "Old"), VoiceChannel(10, "New")
@@ -215,7 +214,6 @@ verify("failing to deafen does not fail the move", raised is None and vc.channel
 amy.announce = _orig_announce
 
 
-# 14. Two requests that both find Amy disconnected share one connection
 class _Crowd(Guild):
     def __init__(self, *members):
         super().__init__(OWNER, None)
