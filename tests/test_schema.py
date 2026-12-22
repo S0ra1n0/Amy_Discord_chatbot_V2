@@ -170,7 +170,10 @@ check("...and an invalid bot-wide one to the default", db.guild_bool(3, "autopla
 check("a cached read is refreshed by a write to the same server",
       db.guild_bool(6, "up_next", True) is True
       and (db.set_guild_bool(6, "up_next", False), db.guild_bool(6, "up_next", True))[1] is False)
+cached_before = db.guild_bool(1, "autoplay", True)
 db.clear_guild_setting(1, "autoplay")
+check("clearing a server's value refreshes a cached read",
+      cached_before is False and db.guild_bool(1, "autoplay", True) is True)
 check("clearing a server's value returns it to inheriting",
       db.get_guild_setting(1, "autoplay") is None and db.guild_bool(1, "autoplay", True) is True)
 db.set_guild_bool(5, "up_next", False)
@@ -179,6 +182,19 @@ db = ConversationDB(gpath)
 check("a restart keeps the per-server values",
       db.get_guild_setting(2, "autoplay") == "true" and db.guild_bool(2, "autoplay", False) is True
       and db.guild_bool(5, "up_next", True) is False)
+db.conn.close()
+
+print("=== a queue save that fails part way keeps the previous snapshot ===")
+db = ConversationDB(temp_path())
+db.save_player_state(1, [{"title": "Kept", "query": "https://x/k"}], "off", 1.0, None, None)
+try:
+    db.save_player_state(1, [{"title": "Lost", "query": "https://x/l"}], None, 1.0, None, None)
+    raised = False
+except sqlite3.IntegrityError:
+    raised = True
+check("the failed save raises", raised)
+kept = [t["title"] for t in db.load_player_state(1)["tracks"]]
+check("the previous queue is still saved", kept == ["Kept"], kept)
 db.conn.close()
 
 print("=== reopening an up-to-date database changes nothing ===")
