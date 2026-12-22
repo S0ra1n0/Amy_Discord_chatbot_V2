@@ -1416,6 +1416,7 @@ class SearchResults(discord.ui.View):
             try:
                 async with voice_manager.lock_for(guild.id):
                     joined_user = await voice.connect_unless_connected(guild, state.channel)
+                player = music_manager.player_for(guild.id)
             except Exception as e:      # button boundary: the click must always be answered
                 logs.log_failure("Voice connect failed during search pick", e,
                             VOICE_ERRORS)
@@ -1705,14 +1706,13 @@ async def idle_disconnect(guild: discord.Guild) -> None:
     except asyncio.CancelledError:
         return
 
-    player = music_manager.player_for(guild.id)
-    if player.current is not None or player.queue:
-        return
-    vc = voice.get_voice_client(guild)
-    if vc is None or not vc.is_connected() or vc.is_playing():
-        return
-
     async with voice_manager.lock_for(guild.id):
+        player = music_manager.player_for(guild.id)
+        if player.current is not None or player.queue:
+            return
+        vc = voice.get_voice_client(guild)
+        if vc is None or not vc.is_connected() or vc.is_playing():
+            return
         left = await voice.leave_voice(guild, voice_manager, on_cleanup=cleanup_guild_music)
     if left:
         log.info(f"Left {left} after being idle")
@@ -2193,6 +2193,7 @@ async def music_play(ctx: MusicContext, query: str) -> MusicResult:
             async with voice_manager.lock_for(guild.id):
                 joined_user = await voice.connect_unless_connected(guild, state.channel)
             vc = ctx.vc = voice.get_voice_client(guild)
+            player = ctx.player = music_manager.player_for(guild.id)
         except RuntimeError as e:
             log.error(f"Voice connect failed: {e}")
             return _error(f"Voice support isn't fully installed on my host: {e}\n"
@@ -3827,11 +3828,10 @@ async def on_voice_state_update(
     channel_id = current.id
     await asyncio.sleep(voice.EMPTY_DISCONNECT_DELAY)
 
-    current = voice.active_channel(voice.get_voice_client(guild))
-    if current is None or current.id != channel_id or voice.humans_in(current) > 0:
-        return
-
     async with voice_manager.lock_for(guild.id):
+        current = voice.active_channel(voice.get_voice_client(guild))
+        if current is None or current.id != channel_id or voice.humans_in(current) > 0:
+            return
         left = await voice.leave_voice(guild, voice_manager, on_cleanup=cleanup_guild_music)
     if left:
         log.info(f"Left empty voice channel: {left}")

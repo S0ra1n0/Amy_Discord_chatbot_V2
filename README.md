@@ -273,7 +273,7 @@ Voice commands are limited to **3 per minute** per non-admin user, so they can't
 | A **playlist** URL (queues up to 50 tracks) | `/play https://youtube.com/playlist?list=...` |
 | A local file, if `MUSIC_DIR` is configured | `/play song.mp3` |
 
-If Amy isn't in a voice channel, `/play` pulls her into yours automatically. If two people ask at the same moment, with `/play` or a `/search` pick, she joins once and queues both songs; if she joined a different channel from yours, you get the usual "You need to be in my voice channel to queue tracks." Tracks queue up to **100** deep, and `/queue` pages through them 10 at a time (`/queue 2`). Positions shown are absolute, so the numbers line up with what `/remove` and `/skipto` expect.
+If Amy isn't in a voice channel, `/play` pulls her into yours automatically. If two people ask at the same moment, with `/play` or a `/search` pick, she joins once and queues both songs; if she joined a different channel from yours, you get the usual "You need to be in my voice channel to queue tracks." If she is just leaving when you ask, she comes back and plays your song. Tracks queue up to **100** deep, and `/queue` pages through them 10 at a time (`/queue 2`). Positions shown are absolute, so the numbers line up with what `/remove` and `/skipto` expect.
 
 **Playlists.** Pasting a playlist URL queues up to **50** tracks at once; Amy reports how many loaded and how many were skipped as unavailable or over the cap. Share links that name a single video (`watch?v=VIDEO&list=PLAYLIST` and `youtu.be/VIDEO?list=PLAYLIST`) queue **only that one video**, so an ordinary YouTube link can't dump hundreds of tracks into the queue. Unavailable entries (private, deleted, age-restricted) are skipped rather than failing the whole request.
 
@@ -558,7 +558,7 @@ Setting volume **below 100%** forces her to decode audio to raw PCM so the level
 
 If you just want Amy quieter, prefer Discord's own per-user volume slider (right-click Amy → Volume). It's client-side, costs nothing, and is per-listener.
 
-**Amy disconnects on her own in two cases:** 60 seconds after the last person leaves her channel, and 5 minutes after the queue runs dry (with Autoplay on, a YouTube song that ends on its own is followed by a related one, so the 5 minutes start after a local file, a `/skip` of the last song, `/autoplay off`, or when YouTube offers nothing new). Either way the queue is cleared, so she never resumes stale music when re-summoned.
+**Amy disconnects on her own in two cases:** 60 seconds after the last person leaves her channel, and 5 minutes after the queue runs dry (with Autoplay on, a YouTube song that ends on its own is followed by a related one, so the 5 minutes start after a local file, a `/skip` of the last song, `/autoplay off`, or when YouTube offers nothing new). Either way the queue is cleared, so she never resumes stale music when re-summoned. She checks once more right before leaving, and stays if someone came back or a song was queued in the meantime.
 
 > **A note on YouTube:** playback relies on `yt-dlp`. YouTube changes its internals regularly, so if `/play` suddenly stops finding tracks, update it — `pip install -U yt-dlp` — rather than assuming the bot broke. Be aware that streaming YouTube audio is contrary to YouTube's Terms of Service; that's the reason large public music bots have been shut down. Fine for a private personal bot, but worth knowing.
 

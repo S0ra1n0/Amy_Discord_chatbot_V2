@@ -601,6 +601,12 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `voice.connect_unless_connected`, which reuses a connection another request made meanwhile and
   returns False. The caller then applies `access_refusal`, exactly as if Amy had been connected
   all along: she may be in a different channel from this user's.
+- **A `GuildPlayer` read before waiting for the voice lock is stale too.** Leaving discards the
+  server's player (`cleanup_guild_music`), so `/play` and the `/search` pick read it again (and
+  `ctx.player`) once they have held the lock; a song added to the old one never plays.
+- **The two timers that make Amy leave decide under the voice lock**, not before waiting for it:
+  `idle_disconnect` (nothing playing, queued or being said) and the empty-channel timer in
+  `on_voice_state_update` (same channel, still nobody in it).
 - **Only an admin moves Amy away from other people.** `decide_join_action` blocks anyone else, so
   an active session can't be pulled out from under its listeners.
 - **Amy self-deafens when she connects and after every move** (`voice.connect_to`,
