@@ -271,7 +271,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **The speech queue lives on the player** (`GuildPlayer.speech`), not on the Mixer, so a
   sentence carries on across `/skip`, `/seek` and `/previous`. `stop_all` clears it. It is
   filled and cleared on the event loop and drained by discord.py's audio player thread
-  (`Mixer.read`), so every method that reads or changes the queued sentences takes its lock.
+  (`Mixer.read`), so every access to the queued sentences holds its lock.
 - **"Is something playing" now has two meanings.** With nothing loaded, Amy speaks through a
   speech-only Mixer and `player.speech_only` is set. Code asking whether a TRACK is loaded
   uses `music.music_active(vc, player)`, never `vc.is_playing()`; code asking whether the
