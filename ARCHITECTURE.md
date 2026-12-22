@@ -656,10 +656,11 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   interrupted one right after it, then sets `back_requested` (one-shot) so that advance takes
   the front and records nothing - recording the interrupted track would make a second
   `/previous` bounce back to it instead of walking further back. Bounded by `MAX_HISTORY`,
-  in memory only, cleared by `reset` when Amy leaves voice. In QUEUE loop `step_back` also
-  removes the rotated copy of the previous track (by identity, so a separate request for the same
-  song stays in the queue). If the queue was emptied before the going-back advance ran, the interrupted track
-  goes to history instead of being lost.
+  in memory only, cleared by `reset` when Amy leaves voice. `step_back` also
+  removes the copy of the previous track that QUEUE loop's rotation left in the queue, even if the
+  loop has since been turned off (matched by identity, so a separate request for the same song
+  stays). If the queue is empty when the going-back advance runs, the interrupted track goes to
+  history instead of being lost.
 - **A skip overrides TRACK loop for that one advance** (`skip_requested`, `force_next`). QUEUE
   loop still sends the skipped track to the back.
 - **`go_back` refuses while `player.lock` is held**: an advance loading the next track, or a
@@ -676,7 +677,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   set.** Mid-advance, the next track exists only in a local variable; mid-lookup, `current` is
   still the ended song.
 - **Stream URLs expire** (about 6 hours). Metadata is resolved when a track is queued; the
-  stream URL only when it plays. Never resolve a whole queue up front. Playlists, `/search` and
+  stream URL only when it plays. `resolve_metadata` keeps yt-dlp's `webpage_url` when there is one, so
+  that later lookup gets the video a search term picked. Never resolve a whole queue up front. Playlists, `/search` and
   autoplay's Mix use yt-dlp's flat extraction, which does not resolve each video.
 - **A `watch` or `youtu.be` share link queues one video, even with a playlist id in it.**
   `music.is_playlist_url` is False for `watch?v=...&list=...` and `youtu.be/ID?list=...`, so
