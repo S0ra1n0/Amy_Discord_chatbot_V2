@@ -366,12 +366,12 @@ def parse_voice_recipe(raw: Optional[str]) -> Tuple[Recipe, Optional[str]]:
         name, _, weight_text = part.partition(":")
         name = name.strip().lower()
         if not _VOICE_NAME.match(name):
-            return default, (f"AMY_VOICE: {name!r} isn't an English Kokoro voice name "
+            return default, (f"AMY_VOICE: a voice name isn't an English Kokoro voice name "
                              f"(like af_heart or bf_lily); using {DEFAULT_RECIPE_NAME}.")
         try:
             weight = float(weight_text) if weight_text.strip() else 1.0
         except ValueError:
-            return default, f"AMY_VOICE: {weight_text.strip()!r} isn't a number; using {DEFAULT_RECIPE_NAME}."
+            return default, f"AMY_VOICE: a weight isn't a number; using {DEFAULT_RECIPE_NAME}."
         if not weight > 0:
             return default, f"AMY_VOICE: weights must be above 0; using {DEFAULT_RECIPE_NAME}."
         if any(n == name for n, _ in recipe):
@@ -404,7 +404,7 @@ def parse_engine(raw: Optional[str]) -> Tuple[str, Optional[str]]:
     word = raw.strip().lower()
     if word in ENGINES:
         return word, None
-    return "kokoro", f"TTS_ENGINE={raw.strip()!r} isn't one of {', '.join(ENGINES)}; using kokoro."
+    return "kokoro", f"TTS_ENGINE isn't one of {', '.join(ENGINES)}; using kokoro."
 
 
 def resolve_piper_path(raw: Optional[str]) -> str:
@@ -415,6 +415,12 @@ def resolve_piper_path(raw: Optional[str]) -> str:
     if not os.path.isabs(path):
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), path)
     return os.path.normpath(path)
+
+
+def parse_piper_voice(raw: Optional[str]) -> Tuple[str, Optional[str]]:
+    if raw is None or not raw.strip() or raw.strip().lower().endswith(".onnx"):
+        return resolve_piper_path(raw), None
+    return PIPER_MODEL, f"PIPER_VOICE isn't a .onnx file; using {PIPER_VOICE_NAME}."
 
 
 def format_piper(model_path: str, length: float, pitch: float, soft: bool) -> str:

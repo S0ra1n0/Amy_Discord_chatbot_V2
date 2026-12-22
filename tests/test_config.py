@@ -370,4 +370,80 @@ check("an English-only VI model is kept out of use, with a warning naming it",
 check("...and /voice's description doesn't claim a Vietnamese voice that is ignored",
       res is not None and "Vietnamese" not in res["voice_description"], res and res["voice_description"])
 
+print()
+print("=== a value on the wrong .env line is named by its setting, never repeated ===")
+import elevenlabs_tts as el_tts
+import logs
+import speech
+
+FAKE = "sk_FAKE0123456789abcdef0123456789abcdef"
+
+
+def leaks(*texts):
+    return any(FAKE.lower() in str(t).lower() for t in texts if t)
+
+
+PARSERS = [
+    ("WEB_SEARCH", lambda: [config.parse_bool("WEB_SEARCH", FAKE, True)[1]]),
+    ("HISTORY_LIMIT", lambda: [config.parse_int("HISTORY_LIMIT", FAKE, 10, 2)[1]]),
+    ("TTS_SPEED", lambda: [config.parse_float("TTS_SPEED", FAKE, 1.0, 0.5, 2.0)[1]]),
+    ("OLLAMA_KEEP_ALIVE", lambda: [config.parse_keep_alive("OLLAMA_KEEP_ALIVE", FAKE, "30m")[1]]),
+    ("ELEVENLABS_FALLBACK", lambda: [el_tts.parse_fallback(FAKE)[1]]),
+    ("ELEVENLABS_MODEL", lambda: [el_tts.parse_model(FAKE)[1]]),
+    ("ELEVENLABS_VI_MODEL", lambda: el_tts.parse_vi_settings("ViVoice_2", None, FAKE)[1]),
+    ("ELEVENLABS_VI_API_KEY", lambda: el_tts.parse_vi_settings("ViVoice_2", FAKE + " x", None)[1]),
+    ("ELEVENLABS_VOICE_ID", lambda: [el_tts.parse_voice_id(FAKE + " x")[1]]),
+    ("ELEVENLABS_STABILITY", lambda: el_tts.parse_voice_settings(FAKE, None, None)[1]),
+    ("TTS_ENGINE", lambda: [speech.parse_engine(FAKE)[1]]),
+    ("AMY_VOICE", lambda: [speech.parse_voice_recipe(FAKE)[1]]),
+    ("AMY_VOICE", lambda: [speech.parse_voice_recipe("af_heart:" + FAKE)[1]]),
+    ("PIPER_VOICE", lambda: [speech.parse_piper_voice(FAKE)[1]]),
+    ("AMY_LOG_FILE", lambda: [logs.setup_logging(os.path.join(PROJ, "no_such_dir", FAKE, "a.log"))]),
+]
+for name, call in PARSERS:
+    try:
+        said = [m for m in call() if m]
+    except AttributeError as e:
+        said = [str(e)]
+    check("%s: the message names the setting and not the value" % name,
+          len(said) == 1 and name in said[0] and not leaks(*said), said)
+logs.setup_logging("")
+
+for name in ("ELEVENLABS_MODEL", "ELEVENLABS_VI_MODEL"):
+    check("%s: an eleven_ id is kept" % name,
+          el_tts.parse_model("eleven_v3") == ("eleven_v3", None)
+          and el_tts.parse_vi_settings(None, None, "eleven_v3") == (("", "", "eleven_v3"), []))
+check("a model id without the eleven_ prefix falls back",
+      el_tts.parse_model("turbo_v2")[0] == el_tts.DEFAULT_MODEL
+      and el_tts.parse_vi_settings(None, None, "turbo_v2")[0][2] == "")
+
+for raw in ("30m", "2h", "0", "-1", "-1m", "1h30m", "1.5h", "500ms", "300"):
+    check("OLLAMA_KEEP_ALIVE=%s is kept" % raw,
+          getattr(config, "parse_keep_alive", lambda *a: None)("OLLAMA_KEEP_ALIVE", " %s " % raw, "30m")
+          == (raw, None))
+check("OLLAMA_KEEP_ALIVE blank -> the default, quietly",
+      getattr(config, "parse_keep_alive", lambda *a: None)("OLLAMA_KEEP_ALIVE", " ", "30m") == ("30m", None))
+
+EVERY = {n: FAKE for n in (
+    "DB_PRUNE_DAYS", "HISTORY_LIMIT", "WEB_SEARCH", "OLLAMA_THINK", "OLLAMA_KEEP_ALIVE", "GUILD_ID",
+    "MUSIC_DIR", "FFMPEG_PATH", "TTS_SPEED", "TTS_THREADS", "AMY_VOICE", "PIPER_VOICE", "PIPER_LENGTH",
+    "PIPER_PITCH", "PIPER_SOFT", "ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID", "ELEVENLABS_MODEL",
+    "ELEVENLABS_FALLBACK", "ELEVENLABS_STABILITY", "ELEVENLABS_SIMILARITY", "ELEVENLABS_SPEED",
+    "ELEVENLABS_VI_API_KEY", "ELEVENLABS_VI_MODEL", "ELEVENLABS_VI_STABILITY",
+    "ELEVENLABS_VI_SIMILARITY", "ELEVENLABS_VI_SPEED", "DUCK_LEVEL", "VOICE_LEVEL")}
+EVERY.update({"TTS": "on", "TTS_ENGINE": "elevenlabs", "ELEVENLABS_VI_VOICE_ID": "ViVoice_2"})
+code, res, out = probe(EVERY)
+el = res and res["elevenlabs"]
+check("with the value on every line, the bot starts and prints it nowhere",
+      code == 0 and res is not None and "[WARNING]" in out and not leaks(out), out[-600:])
+check("...nor in the voice description or the engines' repr",
+      el and el["vi"] and not leaks(res["voice_description"], el["repr"], el["vi_repr"]),
+      res and (res["voice_description"], el and el["repr"], el and el["vi_repr"]))
+for label, settings in (("piper", {"TTS": "on", "TTS_ENGINE": "piper", "PIPER_VOICE": FAKE}),
+                        ("engine", {"TTS": "on", "TTS_ENGINE": FAKE, "TTS": FAKE})):
+    code, res, out = probe(settings)
+    check("%s scenario: not printed and not in the voice description" % label,
+          code == 0 and res is not None and not leaks(out, res["voice_description"]),
+          res and (res["voice_description"], out[-300:]))
+
 finish("ALL CONFIG TESTS PASSED")

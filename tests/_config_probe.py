@@ -116,6 +116,8 @@ def _report(amy):
                             if amy.speaker is not None and amy.speaker.engine.name == "Piper" else None),
         "elevenlabs": ({"model": amy.speaker.engine.model, "voice_id": amy.speaker.engine.voice_id,
                         "fallback": amy.speaker.engine.fallback_name,
+                        "repr": repr(amy.speaker.engine),
+                        "vi_repr": repr(amy.speaker.engine._vi),
                         "settings": amy.speaker.engine.voice_settings,
                         "key_given": bool(amy.speaker.engine._api_key),
                         "has_cache": amy.speaker.engine.cache is not None,
