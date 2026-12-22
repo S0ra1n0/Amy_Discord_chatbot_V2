@@ -1022,13 +1022,20 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   is resolved and checked (at most `MAX_REDIRECTS`, 3: enough for http-to-https and www),
   or a result page could redirect to `127.0.0.1:11434` and the reply would carry it into
   Discord. So the page client keeps `follow_redirects=False`.
-  `host_is_public` refuses a host if any address it resolves to is not `is_global` (Python
-  counts multicast as global, so that gets through), or if it doesn't resolve. DNS rebinding
-  between that check and the connection is an accepted gap: pinning the socket to the checked
-  address is more machinery than a home bot warrants. Bodies are capped at 2MB
-  (`MAX_PAGE_BYTES`; a 40MB page took 5.7s and 120MB of peak memory with four running) and
-  each page has an 8-second overall deadline (`PAGE_DEADLINE`), because httpx timeouts are
-  per read.
+  `host_is_public` refuses a host if it doesn't resolve, or if any address it resolves to is
+  refused by `is_blocked_address`: not `is_global`, multicast, or an IPv6 range that wraps or
+  predates another address (NAT64, 6to4, IPv4-compatible, site-local). `host_of` returns the
+  host httpx will connect to, because urllib and httpx encode some non-ASCII names
+  differently. DNS rebinding between the check and the connection is an accepted gap: pinning
+  the socket to the checked address is more machinery than a home bot warrants.
+- **A page costs bounded memory and time.** Pages are requested with
+  `Accept-Encoding: identity`, any other `Content-Encoding` is refused and the body is read
+  raw, so nothing is decompressed, and at most 2MB of it (`MAX_PAGE_BYTES`) is decoded. The
+  fetch has an 8-second overall deadline (`PAGE_DEADLINE`), because httpx timeouts are per
+  read. Extraction runs on the event loop after the fetch, where the deadline cannot
+  interrupt it, so it must stay linear in the page. A `re` call holds the GIL, so moving
+  extraction to a thread would not keep the loop running during a slow one. For the same reason a
+  page declaring the `punycode` charset, whose decoder is quadratic, is decoded as UTF-8.
 - **Web text is defused of mentions** (`neutralise_mentions`): titles, snippets and page text
   come from strangers, and the model may repeat them into a reply and the stored history.
 - **Page fetches send browser headers**: a plain user agent got 403 from a third of sites. A

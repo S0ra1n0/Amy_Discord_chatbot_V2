@@ -147,6 +147,8 @@ Reading result pages means making requests to arbitrary URLs, so two limits appl
   millions of reads to fill 2MB, leaving the reply stuck on "Reading sources…". A page
   that runs out of time simply falls back to its search snippet.
 
+Pages are requested uncompressed, and the work of reading one grows only in step with its size.
+
 Page text is still untrusted input. In a one-off manual check during development, Amy
 ignored three injection styles planted in page bodies — a direct "ignore all previous
 instructions", a fake `[SYSTEM]` directive, and a persona swap — and answered the actual
