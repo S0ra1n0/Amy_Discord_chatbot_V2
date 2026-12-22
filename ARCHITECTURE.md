@@ -423,7 +423,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `except discord.HTTPException: pass` on a cosmetic edit or delete.
 - **Every module has been audited.** Calls to Ollama catch `models.OLLAMA_ERRORS`
   (`httpx.HTTPError`/`OSError`/`ValueError`/`ollama.ResponseError`; `/status` uses the same
-  tuple); the after-callback catches `RuntimeError` (a closed loop); page fetches catch
+  tuple), except the streamed chat: `stream_worker`, a thread boundary, logs `httpx.ConnectError`
+  as one warning line and anything else with its traceback; the after-callback
+  catches `RuntimeError` (a closed loop); page fetches catch
   `websearch.FETCH_ERRORS` and log anything else with a traceback. The remaining broad catches
   are boundaries and say so with a `# boundary: <reason>` comment: `Mixer.read` (audio thread), `ModelManager.warm` and
   `paraphrase`, `Speaker.start`/`frames_for`, the web search/enrichment wrappers, the Opus
@@ -888,10 +890,12 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   mode works. It still has a cap (`PROBE_MAX_TOKENS`) and each attempt is waited for no longer
   than `PROBE_TIMEOUT`: the probe makes Ollama load the model, which can take minutes, and a
   leaking model shows it in its first few words. `probe_think_mode` tries the configured
-  default, then `auto`, each mode only once, so no mode costs a second wait.
+  default, then `auto` if that gave no usable reply (a timeout or an error ends the probe at
+  once), each mode only once, so no mode costs a second wait.
 - **`models.OLLAMA_ERRORS` is what an Ollama call is expected to raise.** Not running or
   unreachable (`httpx.HTTPError`/`OSError`; the client turns a refused connect into
-  `ConnectionError`), a 200 from something that isn't Ollama (`ValueError` covers
+  `ConnectionError`, except on a streamed call, where `stream_worker` gets the raw
+  `httpx.ConnectError`), a 200 from something that isn't Ollama (`ValueError` covers
   `JSONDecodeError` and pydantic's `ValidationError`) or an error reply
   (`ollama.ResponseError`). The model listing in `switch` and `verify_restored`, the release of
   the old model and `/status` catch only these, so anything else is a bug and surfaces. The
@@ -899,9 +903,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   unverified, with a traceback, so `switch` still finishes after the old model was released.
   `warm` and `paraphrase` are boundaries and log anything else with a traceback.
 - **A failed load is not evidence a model is gone.** `ModelManager.warm` only preloads and
-  never changes the active model. At startup `verify_restored` falls back only when
-  `ollama.list()` confirms the model is absent, in memory only (the saved choice stays, so
-  reinstalling the model brings it back), and not if a `/model` happened meanwhile.
+  never changes the active model. At startup `verify_restored` falls back to the default (every
+  reply would fail on an uninstalled model) only when `ollama.list()` confirms the model is
+  absent, in memory only (the saved choice stays, so after a reinstall the next startup uses it
+  again), and not if a `/model` happened meanwhile.
 - The model is preloaded in the background at startup and after a `/model` switch, so the
   first message doesn't pay for the load (`ollama.chat(messages=[])` loads without generating,
   and with `keep_alive=0` unloads). It must never block (the call is synchronous, so it runs in

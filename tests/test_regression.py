@@ -429,7 +429,7 @@ try:
 
     amy.ollama.chat = _down
     amy.ollama.list = lambda: {"models": [{"model": "unsure:1"}]}
-    amy.db.set_setting("think_mode:unsure:1", "auto")
+    amy.db.set_setting("think_mode:unsure:1", "true")
 
     async def _unverified_switch():
         await amy.model_manager.switch("unsure:1")
@@ -437,7 +437,7 @@ try:
 
     _asyncio.run(_unverified_switch())
     check("an unverified probe records no guess over the known think mode",
-          amy.db.get_setting("think_mode:unsure:1") == "auto",
+          amy.db.get_setting("think_mode:unsure:1") == "true",
           amy.db.get_setting("think_mode:unsure:1"))
 finally:
     (amy.ollama.chat, amy.ollama.list, amy.model_manager.current,
