@@ -143,7 +143,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   checks), and the only thing it writes is the replay cache below. The engine is an HTTPS POST per
   line (`urllib_post`; no SDK, no new dependency), plus one GET of the voice's saved settings at
   load (`fetch_voice_settings`, only when a setting is chosen; it costs no characters), both to the fixed host
-  `api.elevenlabs.io` (a constant, never a setting, so no setting of Amy's changes where the key goes), asking for raw
+  `api.elevenlabs.io` (a constant: no setting of Amy's changes where the key goes), asking for raw
   `pcm_24000` so nothing is decoded, the rate matches Kokoro's and no higher plan tier is needed. The default model,
   `DEFAULT_MODEL`, is Flash v2.5: 0.5 credit per character (half of Multilingual v2) and about 75-100 ms. It sends only Amy's sentence and
   the model id (plus `voice_settings` when some were chosen). The key travels only in the
@@ -204,7 +204,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   the merged ones (saved + chosen), so choosing a setting for the first time, or a voice's saved
   settings changing, re-makes the cached lines once - different settings are different audio. A cached line still plays
   during a cool-down. Fallback audio is never cached. `/voice` shows
-  `ElevenLabsEngine.status_line` (characters of SUCCESSFUL requests since start - failed ones count
+  `ElevenLabsEngine.status_line` (characters of SUCCESSFUL requests since start, the ones known to be billed - failed ones count
   in `attempts` only - the credit estimate for models whose rate is known, and whether the
   fallback is speaking).
 - **Vietnamese: one language and one voice per utterance, and Piper/Kokoro never see it.** The
