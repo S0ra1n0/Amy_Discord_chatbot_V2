@@ -798,15 +798,17 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **Card colours.** Green (`ui.COLOUR_OK`) is for the playing card, queued, playlist added and
   `voice_embed` (join, leave, create); blurple (`COLOUR_INFO`) for the finished card, /queue,
   search, web search and lyrics results, /help and `info_embed` notices; yellow (`COLOUR_WARN`)
-  for the paused card, an empty web search and everything through `error_embed`. Refusals and
-  failures share that yellow, not red, because most are permission refusals (`COLOUR_ERROR` is
-  defined but unused).
+  for the paused card, an empty web search and everything through `error_embed` (refusals,
+  failures, usage mistakes and the /forget confirmation). Refusals and failures are not red:
+  `COLOUR_ERROR` is defined but unused.
 - **The playing card's `Ends <t:N:R>` line** is counted down by the Discord client, so it keeps
   moving between redraws while the progress bar does not. It is left off while paused (the clock
   is stopped), on the finished card, and when the length is unknown or already passed.
-- **Card requester names and web result titles and snippets go through `ui._md_clip`**, which clips
-  to half the limit and only then escapes. Escaping at most doubles the length, so the result
-  still fits, and a cut made after escaping could leave a lone backslash.
+- **The "Requested by" field and web result titles and snippets go through `ui._md_clip`**, which
+  clips to half the limit and only then escapes. Escaping at most doubles the length, so the
+  result still fits, and a cut made after escaping could leave a lone backslash. /queue (requester
+  names included) and /search results do not use it: they are escaped first and the whole
+  description is clipped afterwards.
 - Discord caches the command list client-side. After clearing stale commands, check with the
   API; the client keeps showing them until it is restarted (Ctrl+R).
 
