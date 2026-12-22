@@ -147,17 +147,19 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `pcm_24000` so nothing is decoded, the rate matches Kokoro's and no higher plan tier is needed. The default model,
   `DEFAULT_MODEL`, is Flash v2.5: 0.5 credit per character (half of Multilingual v2) and about 75-100 ms. It sends only Amy's sentence and
   the model id (plus `voice_settings` when some were chosen). The key travels only in the
-  `xi-api-key` header; it is never logged and never shown by the engine's `repr` (a refused response logs only the
-  status and ElevenLabs' short error code, a text-to-speech request that raises, only the exception's type), and `piper_worker_env` strips it
+  `xi-api-key` header; it is never logged, never put in Amy's own exception messages and never shown by the
+  engine's `repr` (a refused response logs only the status and ElevenLabs' short error code, a timeout "no answer
+  in time", any other text-to-speech request that raises only the exception's type), and `piper_worker_env` strips it
   (`ELEVENLABS_API_KEY` matches the secret-name rule). Redirects are never followed (urllib would
-  resend the header). The 15 s limit covers the whole call, DNS included: `urllib_post` runs the
+  resend the header). The 15 s limit covers the whole call, including the DNS lookup, which has no timeout of its own: `urllib_post` runs the
   request on a helper thread it stops waiting for (`run_with_deadline`, shared with
   `fetch_voice_settings`); each socket operation there may use the whole
-  limit, because the endpoint sends its headers only once the entire sentence is generated. The abandoned
-  thread ends on its own: by that per-operation timeout, or by its own deadline, checked between arrivals
-  (`read1` takes what has arrived instead of waiting for a full block). Reading also stops past
+  limit, because the endpoint sends its headers only once the entire sentence is generated. While the audio
+  arrives the thread also checks the deadline itself (`read1` takes what has arrived instead of waiting for a
+  full block). An abandoned thread can outlast the limit in the other phases (DNS, slowly arriving headers or
+  error body, the settings GET); it is a daemon thread and nobody waits for it. Reading also stops past
   `MAX_RESPONSE_BYTES` (about 5.8 minutes of audio), and such a reply is refused as broken. A request abandoned at the limit may still be billed and isn't
-  counted. A 200 is refused only when its Content-Type is clearly not audio (`is_audio_reply`:
+  counted. On Content-Type alone, a 200 is refused only when it is clearly not audio (`is_audio_reply`:
   `text/*`, JSON; octet-stream or no type is played, as the real type for raw PCM isn't confirmed;
   the first type seen is logged once at DEBUG; throwing away a reply that was billed for would be worse than
   playing the odd bad one) - a transient failure, neither played nor cached.
@@ -180,7 +182,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   every 30 s all night; `request` (any other 4xx) none - until the same status and code repeats
   twice in a row, then `REQUEST_REPEAT_COOLDOWN` (a typo'd model would otherwise cost a round trip
   per line). A failure of a new kind (or the first since a success), and the repeat that starts the
-  `request` pause, log at WARNING; the same kind again is INFO after a cool-down of an hour or more and DEBUG
+  `request` pause, log at WARNING; the same kind again (or one already taken over from the other voice, `_adopt`) is INFO after a cool-down of an hour or more and DEBUG
   otherwise (it could be every 30 s); recovery logs once. `load()` runs a cheap installed-check on the
   fallback (`speech.piper_install_problem` / `kokoro_install_problem`: files and `find_spec`,
   nothing started) and warns by setting name. The fallback engine is created and loaded on first
@@ -239,7 +241,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `close`), so another provider can fill it without touching the routing. Today it is a second,
   voice-only `ElevenLabsEngine` built from `ELEVENLABS_VI_VOICE_ID` / `ELEVENLABS_VI_API_KEY` / `ELEVENLABS_VI_MODEL`
   (blank key/model = the main ones; a set-but-unusable key or an English-only model switches it off with
-  a warning naming the setting; with an unusable key the main one is not tried instead, since a voice on
+  a warning naming the setting; with an unusable key the main key is not tried instead, since a voice on
   another account would only refuse it). Its voice settings are its OWN, `ELEVENLABS_VI_STABILITY`,
   `ELEVENLABS_VI_SIMILARITY` and `ELEVENLABS_VI_SPEED` (`parse_voice_settings`, prefix "ELEVENLABS_VI_", passed as
   `vi_voice_settings`); the main voice's settings must never reach it - blank means the Vietnamese
