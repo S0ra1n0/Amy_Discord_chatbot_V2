@@ -137,7 +137,7 @@ WEB_SEARCH: bool = _setting(config.parse_bool("WEB_SEARCH", os.getenv("WEB_SEARC
 # resident. The cost is real: the model holds its weights in memory (2.4 GB for qwen3.5:2b)
 # for this long after the last message. Set "0" to restore the old unload-immediately
 # behaviour, or a longer window like "2h" on a dedicated machine.
-OLLAMA_KEEP_ALIVE: str = _setting(config.parse_keep_alive("OLLAMA_KEEP_ALIVE",
+OLLAMA_KEEP_ALIVE: Union[str, int] = _setting(config.parse_keep_alive("OLLAMA_KEEP_ALIVE",
                                                           os.getenv("OLLAMA_KEEP_ALIVE"), default="30m"))
 # Amy's voice in calls (speech.py). Off unless TTS=on: it needs `pip install -r
 # requirements-tts.txt` (about 1.2 GB) and `python speech.py download` first. With it off,
@@ -236,7 +236,8 @@ bot = discord.Client(intents=intents, allowed_mentions=NO_MASS_PINGS)
 # The model Amy talks with. Set OLLAMA_MODEL in .env to change it without editing source.
 # This is the fallback: the value actually used is restored from saved settings below, and
 # comes back to this if nothing was saved or the saved model is no longer installed.
-DEFAULT_MODEL: str = os.getenv("OLLAMA_MODEL", "").strip() or "qwen3.5:2b"
+DEFAULT_MODEL: str = _setting(config.parse_model_name("OLLAMA_MODEL", os.getenv("OLLAMA_MODEL"),
+                                                      default="qwen3.5:2b"))
 # Concrete habits rather than adjectives: small models follow "end when the answer is done"
 # far better than "be concise". It claims only what chat can really do (web search comes
 # from build_system_prompt) - the old "execute commands" and "manage reminders" lines made
@@ -283,7 +284,7 @@ try:
     db = ConversationDB(DB_PATH, max_messages=HISTORY_LIMIT)
 except SchemaTooNewError as e:
     # Written by a newer Amy (an older checkout is running). Refusing beats corrupting.
-    log.error(f"{DB_PATH}: {e}")
+    log.error(f"The database (AMY_DB_PATH): {e}")
     exit(1)
 #----------------------------------------------
 

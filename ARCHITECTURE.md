@@ -478,7 +478,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   line in `.env` may hold a secret. A number that parsed but is out of range may be shown. A
   value that is displayed later needs a shape check first: ElevenLabs model ids start with
   `eleven_`, `PIPER_VOICE` ends in `.onnx` (`parse_piper_voice`), `OLLAMA_KEEP_ALIVE` is a
-  duration (`parse_keep_alive`). Chat model and role names are shown, as that is their purpose.
+  duration (`parse_keep_alive`; a bare number is sent to Ollama as an integer, because it refuses the
+  string), and `OLLAMA_MODEL` must not start with `sk-`/`sk_` or hold 24 letters and digits in a row
+  (`parse_model_name`). Any other chat model name is shown, as that is its purpose.
 - **A bad value warns and falls back**, never crashes and never silently flips. A setting in
   `.env` that the system environment overrides is reported by name only, never by value,
   because values can be secrets (`DISCORD_TOKEN`).

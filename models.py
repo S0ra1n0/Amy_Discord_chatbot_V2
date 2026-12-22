@@ -60,7 +60,7 @@ def set_model_residency(name: str, keep_alive: Union[str, int]) -> None:
 
 class ModelManager:
     def __init__(self, db: ConversationDB, default: str, think_default: str,
-                 keep_alive: str) -> None:
+                 keep_alive: Union[str, int]) -> None:
         self.db = db
         self.default = default
         self.think_default = think_default

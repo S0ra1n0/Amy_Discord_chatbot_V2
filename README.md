@@ -647,13 +647,13 @@ FFMPEG_PATH=
 
 A setting with an unusable value — `HISTORY_LIMIT=abc`, `WEB_SEARCH=ture` — no longer
 crashes Amy or gets silently misread. She logs a `[WARNING]` naming the setting and uses its
-default. Warnings name the setting only, not what you typed. If the same setting is also defined in your system environment with a different
+default. Warnings name the setting, not what you typed (a number out of range is shown). If the same setting is also defined in your system environment with a different
 value, the system value wins (that's how `.env` loading works) and Amy logs a warning
 naming it, without printing either value.
 
 - `ADMIN_ROLE_NAME` is the name of the Discord role that grants admin access to bot commands. It defaults to `Admin` if not set.
 - `WEB_SEARCH` enables Amy's web search. On by default; set `false` (or `no`/`off`/`0`) to disable it entirely. An unrecognised value keeps search **on** and logs a warning — it used to be read as off, so a typo like `ture` quietly disabled search.
-- `OLLAMA_MODEL` is the model Amy talks with. Defaults to **`qwen3.5:2b`**. Whatever an admin last chose with `/model` overrides this, and is remembered across restarts.
+- `OLLAMA_MODEL` is the model Amy talks with. Defaults to **`qwen3.5:2b`**, also when the value doesn't look like a model name (with a warning). Whatever an admin last chose with `/model` overrides this, and is remembered across restarts.
 - `OLLAMA_THINK` sets the **default** handling of a model's reasoning phase: `false` (the default), `true`, or `auto`. This is not one-size-fits-all — see [Reasoning modes](#reasoning-modes). On `qwen3.5:2b`, `false` answers in 2.3s; `true` made it spend its whole token budget thinking and return an empty answer. A mode that `/model` recorded for a particular model takes precedence over this setting for that model — run `/model <name>` again to re-check it. An unrecognised value logs a warning and uses `false`.
 - `GUILD_ID` is your server's ID. Slash commands register to that guild and appear **instantly**; leave it blank to register globally, which can take up to an hour to propagate. Enable Developer Mode in Discord, then right-click your server → Copy Server ID.
 - `OLLAMA_KEEP_ALIVE` is how long Ollama keeps the model loaded after the last message. Defaults to `30m`. Ollama unloads an idle model after about 5 minutes, and reloading it costs roughly **4.3 seconds** before the first character appears — measured 4.31s cold against 0.03s warm. Because the bot is used in bursts, that penalty otherwise lands on nearly every conversation. The trade-off is memory: the model stays resident for this long (2.4 GB for `qwen3.5:2b`). Use `0` to unload immediately, or `2h` on a machine dedicated to Amy; a value that isn't a duration logs a warning and uses `30m`. Amy also warms the model at startup, in the background, so the first message after a restart doesn't pay the load cost either — if Ollama isn't running she logs a warning and carries on, without touching your saved `/model` choice.

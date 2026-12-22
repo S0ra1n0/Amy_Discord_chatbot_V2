@@ -366,12 +366,12 @@ def parse_voice_recipe(raw: Optional[str]) -> Tuple[Recipe, Optional[str]]:
         name, _, weight_text = part.partition(":")
         name = name.strip().lower()
         if not _VOICE_NAME.match(name):
-            return default, (f"AMY_VOICE: a voice name isn't an English Kokoro voice name "
+            return default, (f"AMY_VOICE: voice {len(recipe) + 1} isn't an English Kokoro voice name "
                              f"(like af_heart or bf_lily); using {DEFAULT_RECIPE_NAME}.")
         try:
             weight = float(weight_text) if weight_text.strip() else 1.0
         except ValueError:
-            return default, f"AMY_VOICE: a weight isn't a number; using {DEFAULT_RECIPE_NAME}."
+            return default, f"AMY_VOICE: the weight of voice {len(recipe) + 1} isn't a number; using {DEFAULT_RECIPE_NAME}."
         if not weight > 0:
             return default, f"AMY_VOICE: weights must be above 0; using {DEFAULT_RECIPE_NAME}."
         if any(n == name for n, _ in recipe):
