@@ -885,6 +885,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `auto` (sent as `think=None`) routes reasoning to a separate `thinking` field that never
   reaches Discord. `true` is almost never right: on qwen3.5:2b it returned nothing. `/model`
   probes and stores `think_mode:<model>`; `ModelManager.think_mode_for()` reads it.
+  For a probe reply with text, the verdict is `llm.looks_like_reasoning`, which looks for known
+  opening phrases within the first 120 characters only (later, "let me think" is conversation). A
+  false positive rejects a clean mode, and a miss records one that pastes reasoning into replies.
+  `voicelines` also uses it to discard a paraphrase.
 - **Release the old model before loading the new one.** `OLLAMA_KEEP_ALIVE` (default `30m`)
   holds it resident, so switching loaded both at once; on an 8GB GPU one `/model` took 337s.
   Freeing first: 14s. The probe passes a short `PROBE_KEEP_ALIVE`, long enough for the second
@@ -932,7 +936,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `PARAPHRASE_MAX_TOKENS` caps one that rambles.
 - **Tool results need `tool_name`**, or the model ignores its own search results.
 - **`chat_streaming` only does the I/O, and is a short orchestrator.** The worker thread
-  (`stream_worker`, module level; reports into an `llm.StreamState`), the queue, the 1.5 s edit
+  (`stream_worker`, module level; reports into an `llm.StreamState`,
+  whose `occurred` flag means the stream failed), the queue, the 1.5 s edit
   throttle and the Discord calls stay in the bot - the paging state of the live message lives in
   `LiveReply` (every edit of the reply goes through it), one pass is `consume_stream`, the search
   is `web_search_round`; every decision is a pure `llm.py` helper: `build_chat_messages` (system
@@ -954,19 +959,22 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   mentions, or a reply whose `reference.resolved` / `cached_message` author is her (no API fetch;
   unknown means not addressed). Otherwise the message is only `log.debug`'d. The model gets
   `llm.chat_text(...)`, not `msg.content`: her own mention (by id) is removed, other mentions
-  become `@Name` / `@role` / `#channel`, whitespace is tidied, and a bare tag (empty result) is
-  ignored. History and the web-search query therefore never hold raw `<@id>` syntax.
+  become `@Name` / `@role` / `#channel`, and a bare tag (empty result) is ignored. Whitespace is
+  touched only around her own tag (the spaces and tabs beside it go with it, leaving one space if
+  there were some on both sides) and at the two ends, so pasted code keeps its indentation. History and the web-search query therefore never hold raw `<@id>` syntax.
 - **Tagged members' status is per turn and never stored.** `_people_note(msg)` builds
   `llm.people_note(...)` from `msg.raw_mentions` (people tagged in the text, once each, not Amy; a
   reply-ping is not listed). Status and voice come from `guild.get_member` only: in a DM or for an
   uncached member the status is unknown (a payload Member has no presence and would read "offline").
   A voice channel is named only if the asker can `view_channel` it, else just "in a voice channel".
-  `people_note` quotes names and flattens them to one line, capped at 40 characters, so a nickname
+  `people_note` quotes member names and flattens them and voice-channel names to one line (control
+  and other unprintable characters become spaces), each capped at 40 characters, so a nickname
   can't pose as an instruction. Needs `intents.presences` (privileged). `on_message` passes
   it to `chat_streaming(..., people_note=)`, which appends it to a copy of THIS turn's user message
   (never the system message: a tiny model copies its own earlier wrong answer from the history over
   a system note, measured 0/3 vs 3/3). The tool-call round, rebuilt from `messages`, keeps it. It is
-  never written to the database: status goes stale. `invisible` is always shown as offline.
+  never written to the database: status goes stale. `invisible` is always shown as offline: that
+  status exists to hide the member, so Amy must never reveal it.
 - **A Vietnamese question gets a per-turn "answer in Vietnamese" note, for the same reason.**
   `on_message` joins the notes with `llm.turn_notes(_people_note(msg), llm.reply_language_note(
   speech.is_vietnamese(text), speech.looks_english(text), <last reply was Vietnamese>))` (the last
@@ -974,10 +982,14 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `people_note=`. The prompt's Language rule alone lost to the English channel history on
   qwen3.5:2b (live 2026-12-05). Same rules as the people note: on this turn's copy only, never
   stored. Detection is `speech.is_vietnamese`, so unaccented Vietnamese gets no note.
+  Both language notes are marked as system notes so the model neither takes one as the user's
+  words nor answers it ("Understood, I will..."), and both yield to "unless they ask for another
+  language", so "translate this into English" still works.
   The Vietnamese note also carries the STYLE (2026-12-08): natural spoken Vietnamese, short
   everyday sentences, "mình"/"bạn", no longer than in English. Without it qwen3.5:4b wrote
-  textbook Vietnamese that sounded robotic when spoken. Change the wording only after comparing
-  replies on the model (the same few questions, before and after).
+  textbook Vietnamese that sounded robotic when spoken (`qwen3.5:2b` stays poor in Vietnamese
+  either way). Change the wording only after comparing replies on the model (the same few
+  questions, before and after).
   The reverse also happened the same day: right after a Vietnamese reply, an English question was
   answered in Vietnamese. So an English question gets the English note **only when Amy's last
   reply was Vietnamese** - never on every English turn - and only with positive evidence:
