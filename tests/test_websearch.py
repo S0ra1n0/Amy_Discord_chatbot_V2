@@ -540,6 +540,152 @@ _srv.shutdown()
 _srv.server_close()
 
 print()
+print("=== enrich walks redirects itself and sends browser headers ===")
+import contextlib
+
+
+@contextlib.contextmanager
+def _mocked_client(handler):
+    real = httpx.AsyncClient
+    httpx.AsyncClient = lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+    try:
+        yield
+    finally:
+        httpx.AsyncClient = real
+
+
+_headers = []
+
+
+def _enrich_handler(request):
+    _headers.append(request.headers)
+    return _handler(request)
+
+
+websearch.host_is_public = _public_test_hosts
+try:
+    _seen.clear()
+    with _mocked_client(_enrich_handler):
+        _done = asyncio.run(websearch.enrich([
+            R("LAN", "http://public.test/to-lan", "lan snippet"),
+            R("OK", "http://public.test/to-public", "ok snippet")]))
+finally:
+    websearch.host_is_public = _real_is_public
+check("a page that can't be read keeps its result and snippet",
+      [(x.title, x.snippet) for x in _done] == [("LAN", "lan snippet"), ("OK", "ok snippet")],
+      [x.title for x in _done])
+_by_title = {x.title: x.content for x in _done}
+check("control: enrich reads a public redirect",
+      "ordinary public article" in _by_title.get("OK", ""), _by_title)
+check("enrich never follows a redirect into the LAN",
+      not any("192.168.1.1" in u for u in _seen) and not _by_title.get("LAN"), _seen)
+check("page fetches send browser headers",
+      all(h.get(k) == v for h in _headers for k, v in websearch.BROWSER_HEADERS.items())
+      and bool(_headers), _headers[:1])
+
+print()
+print("=== the byte cap stops the read; a too-short page is discarded ===")
+_sent = []
+_CHUNK = 100_000
+
+
+async def _endless():
+    yield b"<html><body><p>"
+    for _ in range(100):
+        _sent.append(_CHUNK)
+        yield b"A" * _CHUNK
+
+
+def _sizes_handler(request):
+    if request.url.path == "/big":
+        return httpx.Response(200, headers={"content-type": "text/html"}, content=_endless())
+    return httpx.Response(200, headers={"content-type": "text/html"},
+                          text="<p>Please wait while this page loads its content for you.</p>")
+
+
+async def _sizes_fetch(path):
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_sizes_handler)) as c:
+        return await websearch.fetch_page(c, "http://sizes.test" + path)
+
+
+websearch.host_is_public = _yes
+try:
+    asyncio.run(_sizes_fetch("/big"))
+    _short = asyncio.run(_sizes_fetch("/short"))
+finally:
+    websearch.host_is_public = _real_is_public
+check("reading stops at MAX_PAGE_BYTES",
+      0 < sum(_sent) <= websearch.MAX_PAGE_BYTES + _CHUNK, sum(_sent))
+check("a page under MIN_PAGE_CHARS counts as unread", _short == "", _short)
+
+print()
+print("=== one internal address among a host's answers refuses it ===")
+
+
+async def _resolve(*answers):
+    async def fake(host, port, **kw):
+        return [(0, 0, 0, "", (a, 0)) for a in answers]
+    asyncio.get_running_loop().getaddrinfo = fake
+    return await websearch.host_is_public("name.test")
+
+
+check("all-public answers are allowed", asyncio.run(_resolve("8.8.8.8", "1.1.1.1")) is True)
+check("a public name that also resolves to loopback is refused",
+      asyncio.run(_resolve("8.8.8.8", "127.0.0.1")) is False)
+
+print()
+print("=== search over-fetches, then drops duplicate domains; retries a 202 once ===")
+_LINK = '<a class="result__a" href="https://%s/%d">T%d</a>'
+_HTML = "".join(_LINK % ("same.test" if i < 5 else "d%d.test" % i, i, i) for i in range(10))
+_statuses = []
+_posts = []
+
+
+def _ddg_handler(request):
+    _posts.append(request)
+    return httpx.Response(_statuses.pop(0), text=_HTML)
+
+
+def _search(*statuses):
+    _statuses[:] = statuses
+    _posts.clear()
+    with _mocked_client(_ddg_handler):
+        return asyncio.run(websearch.search("q", with_content=False))
+
+
+_real_delay, websearch.RETRY_DELAY = websearch.RETRY_DELAY, 0
+try:
+    _found = _search(200)
+    check("duplicates still leave a full set", len(_found) == websearch.DEFAULT_LIMIT,
+          [x.url for x in _found])
+    check("a 202 is retried", len(_search(202, 200)) == websearch.DEFAULT_LIMIT, len(_posts))
+    _twice = _search(202, 202, 200)
+    check("only once", _twice == [] and len(_posts) == 2, len(_posts))
+finally:
+    websearch.RETRY_DELAY = _real_delay
+
+print()
+print("=== paragraphs first, short ones and nags dropped ===")
+_LONG = PROSE * 8
+_page = websearch.extract_page_text(
+    "<div>Sidebar trending list outside any paragraph.</div> <p>Home | Contact us</p>"
+    "<p>Subscribe now for unlimited access to every article we publish here.</p>"
+    "<p>" + _LONG + "</p>")
+check("text outside <p> is ignored when the paragraphs are enough", "Sidebar" not in _page,
+      _page[:80])
+check("a paragraph too short to be prose is dropped", "Contact us" not in _page, _page[:80])
+check("a nag paragraph is dropped", "Subscribe now" not in _page, _page[:80])
+
+print()
+print("=== cues that must not filter ===")
+for q in ["vietnam news",
+          "why was the first iphone groundbreaking",
+          "who was the current president in 1998",
+          "history of the latest ice age"]:
+    check("%-40r stays unfiltered" % q[:40], websearch.infer_recency(q) is None,
+          websearch.infer_recency(q))
+
+print()
 if "--network" in sys.argv:
     print("=== live search (network) ===")
     live = asyncio.run(websearch.search("ballon d'or most wins"))
