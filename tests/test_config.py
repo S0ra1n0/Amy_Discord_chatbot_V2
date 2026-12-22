@@ -428,7 +428,7 @@ for raw in ("qwen3.5:2b", "llama3.1:8b-instruct-q4_K_M", "skywork:7b",
             "hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M"):
     check("OLLAMA_MODEL=%s is kept" % raw,
           config.parse_model_name("OLLAMA_MODEL", " %s " % raw, "d") == (raw, None))
-for raw in ("sk-FAKE-1", "f" * 24 + ".FAKE.x"):
+for raw in ("sk-FAKE-1", "f" * 24 + ".FAKE.x", "NAME=" + "f" * 24):
     said = config.parse_model_name("OLLAMA_MODEL", raw, "d")
     check("OLLAMA_MODEL shaped like a secret (%s...) is refused" % raw[:3],
           said[0] == "d" and "OLLAMA_MODEL" in (said[1] or "") and raw not in (said[1] or ""), said)
