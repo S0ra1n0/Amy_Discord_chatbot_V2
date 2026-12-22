@@ -223,6 +223,29 @@ class _Crowd(Guild):
         return self._everyone.get(uid)
 
 
+class _SlowLeaver(VoiceClient):
+    def __init__(self, channel):
+        super().__init__(channel)
+        self.stopped = True
+        self.gate = asyncio.Event()
+
+    async def disconnect(self, force=False):
+        self.disconnected = True
+        await self.gate.wait()
+        self.guild.voice_client = None
+
+
+class _Meanwhile:
+    def __init__(self, happen):
+        self.happen = happen
+
+    async def __aenter__(self):
+        self.happen()
+
+    async def __aexit__(self, *exc):
+        return False
+
+
 class _LostRace:
     def __init__(self, guild, channel):
         self.guild, self.channel = guild, channel
@@ -340,10 +363,91 @@ try:
         amy.voice.connect_to = _strict_connect
         verify(name + " still queues for a user who left while she joined them",
                queued() == ["song"], out)
+
+    def play_request(member, guild):
+        ctx = amy.MusicContext.build(Interaction(member, guild), guild)
+        return ctx, amy.music_play(ctx, "song")
+
+    def pick_request(member, guild):
+        view = amy.SearchResults([make_track(amy, "song")], member.id, guild, query="q")
+        view.picker._values = ["0"]
+        return None, view.picker.callback(Interaction(member, guild))
+
+    async def _request_while_leaving(build, guild):
+        vc = guild.voice_client = _SlowLeaver(here)
+        vc.guild = guild
+        old = amy.music_manager.player_for(500)
+
+        async def _leave():
+            async with amy.voice_manager.lock_for(500):
+                await amy.voice.leave_voice(guild, amy.voice_manager,
+                                            on_cleanup=amy.cleanup_guild_music)
+
+        leaving = asyncio.create_task(_leave())
+        await asyncio.sleep(0)
+        ctx, coro = build(second, guild)
+        asked = asyncio.create_task(coro)
+        await asyncio.sleep(0)
+        waited = not asked.done() and _connects == []
+        vc.gate.set()
+        await asyncio.gather(leaving, asked)
+        return ctx, waited and amy.music_manager.player_for(500) is not old
+
+    for name, build in (("/play", play_request), ("/search pick", pick_request)):
+        guild = crowd(second)
+        ctx, raced = asyncio.run(_request_while_leaving(build, guild))
+        verify(name + " waits for a leave in progress, then connects", raced and _connects == [here],
+               (raced, _connects))
+        verify(name + " during a leave queues on the player she will use", queued() == ["song"],
+               queued())
+        if ctx is not None:
+            verify("...and the command's context follows it",
+                   ctx.player is amy.music_manager.player_for(500))
 finally:
     (amy.voice.connect_to, amy.announce, amy.advance_playback, amy.music.find_ffmpeg,
      amy.music.resolve_metadata) = _race_real
     amy.voice_manager._locks.pop(500, None)
+
+def stays_after(timer, happen):
+    here.members = []
+    guild = crowd()
+    vc = guild.voice_client = VoiceClient(here)
+    vc.guild, vc.stopped = guild, True
+    amy.voice_manager._locks[500] = _Meanwhile(lambda: happen(vc, amy.music_manager.player_for(500)))
+    asyncio.run(timer(guild))
+    return not vc.disconnected
+
+
+def empty_channel_timer(guild):
+    gone = Member(USER)
+    gone.guild = guild
+    state = lambda ch: type("VS", (), {"channel": ch})()
+    return amy.on_voice_state_update(gone, state(here), state(None))
+
+
+_delays = amy.music.IDLE_DISCONNECT_DELAY, amy.voice.EMPTY_DISCONNECT_DELAY
+amy.music.IDLE_DISCONNECT_DELAY = amy.voice.EMPTY_DISCONNECT_DELAY = 0
+try:
+    for label, timer, happen, stays in (
+            ("idle timer leaves when nothing changed", amy.idle_disconnect,
+             lambda vc, p: None, False),
+            ("idle timer stays for a song queued while it waited", amy.idle_disconnect,
+             lambda vc, p: p.queue.append(make_track(amy, "song")), True),
+            ("idle timer stays for a song started while it waited", amy.idle_disconnect,
+             lambda vc, p: setattr(p, "current", make_track(amy, "song")), True),
+            ("idle timer stays while she speaks", amy.idle_disconnect,
+             lambda vc, p: setattr(vc, "stopped", False), True),
+            ("empty-channel timer leaves when nobody came back", empty_channel_timer,
+             lambda vc, p: None, False),
+            ("empty-channel timer stays for someone who came back while it waited",
+             empty_channel_timer, lambda vc, p: here.members.append(Member(USER)), True),
+            ("empty-channel timer stays when she was moved while it waited",
+             empty_channel_timer, lambda vc, p: setattr(vc, "channel", there), True)):
+        verify(label, stays_after(timer, happen) is stays)
+finally:
+    amy.music.IDLE_DISCONNECT_DELAY, amy.voice.EMPTY_DISCONNECT_DELAY = _delays
+    amy.voice_manager._locks.pop(500, None)
+    amy.music_manager.cleanup(500)
 
 print()
 print("{}/{} passed".format(sum(results), len(results)))
