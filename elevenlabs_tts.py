@@ -50,6 +50,7 @@ _STALE_TMP_SECONDS = 600.0
 
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _KEY = re.compile(r"[!-~]+")
+_MODEL = re.compile(r"eleven_[A-Za-z0-9_-]{1,57}")
 _CONFIG_CODES = ("invalid_api_key", "voice_not_found", "model_not_found", "model_id_does_not_exist")
 _QUOTA_CODES = ("quota_exceeded", "insufficient_credits")
 NO_VIETNAMESE_MODELS = frozenset({
@@ -82,8 +83,9 @@ def parse_vi_settings(voice_raw: Optional[str], key_raw: Optional[str],
                         "the Vietnamese voice is off.")
         key, voice = "", ""
     model = (model_raw or "").strip()
-    if model and not _ID.fullmatch(model):
-        problems.append("ELEVENLABS_VI_MODEL doesn't look like a model id; using ELEVENLABS_MODEL for Vietnamese.")
+    if model and not _MODEL.fullmatch(model):
+        problems.append("ELEVENLABS_VI_MODEL isn't an ElevenLabs model id (they start with eleven_); "
+                        "using ELEVENLABS_MODEL for Vietnamese.")
         model = ""
     return (voice, key, model), problems
 
@@ -92,8 +94,9 @@ def parse_model(raw: Optional[str]) -> Tuple[str, Optional[str]]:
     if raw is None or not raw.strip():
         return DEFAULT_MODEL, None
     value = raw.strip()
-    if not _ID.fullmatch(value):
-        return DEFAULT_MODEL, f"ELEVENLABS_MODEL doesn't look like a model id; using {DEFAULT_MODEL}."
+    if not _MODEL.fullmatch(value):
+        return DEFAULT_MODEL, (f"ELEVENLABS_MODEL isn't an ElevenLabs model id (they start with eleven_); "
+                               f"using {DEFAULT_MODEL}.")
     return value, None
 
 
@@ -103,7 +106,7 @@ def parse_fallback(raw: Optional[str]) -> Tuple[str, Optional[str]]:
     word = raw.strip().lower()
     if word in FALLBACKS:
         return word, None
-    return DEFAULT_FALLBACK, (f"ELEVENLABS_FALLBACK={raw.strip()!r} isn't one of "
+    return DEFAULT_FALLBACK, (f"ELEVENLABS_FALLBACK isn't one of "
                               f"{', '.join(FALLBACKS)}; using {DEFAULT_FALLBACK}.")
 
 

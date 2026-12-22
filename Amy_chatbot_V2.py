@@ -123,8 +123,7 @@ _raw_think = os.getenv("OLLAMA_THINK")
 OLLAMA_THINK: str = normalise_think_mode(_raw_think, fallback="")
 if not OLLAMA_THINK:
     if _raw_think and _raw_think.strip():
-        log.warning(f"OLLAMA_THINK={_raw_think.strip()!r} isn't false, true or auto; "
-                    f"using false.")
+        log.warning("OLLAMA_THINK isn't false, true or auto; using false.")
     OLLAMA_THINK = "false"
 # Web search is on by default. Turn it off if DuckDuckGo starts refusing requests -
 # it scrapes their HTML page, so it can break the way yt-dlp does.
@@ -138,7 +137,8 @@ WEB_SEARCH: bool = _setting(config.parse_bool("WEB_SEARCH", os.getenv("WEB_SEARC
 # resident. The cost is real: the model holds its weights in memory (2.4 GB for qwen3.5:2b)
 # for this long after the last message. Set "0" to restore the old unload-immediately
 # behaviour, or a longer window like "2h" on a dedicated machine.
-OLLAMA_KEEP_ALIVE: str = os.getenv("OLLAMA_KEEP_ALIVE", "30m").strip() or "30m"
+OLLAMA_KEEP_ALIVE: Union[str, int] = _setting(config.parse_keep_alive("OLLAMA_KEEP_ALIVE",
+                                                          os.getenv("OLLAMA_KEEP_ALIVE"), default="30m"))
 # Amy's voice in calls (speech.py). Off unless TTS=on: it needs `pip install -r
 # requirements-tts.txt` (about 1.2 GB) and `python speech.py download` first. With it off,
 # Kokoro and PyTorch are never imported.
@@ -153,7 +153,7 @@ TTS_THREADS: int = _setting(config.parse_int("TTS_THREADS", os.getenv("TTS_THREA
 # requirements-piper.txt` and `python speech.py download-piper`; it is never imported unless
 # chosen here. TTS_SPEED and AMY_VOICE are Kokoro's; the PIPER_* settings are Piper's.
 TTS_ENGINE: str = _setting(speech.parse_engine(os.getenv("TTS_ENGINE")))
-PIPER_VOICE: str = speech.resolve_piper_path(os.getenv("PIPER_VOICE"))
+PIPER_VOICE: str = _setting(speech.parse_piper_voice(os.getenv("PIPER_VOICE")))
 PIPER_LENGTH: float = _setting(config.parse_float("PIPER_LENGTH", os.getenv("PIPER_LENGTH"),
                                                   default=speech.DEFAULT_PIPER_LENGTH,
                                                   minimum=0.5, maximum=2.0))
@@ -236,7 +236,8 @@ bot = discord.Client(intents=intents, allowed_mentions=NO_MASS_PINGS)
 # The model Amy talks with. Set OLLAMA_MODEL in .env to change it without editing source.
 # This is the fallback: the value actually used is restored from saved settings below, and
 # comes back to this if nothing was saved or the saved model is no longer installed.
-DEFAULT_MODEL: str = os.getenv("OLLAMA_MODEL", "").strip() or "qwen3.5:2b"
+DEFAULT_MODEL: str = _setting(config.parse_model_name("OLLAMA_MODEL", os.getenv("OLLAMA_MODEL"),
+                                                      default="qwen3.5:2b"))
 # Concrete habits rather than adjectives: small models follow "end when the answer is done"
 # far better than "be concise". It claims only what chat can really do (web search comes
 # from build_system_prompt) - the old "execute commands" and "manage reminders" lines made
@@ -283,7 +284,7 @@ try:
     db = ConversationDB(DB_PATH, max_messages=HISTORY_LIMIT)
 except SchemaTooNewError as e:
     # Written by a newer Amy (an older checkout is running). Refusing beats corrupting.
-    log.error(f"{DB_PATH}: {e}")
+    log.error(f"The database (AMY_DB_PATH): {e}")
     exit(1)
 #----------------------------------------------
 

@@ -135,6 +135,8 @@ _c = sqlite3.connect(_newer)
 _c.execute("PRAGMA user_version = 99")
 _c.close()
 code, res, out = probe({}, extra_env={"AMY_DB_PATH": _newer})
+check("a refused database is named by its setting, not its path",
+      "AMY_DB_PATH" in out and os.path.basename(_newer) not in out, out[-300:])
 check("the bot exits non-zero", code != 0 and res is None, (code, out[-300:]))
 check("with one [ERROR] line naming the version",
       any("[ERROR]" in l and "schema version 99" in l for l in out.splitlines()), out[-400:])
@@ -369,5 +371,94 @@ check("an English-only VI model is kept out of use, with a warning naming it",
       el and el["vi"] is None and "eleven_flash_v2" in el["vi_ignored"], el)
 check("...and /voice's description doesn't claim a Vietnamese voice that is ignored",
       res is not None and "Vietnamese" not in res["voice_description"], res and res["voice_description"])
+
+print()
+print("=== a value on the wrong .env line is named by its setting, never repeated ===")
+import elevenlabs_tts as el_tts
+import logs
+import speech
+
+FAKE = "sk_FAKE0123456789abcdef0123456789abcdef"
+
+
+def leaks(*texts):
+    return any(FAKE.lower() in str(t).lower() for t in texts if t)
+
+
+PARSERS = [
+    ("WEB_SEARCH", lambda: [config.parse_bool("WEB_SEARCH", FAKE, True)[1]]),
+    ("HISTORY_LIMIT", lambda: [config.parse_int("HISTORY_LIMIT", FAKE, 10, 2)[1]]),
+    ("TTS_SPEED", lambda: [config.parse_float("TTS_SPEED", FAKE, 1.0, 0.5, 2.0)[1]]),
+    ("OLLAMA_KEEP_ALIVE", lambda: [config.parse_keep_alive("OLLAMA_KEEP_ALIVE", FAKE, "30m")[1]]),
+    ("OLLAMA_MODEL", lambda: [config.parse_model_name("OLLAMA_MODEL", FAKE, "d")[1]]),
+    ("ELEVENLABS_FALLBACK", lambda: [el_tts.parse_fallback(FAKE)[1]]),
+    ("ELEVENLABS_MODEL", lambda: [el_tts.parse_model(FAKE)[1]]),
+    ("ELEVENLABS_VI_MODEL", lambda: el_tts.parse_vi_settings("ViVoice_2", None, FAKE)[1]),
+    ("ELEVENLABS_VI_API_KEY", lambda: el_tts.parse_vi_settings("ViVoice_2", FAKE + " x", None)[1]),
+    ("ELEVENLABS_VOICE_ID", lambda: [el_tts.parse_voice_id(FAKE + " x")[1]]),
+    ("ELEVENLABS_STABILITY", lambda: el_tts.parse_voice_settings(FAKE, None, None)[1]),
+    ("TTS_ENGINE", lambda: [speech.parse_engine(FAKE)[1]]),
+    ("AMY_VOICE", lambda: [speech.parse_voice_recipe(FAKE)[1]]),
+    ("AMY_VOICE", lambda: [speech.parse_voice_recipe("af_heart:" + FAKE)[1]]),
+    ("PIPER_VOICE", lambda: [speech.parse_piper_voice(FAKE)[1]]),
+    ("AMY_LOG_FILE", lambda: [logs.setup_logging(os.path.join(PROJ, "no_such_dir", FAKE, "a.log"))]),
+]
+for name, call in PARSERS:
+    said = [m for m in call() if m]
+    check("%s: the message names the setting and not the value" % name,
+          len(said) == 1 and name in said[0] and not leaks(*said), said)
+logs.setup_logging("")
+
+for name in ("ELEVENLABS_MODEL", "ELEVENLABS_VI_MODEL"):
+    check("%s: an eleven_ id is kept" % name,
+          el_tts.parse_model("eleven_v3") == ("eleven_v3", None)
+          and el_tts.parse_vi_settings(None, None, "eleven_v3") == (("", "", "eleven_v3"), []))
+check("a model id without the eleven_ prefix falls back",
+      el_tts.parse_model("turbo_v2")[0] == el_tts.DEFAULT_MODEL
+      and el_tts.parse_vi_settings(None, None, "turbo_v2")[0][2] == "")
+
+for raw, sent in (("30m", "30m"), ("2h", "2h"), ("0", 0), ("-1", -1), ("-1m", "-1m"), ("1h30m", "1h30m"),
+                  ("1.5h", "1.5h"), ("500ms", "500ms"), ("300", 300)):
+    check("OLLAMA_KEEP_ALIVE=%s is kept" % raw,
+          config.parse_keep_alive("OLLAMA_KEEP_ALIVE", " %s " % raw, "30m")
+          == (sent, None))
+check("OLLAMA_KEEP_ALIVE: text after a duration is refused",
+      config.parse_keep_alive("OLLAMA_KEEP_ALIVE", "3mFAKE", "30m")[0] == "30m")
+for raw in ("qwen3.5:2b", "llama3.1:8b-instruct-q4_K_M", "skywork:7b",
+            "hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M"):
+    check("OLLAMA_MODEL=%s is kept" % raw,
+          config.parse_model_name("OLLAMA_MODEL", " %s " % raw, "d") == (raw, None))
+for raw in ("sk-FAKE-1", "f" * 24 + ".FAKE.x", "NAME=" + "f" * 24):
+    said = config.parse_model_name("OLLAMA_MODEL", raw, "d")
+    check("OLLAMA_MODEL shaped like a secret (%s...) is refused" % raw[:3],
+          said[0] == "d" and "OLLAMA_MODEL" in (said[1] or "") and raw not in (said[1] or ""), said)
+check("OLLAMA_MODEL blank -> the default, quietly", config.parse_model_name("OLLAMA_MODEL", " ", "d") == ("d", None))
+check("PIPER_VOICE: an upper-case .ONNX file is kept", speech.parse_piper_voice("C:/v/a.ONNX")[1] is None)
+check("OLLAMA_KEEP_ALIVE blank -> the default, quietly",
+      config.parse_keep_alive("OLLAMA_KEEP_ALIVE", " ", "30m") == ("30m", None))
+
+EVERY = {n: FAKE for n in (
+    "DB_PRUNE_DAYS", "HISTORY_LIMIT", "WEB_SEARCH", "OLLAMA_THINK", "OLLAMA_KEEP_ALIVE", "OLLAMA_MODEL", "GUILD_ID",
+    "MUSIC_DIR", "FFMPEG_PATH", "TTS_SPEED", "TTS_THREADS", "AMY_VOICE", "PIPER_VOICE", "PIPER_LENGTH",
+    "PIPER_PITCH", "PIPER_SOFT", "ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID", "ELEVENLABS_MODEL",
+    "ELEVENLABS_FALLBACK", "ELEVENLABS_STABILITY", "ELEVENLABS_SIMILARITY", "ELEVENLABS_SPEED",
+    "ELEVENLABS_VI_API_KEY", "ELEVENLABS_VI_MODEL", "ELEVENLABS_VI_STABILITY",
+    "ELEVENLABS_VI_SIMILARITY", "ELEVENLABS_VI_SPEED", "DUCK_LEVEL", "VOICE_LEVEL")}
+EVERY.update({"TTS": "on", "TTS_ENGINE": "elevenlabs", "ELEVENLABS_VI_VOICE_ID": "ViVoice_2"})
+code, res, out = probe(EVERY)
+el = res and res["elevenlabs"]
+check("with the value on every line, the bot starts and prints it nowhere",
+      code == 0 and res is not None and "[WARNING]" in out and not leaks(out), out[-600:])
+check("...and the chat model and keep-alive fall back",
+      res and (res["DEFAULT_MODEL"], res["OLLAMA_KEEP_ALIVE"]) == ("qwen3.5:2b", "30m"), res and res["OLLAMA_KEEP_ALIVE"])
+check("...nor in the voice description or the engines' repr",
+      el and el["vi"] and not leaks(res["voice_description"], el["repr"], el["vi_repr"]),
+      res and (res["voice_description"], el and el["repr"], el and el["vi_repr"]))
+for label, settings in (("piper", {"TTS": "on", "TTS_ENGINE": "piper", "PIPER_VOICE": FAKE}),
+                        ("engine", {"TTS": "on", "TTS_ENGINE": FAKE})):
+    code, res, out = probe(settings)
+    check("%s scenario: not printed and not in the voice description" % label,
+          code == 0 and res is not None and not leaks(out, res["voice_description"]),
+          res and (res["voice_description"], out[-300:]))
 
 finish("ALL CONFIG TESTS PASSED")

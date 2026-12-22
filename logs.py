@@ -53,7 +53,7 @@ def setup_logging(log_file: Optional[str]) -> Optional[str]:
         handler = logging.handlers.RotatingFileHandler(
             log_file, maxBytes=MAX_BYTES, backupCount=BACKUPS, encoding="utf-8")
     except OSError as e:
-        return (f"Couldn't open the log file '{log_file}' ({e.strerror or e}); "
+        return (f"Couldn't open the log file set by AMY_LOG_FILE ({e.strerror or type(e).__name__}); "
                 f"logging to the console only.")
     handler.setLevel(FILE_LEVEL)
     handler.setFormatter(logging.Formatter(FILE_FORMAT))

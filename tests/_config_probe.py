@@ -37,7 +37,7 @@ PROJ = os.path.dirname(HERE)
 
 # Settings a scenario must not inherit from the machine it runs on.
 SCRUBBED = ("HISTORY_LIMIT", "DB_PRUNE_DAYS", "WEB_SEARCH", "OLLAMA_THINK", "OLLAMA_KEEP_ALIVE",
-            "DISCORD_TOKEN", "TTS", "AMY_VOICE", "TTS_SPEED", "TTS_THREADS", "DUCK_LEVEL",
+            "OLLAMA_MODEL", "DISCORD_TOKEN", "TTS", "AMY_VOICE", "TTS_SPEED", "TTS_THREADS", "DUCK_LEVEL",
             "VOICE_LEVEL", "TTS_ENGINE", "PIPER_VOICE", "PIPER_LENGTH", "PIPER_PITCH",
             "PIPER_SOFT", "ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID", "ELEVENLABS_MODEL",
             "ELEVENLABS_FALLBACK", "ELEVENLABS_STABILITY", "ELEVENLABS_SIMILARITY",
@@ -96,6 +96,7 @@ def _report(amy):
         "WEB_SEARCH": amy.WEB_SEARCH,
         "OLLAMA_THINK": amy.OLLAMA_THINK,
         "OLLAMA_KEEP_ALIVE": amy.OLLAMA_KEEP_ALIVE,
+        "DEFAULT_MODEL": amy.DEFAULT_MODEL,
         "TTS": amy.TTS,
         "speaker": amy.speaker is not None,
         "AMY_VOICE": amy.AMY_VOICE,
@@ -116,6 +117,8 @@ def _report(amy):
                             if amy.speaker is not None and amy.speaker.engine.name == "Piper" else None),
         "elevenlabs": ({"model": amy.speaker.engine.model, "voice_id": amy.speaker.engine.voice_id,
                         "fallback": amy.speaker.engine.fallback_name,
+                        "repr": repr(amy.speaker.engine),
+                        "vi_repr": repr(amy.speaker.engine._vi),
                         "settings": amy.speaker.engine.voice_settings,
                         "key_given": bool(amy.speaker.engine._api_key),
                         "has_cache": amy.speaker.engine.cache is not None,

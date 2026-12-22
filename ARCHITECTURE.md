@@ -473,6 +473,14 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   after `load_dotenv`, with `config.parse_*`, and passed in. `database.py` reads no
   environment variables at all. `test_config.py` re-imports the bot freshly per
   scenario to catch a regression.
+- **Settings are named in messages, never echoed.** A warning, log line, reply or `__repr__`
+  gives the setting's name, what it accepts and the default used, not what was on the line: any
+  line in `.env` may hold a secret. A number that parsed but is out of range may be shown. A
+  value that is displayed later needs a shape check first: ElevenLabs model ids start with
+  `eleven_`, `PIPER_VOICE` ends in `.onnx` (`parse_piper_voice`), `OLLAMA_KEEP_ALIVE` is a
+  duration (`parse_keep_alive`; a bare number is sent to Ollama as an integer, because it refuses the
+  string), and `OLLAMA_MODEL` must not start with `sk-`/`sk_` or hold 24 letters and digits in a row
+  (`parse_model_name`). Any other chat model name is shown, as that is its purpose.
 - **A bad value warns and falls back**, never crashes and never silently flips. A setting in
   `.env` that the system environment overrides is reported by name only, never by value,
   because values can be secrets (`DISCORD_TOKEN`).

@@ -104,7 +104,8 @@ check("no file handler then", not any(
     isinstance(h, logging.FileHandler) for h in logging.getLogger().handlers))
 bad = os.path.join(tmp.name, "no", "such", "dir", "amy.log")
 problem = logs.setup_logging(bad)
-check("an unopenable path is reported, not raised", problem is not None and bad in problem, problem)
+check("an unopenable path is reported by setting name, not raised",
+      problem is not None and "AMY_LOG_FILE" in problem and bad not in problem, problem)
 console = capture_console()
 log.info("still here")
 check("and the console still works", "still here" in console.getvalue())

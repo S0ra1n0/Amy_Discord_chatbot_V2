@@ -1,8 +1,11 @@
 
-from typing import Iterable, List, Mapping, Optional, Tuple
+import re
+from typing import Iterable, List, Mapping, Optional, Tuple, Union
 
 TRUE_WORDS = ("1", "true", "yes", "on")
 FALSE_WORDS = ("0", "false", "no", "off")
+_KEEP_ALIVE = re.compile(r"[+-]?(\d+|((\d+(\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h))+)")
+_SECRET_SHAPE = re.compile(r"^sk[-_]|[A-Za-z0-9]{24}", re.IGNORECASE)
 
 
 def parse_bool(name: str, raw: Optional[str], default: bool) -> Tuple[bool, Optional[str]]:
@@ -14,8 +17,24 @@ def parse_bool(name: str, raw: Optional[str], default: bool) -> Tuple[bool, Opti
     if word in FALSE_WORDS:
         return False, None
     fallback = "true" if default else "false"
-    return default, (f"{name}={raw.strip()!r} isn't true or false (use true/false, yes/no "
+    return default, (f"{name} isn't true or false (use true/false, yes/no "
                      f"or on/off); using {fallback}.")
+
+
+def parse_keep_alive(name: str, raw: Optional[str], default: str) -> Tuple[Union[str, int], Optional[str]]:
+    if raw is None or not raw.strip():
+        return default, None
+    value = raw.strip()
+    if _KEEP_ALIVE.fullmatch(value):
+        return (int(value) if value[-1].isdigit() else value), None
+    return default, f"{name} isn't a duration (like 30m, 2h or 0); using {default}."
+
+
+def parse_model_name(name: str, raw: Optional[str], default: str) -> Tuple[str, Optional[str]]:
+    value = (raw or "").strip()
+    if _SECRET_SHAPE.search(value):
+        return default, f"{name} doesn't look like a model name (like {default}); using {default}."
+    return value or default, None
 
 
 AUTOPLAY_KEY = "autoplay"
@@ -56,7 +75,7 @@ def parse_int(name: str, raw: Optional[str], default: int,
     try:
         value = int(raw.strip())
     except ValueError:
-        return default, f"{name}={raw.strip()!r} isn't a whole number; using {default}."
+        return default, f"{name} isn't a whole number; using {default}."
     if value < minimum:
         return minimum, f"{name}={value} is below the minimum of {minimum}; using {minimum}."
     return value, None
@@ -69,9 +88,9 @@ def parse_float(name: str, raw: Optional[str], default: float,
     try:
         value = float(raw.strip())
     except ValueError:
-        return default, f"{name}={raw.strip()!r} isn't a number; using {default}."
+        return default, f"{name} isn't a number; using {default}."
     if value != value:
-        return default, f"{name}={raw.strip()!r} isn't a number; using {default}."
+        return default, f"{name} isn't a number; using {default}."
     if value < minimum:
         return minimum, f"{name}={value} is below the minimum of {minimum}; using {minimum}."
     if value > maximum:

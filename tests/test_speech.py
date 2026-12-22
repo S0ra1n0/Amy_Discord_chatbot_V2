@@ -311,7 +311,7 @@ check("piper (any case, padded)", PE(" Piper ") == ("piper", None) and PE("PIPER
 check("kokoro", PE("kokoro") == ("kokoro", None))
 eng, problem = PE("pipr")
 check("a typo falls back to kokoro and names the setting",
-      eng == "kokoro" and problem is not None and "TTS_ENGINE" in problem and "pipr" in problem, problem)
+      eng == "kokoro" and problem is not None and "TTS_ENGINE" in problem and "pipr" not in problem, problem)
 
 print()
 print("=== PIPER_VOICE path, and the description ===")
