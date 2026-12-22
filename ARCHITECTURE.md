@@ -143,12 +143,12 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   checks), and the only thing it writes is the replay cache below. The engine is an HTTPS POST per
   line (`urllib_post`; no SDK, no new dependency), plus one GET of the voice's saved settings at
   load (`fetch_voice_settings`, only when a setting is chosen; it costs no characters), both to the fixed host
-  `api.elevenlabs.io` (a constant, never a setting, so no `.env` line can send the key elsewhere), asking for raw
+  `api.elevenlabs.io` (a constant, never a setting, so no setting of Amy's changes where the key goes), asking for raw
   `pcm_24000` so nothing is decoded, the rate matches Kokoro's and no higher plan tier is needed. The default model,
   `DEFAULT_MODEL`, is Flash v2.5: 0.5 credit per character (half of Multilingual v2) and about 75-100 ms. It sends only Amy's sentence and
   the model id (plus `voice_settings` when some were chosen). The key travels only in the
   `xi-api-key` header; it is never logged and never shown by the engine's `repr` (a refused response logs only the
-  status and ElevenLabs' short error code, a request that raises only the exception's type), and `piper_worker_env` strips it
+  status and ElevenLabs' short error code, a text-to-speech request that raises, only the exception's type), and `piper_worker_env` strips it
   (`ELEVENLABS_API_KEY` matches the secret-name rule). Redirects are never followed (urllib would
   resend the header). The 15 s limit covers the whole call, DNS included: `urllib_post` runs the
   request on a helper thread it stops waiting for (`run_with_deadline`, shared with
@@ -239,8 +239,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `close`), so another provider can fill it without touching the routing. Today it is a second,
   voice-only `ElevenLabsEngine` built from `ELEVENLABS_VI_VOICE_ID` / `_VI_API_KEY` / `_VI_MODEL`
   (blank key/model = the main ones; a set-but-unusable key or an English-only model switches it off with
-  a warning naming the setting - the main key is not tried instead, as a voice on another account would only
-  refuse it). Its voice settings are its OWN, `ELEVENLABS_VI_STABILITY`,
+  a warning naming the setting; with an unusable key the main one is not tried instead, since a voice on
+  another account would only refuse it). Its voice settings are its OWN, `ELEVENLABS_VI_STABILITY`,
   `ELEVENLABS_VI_SIMILARITY` and `ELEVENLABS_VI_SPEED` (`parse_voice_settings`, prefix "ELEVENLABS_VI_", passed as
   `vi_voice_settings`); the main voice's settings must never reach it - blank means the Vietnamese
   voice's designed settings, not "inherit" (each voice is tuned by ear on its own). When the main
