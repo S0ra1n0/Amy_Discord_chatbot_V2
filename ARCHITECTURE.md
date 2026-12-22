@@ -298,10 +298,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   by `test_voicelines.py` to format cleanly into speakable English. There are several so that a
   run of commands doesn't sound canned; one is picked at random, so each must make sense on its
   own.
-- **A title is tidied before it is read** (`speakable_title`): bracketed extras, whatever follows a
-  spaced `|` or `//`, an audio file extension and underscores are clutter when heard. A title with
-  nothing left but words like "Official Video" is read as "this one", and one over
-  `MAX_TITLE_CHARS` is cut between words where it can be.
+- **A title is tidied before it is read** (`speakable_title`): bracketed text (unless nothing would
+  be left without it), whatever follows a spaced `|` or `//`, an audio file extension and
+  underscores are clutter when heard. A title with nothing left but words like "Official Video" is
+  read as "this one", and one over `MAX_TITLE_CHARS` is cut between words where it can be.
 - **A chat reply is calmed before it is spoken, not before it is written.** `voicelines.calm_reply`
   drops trailing stock filler (closing offers of help, "How about you?") and turns "!" into "."
   in `speak_reply` (Piper reads "!" with extra energy; the "!" of "!=" stays). It runs on the

@@ -85,6 +85,8 @@ for raw, want in [
     ("Chill **mix** https://youtu.be/x", "Chill mix a link"),
 ]:
     check("%r -> %r" % (raw[:40], want), V.speakable_title(raw) == want, V.speakable_title(raw))
+check("a title that is all brackets keeps them", V.speakable_title("(Intro)") == "(Intro)",
+      V.speakable_title("(Intro)"))
 long = V.speakable_title("word " * 40)
 check("long titles stop at a word, within the cap",
       len(long) <= V.MAX_TITLE_CHARS and not long.endswith(" "), long)
