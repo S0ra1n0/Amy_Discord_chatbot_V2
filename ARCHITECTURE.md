@@ -631,10 +631,19 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   logged, because the move itself worked.
 - **`leave_voice` runs `on_cleanup` even when Amy is already disconnected**, so a stale queue
   can't survive and resume later.
-- **`leave_voice` asks whether Amy made the channel before it disconnects.** discord.py's
-  `disconnect` waits for Discord's confirmation, and `on_voice_state_update` runs on that same
-  event first and forgets the channel (`unmark_created`, meant for when someone else disconnects
-  her). Asked afterwards, the answer is always no and the channel is never deleted.
+- **"Amy has no channel" does not mean someone disconnected her.** discord.py sends that voice
+  state itself whenever it reconnects voice, then rejoins the same channel, and `leave_voice`
+  causes it too. Only when the update came from outside does discord.py drop the voice client
+  while handling it, so `AmyVoiceClient` checks for that afterwards and dispatches `voice_kicked`,
+  and only that makes `on_voice_kicked` forget a channel she still owns (`unmark_created`).
+  discord.py's `_disconnected` flag stays set after its own reconnect; left so, a kick whose voice
+  socket closes (4014) before the gateway reports it makes discord.py drop the client on its own,
+  unseen, so `AmyVoiceClient` clears the flag before each update (discord.py sets it
+  again at once when the update has no channel). Never decide it in
+  `on_voice_state_update`: forgotten during a reconnect, the channel would never be deleted, not
+  even by the startup sweep. Always connect through `voice.connect_to`, which uses that class.
+- **`leave_voice` asks whether Amy made the channel before it disconnects**, so nothing that runs
+  while it waits for Discord's confirmation can change the answer.
 - **`idle_disconnect` detaches itself (`player.idle_task = None`) before it leaves.** Leaving
   resets the player, which cancels its idle timer: still attached, the timer would cancel itself
   and stop at its next `await`, before the channel is deleted.

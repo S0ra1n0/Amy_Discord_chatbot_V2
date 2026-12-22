@@ -788,5 +788,153 @@ finally:
     amy.voice_manager._locks.pop(500, None)
     amy.music_manager.cleanup(500)
 
+
+class _VoiceSocket:
+    seq_ack = -1
+
+    def __init__(self, connection):
+        self.connection, self.secret_key = connection, None
+        self.dropped = asyncio.get_running_loop().create_future()
+
+    async def poll_event(self):
+        if self.secret_key is None:
+            self.connection.ip, self.secret_key = "127.0.0.1", [0] * 32
+            return
+        raise discord.ConnectionClosed(None, shard_id=None, code=await self.dropped)
+
+    def drop(self, code):
+        if not self.dropped.done():
+            self.dropped.set_result(code)
+
+    async def close(self, code=1000):
+        self.drop(code)
+
+
+class _Gateway:
+    def __init__(self, state):
+        self.state, self.seen = state, []
+
+    async def voice_state(self, guild_id, channel_id, self_mute=False, self_deaf=False):
+        asyncio.get_running_loop().call_soon(self.tell, channel_id)
+
+    def tell(self, channel_id):
+        if channel_id is None and self.seen[-1:] == [None]:
+            return
+        self.seen.append(channel_id)
+        self.state.parse_voice_state_update({
+            "guild_id": "500", "user_id": "1", "session_id": "s", "suppress": False,
+            "channel_id": channel_id and str(channel_id), "deaf": False, "mute": False,
+            "self_deaf": True, "self_mute": False, "self_video": False,
+            "request_to_speak_timestamp": None})
+        if channel_id is not None:
+            self.state.parse_voice_server_update(
+                {"guild_id": "500", "token": "t", "endpoint": "voice.test"})
+
+
+class _NoDelay:
+    def delay(self):
+        return 0
+
+
+async def _until(happened):
+    async def spin():
+        while not happened():
+            await asyncio.sleep(0)
+    await asyncio.wait_for(spin(), 10)
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+def _real_guild(state):
+    user = {"id": "1", "username": "Amy", "discriminator": "0", "avatar": None, "bot": True}
+    return discord.Guild(state=state, data={
+        "id": "500", "name": "Server", "owner_id": "42", "member_count": 1,
+        "roles": [{"id": "500", "name": "@everyone", "permissions": "0", "position": 0,
+                   "color": 0, "colors": {"primary_color": 0}, "hoist": False,
+                   "managed": False, "mentionable": False, "flags": 0}],
+        "channels": [{"id": "779", "type": 2, "name": "Made", "position": 0, "bitrate": 64000,
+                      "user_limit": 0, "permission_overwrites": []}],
+        "members": [{"user": user, "roles": [], "joined_at": "2026-01-01T00:00:00+00:00",
+                     "deaf": False, "mute": False, "flags": 0}]})
+
+
+async def _made_room_after(happen):
+    bot, state, deleted = amy.bot, amy.bot._connection, []
+
+    async def delete_channel(channel_id, reason=None):
+        deleted.append(channel_id)
+
+    real = bot.loop, state.loop, state.user, state._get_websocket, bot.http.delete_channel
+    gateway = _Gateway(state)
+    bot.loop = state.loop = asyncio.get_running_loop()
+    state.user = Member(1, is_bot=True)
+    state._get_websocket, bot.http.delete_channel = lambda guild_id: gateway, delete_channel
+    guild = _real_guild(state)
+    state._add_guild(guild)
+    room = guild.get_channel(779)
+    try:
+        vc = await amy.voice.connect_to(room)
+        amy.voice_manager.mark_created(room.id, guild.id)
+        await happen(guild, vc, gateway)
+        remembered = (amy.voice_manager.is_bot_created(room.id),
+                      (room.id, guild.id) in amy.db.get_bot_voice_channels())
+        await amy.voice.leave_voice(guild, amy.voice_manager)
+        return gateway.seen, remembered, deleted
+    finally:
+        amy.voice_manager.unmark_created(room.id)
+        if guild.voice_client is not None:
+            await guild.voice_client.disconnect(force=True)
+        state._remove_guild(guild)
+        (bot.loop, state.loop, state.user, state._get_websocket, bot.http.delete_channel) = real
+
+
+async def _drops_and_reconnects(guild, vc, gateway):
+    vc.ws.drop(4006)
+    await _until(lambda: gateway.seen == [779, None, 779] and vc.is_connected())
+
+
+async def _is_kicked(guild, vc, gateway):
+    gateway.tell(None)
+    await _until(lambda: guild.voice_client is None)
+
+
+async def _reconnects_then_is_kicked(guild, vc, gateway):
+    await _drops_and_reconnects(guild, vc, gateway)
+    await _is_kicked(guild, vc, gateway)
+
+
+async def _reconnects_then_socket_closes_before_the_kick_arrives(guild, vc, gateway):
+    await _drops_and_reconnects(guild, vc, gateway)
+    vc.ws.drop(4014)
+    for _ in range(50):
+        await asyncio.sleep(0)
+    await _is_kicked(guild, vc, gateway)
+
+
+async def _fake_voice_socket(connection, **options):
+    return _VoiceSocket(connection)
+
+
+_reconnect_real = (discord.voice_state.ExponentialBackoff,
+                   discord.voice_state.DiscordVoiceWebSocket.from_connection_state)
+discord.voice_state.ExponentialBackoff = _NoDelay
+discord.voice_state.DiscordVoiceWebSocket.from_connection_state = _fake_voice_socket
+try:
+    for label, happen, expect in (
+            ("a channel Amy made is remembered through a voice reconnect, then deleted when she leaves",
+             _drops_and_reconnects, ([779, None, 779, None], (True, True), [779])),
+            ("a channel Amy made is forgotten when someone disconnects her",
+             _is_kicked, ([779, None], (False, False), [])),
+            ("a kick after a reconnect still forgets it",
+             _reconnects_then_is_kicked, ([779, None, 779, None], (False, False), [])),
+            ("...also when the voice socket closes before Discord reports the kick",
+             _reconnects_then_socket_closes_before_the_kick_arrives,
+             ([779, None, 779, None], (False, False), []))):
+        got = asyncio.run(_made_room_after(happen))
+        verify(label, got == expect, got)
+finally:
+    (discord.voice_state.ExponentialBackoff,
+     discord.voice_state.DiscordVoiceWebSocket.from_connection_state) = _reconnect_real
+
 print()
 print("{}/{} passed".format(sum(results), len(results)))

@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from enum import Enum
-from typing import Callable, Dict, Optional, Set, Union
+from typing import Any, Callable, Dict, Optional, Set, Union
 
 import discord
 
@@ -89,8 +89,18 @@ def human_ids_in(channel: VocalChannel) -> Set[int]:
     return {m.id for m in channel.members if not m.bot}
 
 
+class AmyVoiceClient(discord.VoiceClient):
+    async def on_voice_state_update(self, data: Any) -> None:
+        guild, channel = self.guild, self.channel
+        # discord.py 2.7.1 leaves this set after its own reconnect, and then misreads a 4014 close
+        self._connection._disconnected.clear()
+        await super().on_voice_state_update(data)
+        if guild.voice_client is not self:
+            self.client.dispatch("voice_kicked", channel)
+
+
 async def connect_to(channel: VocalChannel) -> discord.VoiceClient:
-    return await channel.connect(self_deaf=True)
+    return await channel.connect(cls=AmyVoiceClient, self_deaf=True)
 
 
 async def connect_unless_connected(guild: discord.Guild, channel: VocalChannel) -> bool:

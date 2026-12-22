@@ -254,7 +254,7 @@ Amy can join **guild voice channels** — the ones in your server's sidebar. (Di
 
 - **`/join`** — you're already in a voice channel and want Amy there too. If she's sitting in another channel that still has people in it, she won't abandon them: only an admin can pull her away. If that channel is empty, anyone can move her.
 - **`/create [name]`** — Amy makes a brand-new voice channel (in the same category as the text channel you typed in) and joins it, then you hop in. Name defaults to `Amy's Room`.
-- **`/leave`** — disconnects her. If she created the channel, it's deleted on the way out, even if people are still in it. The same happens when she leaves by herself (idle, or everyone has left).
+- **`/leave`** — disconnects her. If she created the channel, it's deleted on the way out, even if people are still in it. The same happens when she leaves by herself (idle, or everyone has left), and it still works after her voice connection dropped and came back. If someone else disconnects her, the channel stays.
 
 Amy **auto-leaves after 60 seconds** once the last human leaves her channel, deleting the channel if she created it. Channels she created also get cleaned up on the next startup if the bot restarts while one is still lying around.
 
