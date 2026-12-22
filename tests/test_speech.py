@@ -7,6 +7,7 @@ import asyncio
 import io
 import os
 import re
+import subprocess
 import sys
 import struct
 import tempfile
@@ -166,6 +167,10 @@ check("looks_english: other languages are not English evidence",
       and not EN("Hôm nay trời đẹp, bạn có muốn nghe nhạc không?"))
 check("looks_english: a mostly accented text with one English word is still not English",
       not EN("Bạn có biết bài này không, what?"))
+for word in "the to do a an in on it can my me he be not at".split():
+    check("looks_english: %r is also unaccented Vietnamese, so it alone is no evidence" % word,
+          not EN(word))
+check("'ngon' has no Vietnamese mark, so on its own it is not Vietnamese", not VI("Ngon."))
 check("a local engine speaks English only; Vietnamese is refused, never fed to it",
       speech.FakeEngine().speaks("en") and not speech.FakeEngine().speaks("vi"))
 try:
@@ -772,5 +777,13 @@ check("the default is the blend chosen in the voice lab",
 check("its weights add up to 1", abs(sum(w for _, w in speech.DEFAULT_RECIPE) - 1.0) < 1e-9)
 check("it parses back to itself from the .env form",
       speech.parse_voice_recipe("af_heart:0.4,af_bella:0.6") == (speech.DEFAULT_RECIPE, None))
+
+print()
+print("=== command-line usage ===")
+usage = subprocess.run([sys.executable, "-OO", os.path.join(PROJ, "speech.py")],
+                       capture_output=True, timeout=60)
+check("with no command the usage is printed, even when Python strips docstrings (-OO)",
+      usage.returncode == 2 and b"python speech.py download-piper" in usage.stdout,
+      (usage.returncode, usage.stdout[:80], usage.stderr[-200:]))
 
 finish("ALL SPEECH TESTS PASSED")
