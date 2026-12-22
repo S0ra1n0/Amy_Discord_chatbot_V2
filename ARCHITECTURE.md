@@ -142,20 +142,27 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   tuning, no tool in `tools/` may read `tts_cache/` or import `elevenlabs_tts` (`test_elevenlabs.py`
   checks), and the only thing it writes is the replay cache below. The engine is an HTTPS POST per
   line (`urllib_post`; no SDK, no new dependency), plus one GET of the voice's saved settings at
-  load (`fetch_voice_settings`, only when a setting is chosen), both to the fixed host `api.elevenlabs.io`, asking for raw
-  `pcm_24000` so nothing is decoded and the rate matches Kokoro's. It sends only Amy's sentence and
+  load (`fetch_voice_settings`, only when a setting is chosen; it costs no characters), both to the fixed host
+  `api.elevenlabs.io` (a constant: no setting of Amy's changes where the key goes), asking for raw
+  `pcm_24000` so nothing is decoded, the rate matches Kokoro's and no higher plan tier is needed. The default model,
+  `DEFAULT_MODEL`, is Flash v2.5: 0.5 credit per character (half of Multilingual v2) and about 75-100 ms. It sends only Amy's sentence and
   the model id (plus `voice_settings` when some were chosen). The key travels only in the
-  `xi-api-key` header; it is never logged, never in an exception message (failures log the status
-  and ElevenLabs' short error code, nothing else), and `piper_worker_env` strips it
+  `xi-api-key` header; it is never logged, never put in Amy's own exception messages and never shown by the
+  engine's `repr` (a refused response logs only the status and ElevenLabs' short error code, a timeout "no answer
+  in time", any other text-to-speech request that raises only the exception's type), and `piper_worker_env` strips it
   (`ELEVENLABS_API_KEY` matches the secret-name rule). Redirects are never followed (urllib would
-  resend the header). The 15 s limit covers the whole call, DNS included: `urllib_post` runs the
+  resend the header). The 15 s limit covers the whole call, including the DNS lookup, which has no timeout of its own: `urllib_post` runs the
   request on a helper thread it stops waiting for (`run_with_deadline`, shared with
   `fetch_voice_settings`); each socket operation there may use the whole
-  limit, because the endpoint sends its headers only once the entire sentence is generated, and the
-  thread's own deadline ends it. A request abandoned at the limit may still be billed and isn't
-  counted. A 200 is refused only when its Content-Type is clearly not audio (`is_audio_reply`:
+  limit, because the endpoint sends its headers only once the entire sentence is generated. While the audio
+  arrives the thread also checks the deadline itself (`read1` takes what has arrived instead of waiting for a
+  full block). An abandoned thread can outlast the limit in the other phases (DNS, slowly arriving headers or
+  error body, the settings GET); it is a daemon thread and nobody waits for it. Reading also stops past
+  `MAX_RESPONSE_BYTES` (about 5.8 minutes of audio), and such a reply is refused as broken. A request abandoned at the limit may still be billed and isn't
+  counted. On Content-Type alone, a 200 is refused only when it is clearly not audio (`is_audio_reply`:
   `text/*`, JSON; octet-stream or no type is played, as the real type for raw PCM isn't confirmed;
-  the first type seen is logged once at DEBUG) - a transient failure, neither played nor cached.
+  the first type seen is logged once at DEBUG; throwing away a reply that was billed for would be worse than
+  playing the odd bad one) - a transient failure, neither played nor cached.
   `close()` and the hand-over in `_fallback_engine` share a small lock (never held across the
   fallback's `load()`), so a `close()` can't land between the closed-check and the assignment and
   orphan a worker. `load()` clears any remembered fallback failure. A key that isn't visible ASCII (`_KEY`) is unusable at `load()`, because http.client's
@@ -168,18 +175,20 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `COOLDOWNS` says how long ElevenLabs is left alone: `quota` (402, or `quota_exceeded` /
   `insufficient_credits` in the body, whatever the status - ElevenLabs has sent it under 401) one
   hour; `config` (401/403/404, or a body code in `_CONFIG_CODES`: the key, voice or model is
-  refused) until restart; `rate` (429) one minute; `transient` (5xx, timeout, network, an empty or
+  refused; these don't fix themselves, so retrying only repeats the error) until restart. The `_CONFIG_CODES`
+  names come from ElevenLabs' older error format and not all are confirmed in its current docs; `rate` (429) one minute; `transient` (5xx, timeout, network, an empty or
   non-audio reply) 30 seconds, doubling on each repeat up to `TRANSIENT_MAX` and reset by a
   success, so a dead network neither makes every line wait out the 15 s timeout nor is probed
   every 30 s all night; `request` (any other 4xx) none - until the same status and code repeats
   twice in a row, then `REQUEST_REPEAT_COOLDOWN` (a typo'd model would otherwise cost a round trip
-  per line). The first failure of a kind logs at WARNING; the same kind again is INFO after a long
-  cool-down and DEBUG otherwise; recovery logs once. `load()` runs a cheap installed-check on the
+  per line). A failure of a new kind (or the first since a success), and the repeat that starts the
+  `request` pause, log at WARNING; the same kind again (or one already taken over from the other voice, `_adopt`) is INFO after a cool-down of an hour or more and DEBUG
+  otherwise (it could be every 30 s); recovery logs once. `load()` runs a cheap installed-check on the
   fallback (`speech.piper_install_problem` / `kokoro_install_problem`: files and `find_spec`,
   nothing started) and warns by setting name. The fallback engine is created and loaded on first
   need (Piper starts a process), once, and closed by `close()`; a `close()` that lands during its
   load disposes it (`_fallback_engine` re-checks `_closed`), and a failed start is remembered only
-  for `FALLBACK_RETRY` seconds (doubling), then tried again. With the key or voice id missing it is
+  for `FALLBACK_RETRY` seconds (doubling up to `TRANSIENT_MAX`), then tried again. With the key or voice id missing it is
   loaded at `load()` instead, so a fallback that can't run fails the load like any engine. The
   fallback's audio is resampled to 24 kHz inside the engine (`speech.resample_mono`), so `rate`
   never changes under the `Speaker`. Piper's `piper_text`, pitch shift and voice EQ run only inside
@@ -197,7 +206,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   the merged ones (saved + chosen), so choosing a setting for the first time, or a voice's saved
   settings changing, re-makes the cached lines once - different settings are different audio. A cached line still plays
   during a cool-down. Fallback audio is never cached. `/voice` shows
-  `ElevenLabsEngine.status_line` (characters of SUCCESSFUL requests since start - failed ones count
+  `ElevenLabsEngine.status_line` (characters of SUCCESSFUL requests since start, the ones known to be billed - failed ones count
   in `attempts` only - the credit estimate for models whose rate is known, and whether the
   fallback is speaking).
 - **Vietnamese: one language and one voice per utterance, and Piper/Kokoro never see it.** The
@@ -221,7 +230,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `speak(..., lang=)` -> `_queue_utterance` -> `_speak_sentences` -> `Speaker.frames_for` carry
   `lang` through unchanged, with one `speech.Utterance` per reply: the engine tries the voices
   for the FIRST sentence only (slot, then main voice, within ONE `REQUEST_TIMEOUT` budget in total -
-  a second voice gets only the time left, `MIN_ATTEMPT_SECONDS` at least) and pins the voice that
+  a second voice gets only the time left, and isn't tried with less than `MIN_ATTEMPT_SECONDS` of it) and pins the voice that
   answered in `utterance.voice`; every later sentence goes to that voice alone and, if it fails, the
   utterance ends (`_speak_sentences` returns, as for English) - never handed to another voice. If the
   FIRST sentence yields no audio from any voice `_speak_sentences` says the short English line
@@ -230,9 +239,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   "Up next" are English templates and stay English.
 - **The Vietnamese voice is a `speech.VoiceSlot`** (`available`, `try_speak` -> PCM or None, `status`,
   `close`), so another provider can fill it without touching the routing. Today it is a second,
-  voice-only `ElevenLabsEngine` built from `ELEVENLABS_VI_VOICE_ID` / `_VI_API_KEY` / `_VI_MODEL`
+  voice-only `ElevenLabsEngine` built from `ELEVENLABS_VI_VOICE_ID` / `ELEVENLABS_VI_API_KEY` / `ELEVENLABS_VI_MODEL`
   (blank key/model = the main ones; a set-but-unusable key or an English-only model switches it off with
-  a warning naming the setting). Its voice settings are its OWN, `ELEVENLABS_VI_STABILITY`,
+  a warning naming the setting; with an unusable key the main key is not tried instead, since a voice on
+  another account would only refuse it). Its voice settings are its OWN, `ELEVENLABS_VI_STABILITY`,
   `ELEVENLABS_VI_SIMILARITY` and `ELEVENLABS_VI_SPEED` (`parse_voice_settings`, prefix "ELEVENLABS_VI_", passed as
   `vi_voice_settings`); the main voice's settings must never reach it - blank means the Vietnamese
   voice's designed settings, not "inherit" (each voice is tuned by ear on its own). When the main
@@ -243,14 +253,18 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   partial `voice_settings` could reset them to API defaults. Nothing chosen = nothing fetched and
   nothing sent; saved settings unreadable = only the chosen ones, with one INFO line. The engine
   takes the fetcher as `settings_fetch` (None in tests: no network). `describe_voice` shows the
-  settings CHOSEN in .env for each voice (`format_settings`, numbers only; not the saved ones merged at load). Order: slot, then the main voice, then
+  settings CHOSEN in .env for each voice (`format_settings`, numbers only; not the saved ones merged at load),
+  so a missing or mistyped line is visible. `state` and `_cooling` read `_until` once, because `/voice` and
+  `speaks` run off the speech thread, which may clear it between two reads. Order: slot, then the main voice, then
   nothing (a refusal, never the fallback engine). Each ElevenLabs voice has its OWN cool-down state and counters; with the SAME key a
   quota whose body code says credits are used up (`_QUOTA_CODES`), a 429 or a 401 is shared
   (`_share_failure`/`_adopt`: credits, rate and key belong to the account); a bare 402 (a plan
   refusing one Library voice), a 404 or a 5xx stays with its voice. Cache keys include voice id, model, settings and the
   exact text, so the voices and languages cannot collide. `/voice` prints an `ElevenLabs:` line (main
   voice, including Vietnamese it reads) and a `Vietnamese:` line (`vi_status`); counts are per voice.
-  Models documented WITHOUT Vietnamese: Multilingual v2, Flash v2, Turbo v2 (elevenlabs.io/docs/overview/models).
+  Models documented WITHOUT Vietnamese: Multilingual v2, Flash v2, Turbo v2 and the older v1 and English-only
+  ones (`NO_VIETNAMESE_MODELS`; elevenlabs.io/docs/overview/models). A model not in that list is assumed able,
+  so a newer one isn't refused for being unknown.
 - **Speech audio is normalised to `PEAK_TARGET`** before it leaves `speech.py`, leaving
   headroom for mixing over music (audio adds saturate rather than wrap).
 - **Speech text is logged at DEBUG only**, like chat, so it never reaches `amy.log`.
