@@ -342,7 +342,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   speech included, so `ensure_speaking` sets `Mixer.hold_music` and resumes: the music
   isn't read (it doesn't move on, and its clock stays paused), only speech plays, then
   the Mixer calls `on_hold_done` from the audio thread and the bot pauses again. Until
-  then the Mixer sends silence, never an empty read.
+  then the Mixer sends silence, never an empty read. Resuming during a hold
+  (`music.resume_music`) drops the hold, and she carries on over the music.
 - **Synthesis never runs inside an interaction's 3-second window.** `start_saying`
   validates and returns; `_speak_sentences` runs in the background via `music.spawn`.
 - **`/volume` reaches the volume stage through the Mixer** (`mixer.music_source`).
@@ -412,9 +413,12 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   on) also say no. A `/skip` of an Autoplay song (`Track.is_autoplay`, never the display name) moves
   on. The song must have played `AUTOPLAY_MIN_PLAYED` seconds (measured from the position
   clock BEFORE `finish_playback` resets it; `played_enough`): an unreadable stream ends at
-  once and would otherwise chain through the Mix forever. The pick is the first entry of YouTube's Mix (`related_tracks`, bounded with
+  once and would otherwise chain through the Mix forever. A song under 11 s needs only its
+  length less one second. The pick is the first entry of YouTube's Mix (`related_tracks`,
+  bounded with
   `playlistend`: the Mix is endless) not among `player.history`, the ended song and
-  `last_played`, not live and at most `AUTOPLAY_MAX_SECONDS`, compared by video id (`youtube_video_id`).
+  `last_played`, not live and at most `AUTOPLAY_MAX_SECONDS` (an unknown length passes),
+  compared by video id (`youtube_video_id`).
   **The lookup runs with the player lock RELEASED** (2-20 s): `advance_playback` decides under
   the lock, sets `player.autoplay_lookup` (a token; `current` stays the ended song, so
   `/join`'s `start_waiting_queue` and `stop_all`'s history rule are unchanged), releases the
@@ -599,7 +603,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **`vc.play(after=...)` runs its callback on another thread.** Advancing the queue must hop
   back to the event loop (`loop.call_soon_threadsafe`, in `music.make_after_callback`), or it
   silently stalls. The coroutine is created on the loop, inside that callback, and started
-  with `spawn()`.
+  with `spawn()`, so a closed loop leaves no coroutine un-awaited.
 - **The chat streaming thread hands chunks to the loop with `llm.post_to_loop`**, never a raw
   `call_soon_threadsafe`: when Amy shuts down mid-reply the loop is closed, and the thread must
   stop pulling the stream and return quietly (no ERROR traceback, no second raise from the
@@ -635,6 +639,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **Build the new source before touching the old one.** `music.prepare_source` does the slow
   resolve and build; `restart_at` only calls `vc.stop()` once it has a source in hand. It
   used to stop first, so a failed resolve dropped the track. It also re-pauses a paused track.
+  `vc.stop()` fires the old source's after-callback, so the caller holds `player.lock` across
+  `restart_at`: after a successful restart the advance it queued finds the new source loaded
+  and does nothing.
 - **`player.generation` lets `/stop` beat a start that is still resolving.** `play_track` and
   `restart_at` capture it before the seconds-long resolve and give up (cleaning up the FFmpeg
   source) if it changed. **Every deliberate stop goes through `GuildPlayer.stop_all()`**,
@@ -649,7 +656,12 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   interrupted one right after it, then sets `back_requested` (one-shot) so that advance takes
   the front and records nothing - recording the interrupted track would make a second
   `/previous` bounce back to it instead of walking further back. Bounded by `MAX_HISTORY`,
-  in memory only, cleared by `reset` when Amy leaves voice.
+  in memory only, cleared by `reset` when Amy leaves voice. In QUEUE loop `step_back` also
+  removes the rotated copy of the previous track (by identity, so a separate request for the same
+  song stays in the queue). If the queue was emptied before the going-back advance ran, the interrupted track
+  goes to history instead of being lost.
+- **A skip overrides TRACK loop for that one advance** (`skip_requested`, `force_next`). QUEUE
+  loop still sends the skipped track to the back.
 - **`go_back` refuses while `player.lock` is held**: an advance loading the next track, or a
   `/seek` rebuilding the stream. Nothing is audible then and `current` names the track just
   left, so going back would queue behind the track already loading. It is synchronous on
@@ -664,22 +676,31 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   set.** Mid-advance, the next track exists only in a local variable; mid-lookup, `current` is
   still the ended song.
 - **Stream URLs expire** (about 6 hours). Metadata is resolved when a track is queued; the
-  stream URL only when it plays. Never resolve a whole queue up front.
+  stream URL only when it plays. Never resolve a whole queue up front. Playlists, `/search` and
+  autoplay's Mix use yt-dlp's flat extraction, which does not resolve each video.
+- **A `watch` or `youtu.be` share link queues one video, even with a playlist id in it.**
+  `music.is_playlist_url` is False for `watch?v=...&list=...` and `youtu.be/ID?list=...`, so
+  pasting one doesn't queue the whole list.
 - **At 100% volume Opus passes straight through**; below that it must be decoded to PCM,
   which costs noticeably more CPU and can stutter. That's why the default volume is 1.0. An
-  active audio filter decodes too, whatever the volume.
+  active audio filter decodes too, whatever the volume. `YTDL_OPTIONS` asks for an Opus stream
+  first so there is one to pass through.
 
 ### FFmpeg
 
 - **`-reconnect*` flags are HTTP options**, not general input options. Passed for a local
   file, FFmpeg exits with "Option reconnect not found"; the source still constructs and plays
   silence, so local playback failed with no error anywhere. `seek_before_options` adds them
-  only for http(s).
-- **`from_probe` hands the probed bitrate to libopus**, which rejects anything over 512 kbps.
+  only for http(s), where they keep a stream going through a short network drop.
+- **discord.py's from_probe hands the probed bitrate to libopus**, which rejects anything over 512 kbps.
   A WAV probes at 1536, so lossless files also played silence. `build_source` probes and
   constructs separately so `clamp_bitrate` can sit in between.
 - **`-ss` goes before `-i`**, or FFmpeg decodes and discards everything up to the seek point
   instead of jumping by the container index.
+- **The speed presets resample to 48 kHz before `asetrate`**, so it starts from a known rate
+  whatever the file is, and back to 48 kHz after, which is what Discord wants.
+- **`find_ffmpeg` takes an existing `FFMPEG_PATH` before `PATH`**: on Windows a fresh install
+  does not reach the `PATH` of processes already running.
 - **`discord.py[voice]` is required**, not plain `discord.py`. Without the extra the bot starts
   fine and voice fails at runtime: it pulls `PyNaCl` (held below 1.6 by discord.py) and `davey`.
 
@@ -690,6 +711,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   queued or connected), `decide_restore_action` returns `NOTHING` and the snapshot is dropped.
 - **Restore runs once per process** (`_queues_restored`), because `on_ready` fires again after
   a failed RESUME and would queue the playing track twice.
+- **A saved row with no title or no query is skipped, and the rest still load**
+  (`music.track_from_dict`); an unreadable duration, requester name, requester id or thumbnail
+  is replaced by its default.
 - It only resumes when people are in the channel. Otherwise the queue, and its position, waits
   for `/join` (`start_waiting_queue`) or `/play`, which reports the real queue position
   (`music.starts_immediately`). Every leave path goes through `cleanup_guild_music`, which
@@ -1140,7 +1164,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 ## Security
 
 - **Local file playback is sandboxed to `MUSIC_DIR`** and off by default; otherwise any member
-  could probe host files through `/play`. Don't loosen `resolve_local_path`. Local tracks are
+  could probe host files through `/play`. Don't loosen `resolve_local_path`: it resolves `..`
+  and symlinks (`realpath`) before the containment check. Local tracks are
   re-checked at play time in `resolve_stream_url`, since restored queues carry absolute paths
   from a previous run.
 - **`/dice` runs on the event loop**, so its limits are what stop a huge roll freezing the bot.
