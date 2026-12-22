@@ -1017,6 +1017,24 @@ try:
         check("...and with a good key the real layer returns the audio", eng.synthesize("Real layer, good key.") == PCM)
     finally:
         el.request_url = real_url
+    t0 = time.monotonic()
+    try:
+        el._post(base + "/drip", el.request_headers(KEY), b"{}", 0.6)
+        ended = "returned"
+    except OSError as e:
+        ended = type(e).__name__
+    check("the helper thread ends a trickling reply at its own deadline, checked between arrivals",
+          ended == "TimeoutError" and time.monotonic() - t0 < 2.0, (ended, time.monotonic() - t0))
+    real_max = el.MAX_RESPONSE_BYTES
+    el.MAX_RESPONSE_BYTES = 150
+    try:
+        got_bytes = len(el._post(base + "/drip", el.request_headers(KEY), b"{}", 5.0)[1])
+    except OSError as e:
+        got_bytes = type(e).__name__
+    finally:
+        el.MAX_RESPONSE_BYTES = real_max
+    check("reading stops once the reply passes MAX_RESPONSE_BYTES, instead of collecting all of it",
+          isinstance(got_bytes, int) and 150 < got_bytes < 1000, got_bytes)
 finally:
     server.shutdown()
 
@@ -1218,6 +1236,12 @@ _NAN_BODY = (b'{"stability": NaN, "similarity_boost": Infinity, "speed": -Infini
 class _SettingsHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         _get_seen.append((self.path, {k.lower(): v for k, v in self.headers.items()}))
+        if self.path == "/v1/voices/Moved/settings":
+            self.send_response(302)
+            self.send_header("Location", "/v1/voices/GoodVoice/settings")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/v1/voices/GoodVoice/settings":
             status, body = 200, json.dumps(SAVED_MAIN).encode()
         elif self.path == "/v1/voices/NanVoice/settings":
@@ -1257,6 +1281,10 @@ try:
           el._get_settings(KEY, "Accepted", 5.0) is None)
     check("NaN and Infinity in the body are dropped, not sent back; the boost flag and finite numbers stay",
           el.fetch_voice_settings(KEY, "NanVoice", 5.0) == {"style": 0.5, "use_speaker_boost": True})
+    _n = len(_get_seen)
+    _got = el._get_settings(KEY, "Moved", 5.0)
+    check("the settings GET does not follow a redirect either (the key header would go along)",
+          _got is None and len(_get_seen) == _n + 1, (_got, [path for path, _ in _get_seen[_n:]]))
 finally:
     el.API_HOST = _host
     _srv.shutdown()
@@ -1807,6 +1835,40 @@ check("Speaker.frames_for(lang='vi') returns the Vietnamese voice's frames (24 k
       len(ok) == 5 and all(len(f) == speech.FRAME_BYTES for f in ok), len(ok))
 check("...and [] (not Piper's English) when no ElevenLabs voice can read it",
       down == [] and all("chào" not in s for fb in m2 for s in fb.spoken), (down, [fb.spoken for fb in m2]))
+
+# ======================================================================================
+print()
+print("=== limits and hand-overs ===")
+eng, http, made, clock = build_vi(vi=(TimeoutError("slow"),), main=(GOOD,))
+http.on_call = lambda voice: setattr(clock, "t", clock.t + el.REQUEST_TIMEOUT - el.MIN_ATTEMPT_SECONDS / 2)
+res, utt = reply_sentences(eng, 1)
+check("with less than MIN_ATTEMPT_SECONDS of the budget left, the second voice is not tried",
+      res == ["skip"] and [c[0] for c in http.calls] == [VI_VOICE], [c[0] for c in http.calls])
+
+eng, http, made, clock = build(FakeHttp((500, b"")), fallback_engine=FakeFallback(fail_load="no piper here"))
+waits = []
+for i in range(6):
+    try:
+        eng.synthesize(f"Line {i}.")
+    except speech.SpeechUnavailable:
+        pass
+    waits.append(round(eng._fallback_retry_at - clock.t))
+    clock.t += waits[-1] + 1
+check("a fallback that keeps failing to start is retried after 60, 120, 240, 480, then 600 s",
+      waits == [60, 120, 240, 480, 600, 600], waits)
+
+racy = Racy(KEY, VOICE, make_fallback=lambda: FakeFallback(), http=FakeHttp(), clock=Clock())
+racy.load()
+racy._u, racy._reads = 1000.0 + 600, 0
+try:
+    cooling = racy._cooling()
+except TypeError:
+    cooling = "TypeError"
+check("_cooling() reads the cool-down once too (speaks() runs off the speech thread)", cooling is True, cooling)
+
+echoed = [el.parse_model("sk bad!")[1], " ".join(el.parse_vi_settings(VI_VOICE, None, "sk bad!")[1])]
+check("a model setting that isn't usable is named in the problem, and its value is not repeated",
+      all(p and "sk bad" not in p for p in echoed), echoed)
 
 # ======================================================================================
 print()
