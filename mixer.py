@@ -96,13 +96,19 @@ class Mixer(discord.AudioSource):
     def read(self) -> bytes:
         started = time.perf_counter()
         try:
+            if self.hold_music:
+                return self._held_frame()
             if self._failed:
                 return self._plain_music()
             return self._read()
         except Exception as e:      # boundary: discord.py ends the track on any exception
+            if not self._failed:
+                log_failure("Speech mixing failed, playing this song unmixed", e, (),
+                            level=logging.WARNING, logger=log)
             self._failed = True
-            log_failure("Speech mixing failed, playing this song unmixed", e, (),
-                        level=logging.WARNING, logger=log)
+            if self.hold_music:
+                self._opus_out = False
+                return SILENCE
             try:
                 return self._plain_music()
             except Exception as e2:     # boundary: the music source is broken, end the track
@@ -120,20 +126,19 @@ class Mixer(discord.AudioSource):
         if self.music is not None:
             self.music.cleanup()
 
+    def _held_frame(self) -> bytes:
+        voice = self.speech.pop_frame()
+        self._opus_out = False
+        if voice is not None:
+            self._hold_done_sent = False
+            return voice
+        if not self._hold_done_sent and self.on_hold_done is not None:
+            self._hold_done_sent = True
+            self.on_hold_done()
+        return SILENCE
+
     def _read(self) -> bytes:
         speaking = bool(self.speech)
-
-        if self.hold_music:
-            voice = self.speech.pop_frame()
-            self._opus_out = False
-            if voice is not None:
-                self._hold_done_sent = False
-                return voice
-            if not self._hold_done_sent and self.on_hold_done is not None:
-                self._hold_done_sent = True
-                self.on_hold_done()
-            return SILENCE
-
         self._step_gain(speaking)
         if not speaking and self._gain >= 1.0 and not self._pcm:
             return self._plain_music()
