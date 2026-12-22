@@ -55,13 +55,21 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **One thread does all speech work.** `Speaker` runs load and every synthesis on a single
   dedicated worker: synthesis takes about a second of CPU and must never block the event
   loop, and Kokoro isn't documented as safe from two threads at once.
+- **Sentences are synthesised one at a time**, so she starts speaking after the first.
+  `split_sentences` joins a piece shorter than `MIN_SENTENCE_CHARS` to a neighbour so speech
+  isn't choppy. Kokoro's and Piper's `load` each end by speaking a throwaway sentence, because the first
+  synthesis is slow and must not be paid for in a call.
+- **`clean_for_speech` drops numbers of 15 digits or more**: they are Discord IDs.
 - **A voice failure never stops the bot.** `Speaker.start` catches everything, sets
   `state = "failed"` with the reason in `problem`, and Amy stays text-only.
 - **Blends are weighted here**, not by Kokoro: its own `"a,b"` syntax only averages
   equally. `AMY_VOICE` weights are normalised to sum to 1. A voice is a 510 x 256 block of
   numbers (a speaking style per input length), so a blend is their weighted sum.
   `KokoroEngine.set_recipe` swaps it without reloading the model (~0.1s vs ~9s), which is
-  what `tools/voicelab.py` uses to render many voices in one run.
+  what `tools/voicelab.py` uses to render many voices in one run. Only American and British
+  voice names (`a*` and `b*`) are accepted, because the pipeline is English. `python speech.py
+  download` also fetches `DEFAULT_VOICE` (the live test speaks with it) and the voices of
+  `DEFAULT_RECIPE`, whatever else was asked for.
 - **Piper is a second, optional engine, and Amy's process never imports `piper` or
   `onnxruntime`.** `TTS_ENGINE` (`kokoro` by default) picks it. `piper-tts` is **GPL-3.0** and
   Amy is MIT, so Piper runs in its own process: `PiperEngine` is only a client that starts
@@ -113,22 +121,33 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **The Piper voice is pinned and checksummed.** `PIPER_REVISION` plus `PIPER_SHA256`:
   `python speech.py download-piper` fetches `en_GB-cori-medium` into `piper_model/` over plain
   HTTPS, verifies each file, and only then moves it into place - so a half or altered download
-  can never be loaded.
+  can never be loaded. A download that fails or is stopped with Ctrl+C removes its `.part` file.
+- **The Piper voice settings were picked by ear.** `DEFAULT_PIPER_LENGTH` (above 1 is slower)
+  and `DEFAULT_PIPER_PITCH` (semitones) are the defaults of `PIPER_LENGTH` and `PIPER_PITCH`.
+  `PIPER_NOISE_SCALE` and `PIPER_NOISE_W`, how much random variation the model adds to the
+  sound and to the rhythm (lower is steadier), have no setting.
 - **Piper's CPU use is bounded by `TTS_THREADS`.** `PiperVoice.load` builds its own onnxruntime
   session with every core, so the worker (`piper_worker.load_synth`) builds the session itself
   with `intra_op_num_threads = threads` (passed as `--threads`) and hands it to `PiperVoice`.
 - **Piper's polish is an FFmpeg step that may be missing, and speech must survive that.**
   `PiperEngine.load` asks the injected FFmpeg (`music.find_ffmpeg()` passed in by the bot;
   `speech.py` never imports `music.py`) which filters it has. No FFmpeg, no `rubberband` or no
-  EQ filters each drop that step with one warning; a failed or hung run (`PIPER_FFMPEG_TIMEOUT`)
-  returns the unprocessed audio, once-warned. The chain is built by the pure
+  EQ filters each drop that step with one warning; a failed run returns the unprocessed audio,
+  once-warned. A hung one (`PIPER_FFMPEG_TIMEOUT`) also switches the polish off until restart,
+  with a warning of its own, so it can't stall every later sentence on the one speech thread.
+  The pitch step keeps the formants, so she sounds higher rather than smaller, and uses a short
+  window and crisp transients to keep consonants clear. The chain is built by the pure
   `piper_filter_chain` (pitch with rubberband's quality options, then the voice EQ and
   de-esser; `PIPER_SOFT` is the voice-EQ switch, its name kept from an earlier EQ); FFmpeg runs without `shell=True` and without a console window.
 - **`piper_text` runs for Piper only**, inside `PiperEngine.synthesize`. It fixes what espeak-ng
   mispronounces in track lists ("feat.", "#3", "2 min", "1:05", and the `PIPER_NAMES`
   respellings). Names are respelt, never given as `[[ ... ]]` raw phonemes: Piper drops the full
   stop after a raw block, and `piper_text` strips every `[` and `]` (stripping pairs in one
-  pass let `[]][x][[]` rebuild a block) so chat text can't inject one.
+  pass let `[]][x][[]` rebuild a block) so chat text can't inject one. `PIPER_NAMES` keys are
+  lower case, with accented and plain spellings apart because titles often lose the accents;
+  check how espeak reads a new respelling before adding it. The "featuring" rewrite needs a
+  capital or digit after "feat."/"ft.", no number right before it, and before it the start of the
+  text, a comma, bracket, dash, "&" or a capitalised word.
   "feat." and "ft." are in `split_sentences`' abbreviations so a credit isn't cut in two before
   `piper_text` sees it - including "(feat." / "[ft.", which is why the last word is compared
   with any opening bracket stripped. Known, accepted edges of the "featuring" rewrite: a
@@ -209,6 +228,13 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `ElevenLabsEngine.status_line` (characters of SUCCESSFUL requests since start, the ones known to be billed - failed ones count
   in `attempts` only - the credit estimate for models whose rate is known, and whether the
   fallback is speaking).
+- **The English checks lean on what Vietnamese looks like.** `is_english` (can the English voice
+  read it) fails a text only when more than `MAX_FOREIGN_WORD_SHARE` of its words hold a
+  non-ASCII letter: Vietnamese marks most of its words, English with a borrowed accented word
+  stays far below, and non-Latin scripts count too. That lets unaccented Vietnamese, Indonesian
+  or a bare emoji through, so `looks_english` also needs one of `_EN_FUNCTION_WORDS`. The list
+  leaves out English words that are also unaccented Vietnamese (the, to, do, a, an, in, on, it,
+  can, my, me, he, be, not, at).
 - **Vietnamese: one language and one voice per utterance, and Piper/Kokoro never see it.** The
   language is decided ONCE per spoken reply, in `voicelines.plan_reply(reply, vi_ok=)`, by
   `speech.is_vietnamese` (letter marks, NFC first - `plan_reply` and `is_english` both normalise, so
@@ -220,7 +246,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   deliberately absent - French/Italian - and so is "bài", a pinyin syllable), no letter outside
   the Vietnamese alphabet anywhere (ç ț ż ṣ ü, non-Latin scripts; ã/õ are Vietnamese and allowed),
   and at least `MIN_VI_SHORT_SHARE` of the words Vietnamese-looking, so "Chào means hello." stays
-  English. Despite its name this branch has no length cap: the share gate is its only limit. A lone "Phở" in English stays English; unaccented Vietnamese is not detected).
+  English. `ngon` is the one listed word with no mark, and a reply still needs a Vietnamese
+  letter somewhere. The weak marks are ones other languages (French, Spanish, Portuguese, Italian) use too,
+  and the two shares are set so ordinary Vietnamese passes while English with a food name in it
+  doesn't. Despite its name this branch has no length cap: the share gate is its only limit. A lone "Phở" in English stays English; unaccented Vietnamese is not detected).
   `vi_ok` is `speaker.engine.speaks("vi")`: only
   `ElevenLabsEngine` ever says yes (a Vietnamese slot or the main voice with a model that isn't in
   `NO_VIETNAMESE_MODELS`, and not cooling down); the base `SpeechEngine.synthesize_lang` raises
@@ -238,7 +267,11 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   short English line. `calm_reply`'s filler patterns never match accented text. Music lines and
   "Up next" are English templates and stay English.
 - **The Vietnamese voice is a `speech.VoiceSlot`** (`available`, `try_speak` -> PCM or None, `status`,
-  `close`), so another provider can fill it without touching the routing. Today it is a second,
+  `close`), so another provider can fill it without touching the routing. Its contract:
+  `try_speak` returns 16-bit mono PCM at the slot's `rate`, or None when it can't right now; it
+  takes at most `timeout` seconds when one is given, never raises for an ordinary failure and
+  never falls back to another voice. `available` is a cheap, non-blocking "worth asking now?",
+  `status` is one line for `/voice`, and `close` (like an engine's) is safe to call twice. Today it is a second,
   voice-only `ElevenLabsEngine` built from `ELEVENLABS_VI_VOICE_ID` / `ELEVENLABS_VI_API_KEY` / `ELEVENLABS_VI_MODEL`
   (blank key/model = the main ones; a set-but-unusable key or an English-only model switches it off with
   a warning naming the setting; with an unusable key the main key is not tried instead, since a voice on
@@ -266,7 +299,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   ones (`NO_VIETNAMESE_MODELS`; elevenlabs.io/docs/overview/models). A model not in that list is assumed able,
   so a newer one isn't refused for being unknown.
 - **Speech audio is normalised to `PEAK_TARGET`** before it leaves `speech.py`, leaving
-  headroom for mixing over music (audio adds saturate rather than wrap).
+  headroom for mixing over music (audio adds saturate rather than wrap). A fixed peak also keeps
+  sentences at one loudness; none is boosted more than 4x, so near-silence doesn't become loud
+  noise. `DEFAULT_VOICE_LEVEL` is 0.75 because at the first live test her voice drowned out the
+  music.
 - **Speech text is logged at DEBUG only**, like chat, so it never reaches `amy.log`.
 - **With TTS on, every track plays through a `mixer.Mixer`** (wrapped in `music._start`).
   Quiet, it passes the music through untouched - still opus, no CPU cost. With speech
@@ -434,7 +470,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   loop is discord.py's MISSING sentinel, so `_on_hold_done` returns before scheduling:
   anything that raises inside `Mixer.read` fails the mixer.
 - **No silent `pass` without a reason.** The quiet case is a best-effort
-  `except discord.HTTPException: pass` on a cosmetic edit or delete.
+  `except discord.HTTPException: pass` on a cosmetic edit or delete. In `speech.py` the quiet
+  ones are all around the Piper worker: killing it, closing its pipes and draining its stderr can
+  fail because it is already gone or being cleared away, and a ready line that doesn't parse is reported right after by
+  the rate check.
 - **Every module has been audited.** Calls to Ollama catch `models.OLLAMA_ERRORS`
   (`httpx.HTTPError`/`OSError`/`ValueError`/`ollama.ResponseError`; `/status` uses the same
   tuple), except the streamed chat: `stream_worker`, a thread boundary, logs `httpx.ConnectError`
