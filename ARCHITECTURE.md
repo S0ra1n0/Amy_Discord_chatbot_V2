@@ -58,8 +58,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **Sentences are synthesised one at a time**, so she starts speaking after the first.
   `split_sentences` joins a piece shorter than `MIN_SENTENCE_CHARS` to a neighbour so speech
   isn't choppy. Kokoro's and Piper's `load` each end by speaking a throwaway sentence, because the first
-  synthesis is slow and is best paid for before a call (as ElevenLabs' fallback, the engine loads on first
-  need, so there it can still land in one).
+  synthesis is slow and is best paid for before a call (as ElevenLabs' fallback, the engine usually
+  loads on first need, so there it can still land in one).
 - **`clean_for_speech` drops numbers of 15 digits or more**: they are Discord IDs.
 - **A voice failure never stops the bot.** `Speaker.start` catches everything, sets
   `state = "failed"` with the reason in `problem`, and Amy stays text-only.
@@ -249,8 +249,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   and at least `MIN_VI_SHORT_SHARE` of the words Vietnamese-looking, so "Chào means hello." stays
   English. `ngon` is the one listed word with no mark, and a reply still needs a Vietnamese
   letter somewhere. The weak marks are mostly ones other languages (French, Spanish, Portuguese, Italian) use too,
-  and the two shares are set so ordinary Vietnamese passes while a longer English sentence with a
-  food name in it doesn't; a very short one ("Eat phở.") does count as Vietnamese. Despite its name this branch has no length cap: the share gate is its only limit. One "Phở" among four or more English words stays English; unaccented Vietnamese is not detected).
+  and the two shares are set so ordinary Vietnamese passes. English with a food name can count as
+  Vietnamese too, once marked words reach `MIN_VI_MARKED_SHARE` of it ("Eat phở.", "Try Phở Bò today please"). Despite its name this branch has no length cap: the share gate is its only limit. One "Phở" among four or more English words stays English; unaccented Vietnamese is not detected).
   `vi_ok` is `speaker.engine.speaks("vi")`: only
   `ElevenLabsEngine` ever says yes (a Vietnamese slot or the main voice with a model that isn't in
   `NO_VIETNAMESE_MODELS`, and not cooling down); the base `SpeechEngine.synthesize_lang` raises
