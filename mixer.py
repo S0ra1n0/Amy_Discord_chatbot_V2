@@ -11,7 +11,7 @@ from logs import log_failure
 
 with warnings.catch_warnings():
     warnings.simplefilter("ignore", DeprecationWarning)
-    # audioop is removed in Python 3.13 (PEP 594); the replacement is the audioop-lts package
+    # audioop is gone in Python 3.13 (https://peps.python.org/pep-0594/); use audioop-lts there
     import audioop
 
 log = logging.getLogger("amy.mixer")
