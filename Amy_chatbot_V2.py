@@ -1713,6 +1713,7 @@ async def idle_disconnect(guild: discord.Guild) -> None:
         vc = voice.get_voice_client(guild)
         if vc is None or not vc.is_connected() or vc.is_playing():
             return
+        player.idle_task = None
         left = await voice.leave_voice(guild, voice_manager, on_cleanup=cleanup_guild_music)
     if left:
         log.info(f"Left {left} after being idle")
