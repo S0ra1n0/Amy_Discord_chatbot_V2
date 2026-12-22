@@ -60,6 +60,8 @@ t = T("Spider-Man Theme")
 check("a hyphen inside a word is not a split", (t.artist, t.title) == (None, "Spider-Man Theme"), t)
 t = T("初音ミク - メルト")
 check("non-Latin artist and title kept", (t.artist, t.title) == ("初音ミク", "メルト"), t)
+t = T("Artist - 「Song」")
+check("text inside Japanese quotes is the title, not noise", (t.artist, t.title) == ("Artist", "Song"), t)
 t = T("Artist - (Official Video)")
 check("a title that is only noise still searches something", t.title == "Artist", t)
 t = T("Artist – Song")
@@ -97,6 +99,9 @@ check("local: '1 - Artist - Song.mp3' (rest has a dash) is a track number",
       lyrics.local_title("1 - Artist - Song.mp3") == "Artist - Song")
 check("local: a number-named artist survives", lyrics.local_title("311 - Amber.mp3") == "311 - Amber",
       lyrics.local_title("311 - Amber.mp3"))
+check("local: a three-digit artist survives even with a dash after it",
+      lyrics.local_title("311 - Amber - Live.mp3") == "311 - Amber - Live",
+      lyrics.local_title("311 - Amber - Live.mp3"))
 check("local: dots inside the name survive", lyrics.local_title("Mr. Brightside.mp3") == "Mr. Brightside")
 
 print()
@@ -107,6 +112,9 @@ check("blank line between stanzas kept",
 check("stamp-only line becomes a blank line",
       lyrics.strip_timestamps("[00:01.00] a\n[00:02.00] \n[00:03.00] b") == "a\n\nb",
       repr(lyrics.strip_timestamps("[00:01.00] a\n[00:02.00] \n[00:03.00] b")))
+check("a word stamp ending a line keeps the stanza break",
+      lyrics.strip_timestamps("[00:01.00] <00:01.00>a<00:02.00>\n\n[00:03.00] b") == "a\n\nb",
+      repr(lyrics.strip_timestamps("[00:01.00] <00:01.00>a<00:02.00>\n\n[00:03.00] b")))
 check("CRLF input handled",
       lyrics.strip_timestamps("[00:01.00] a\r\n\r\n[00:03.00] b") == "a\n\nb")
 
@@ -189,7 +197,7 @@ check("a continuation page starting with '#' is escaped",
       any(p.startswith("\\#") for p in pages[1:]), pages)
 pages = lyrics.split_pages("a" * 100 + ">quote", 100)
 check("a continuation page starting with '>' is escaped", pages[1].startswith("\\>"), pages)
-pages, _ = lyrics.lyric_pages("x" * 4000 + "-" + "y" * 50)
+pages, _ = lyrics.lyric_pages("x" * lyrics.PAGE_CHARS + "-" + "y" * 50)
 check("lyric_pages: continuation marker escaped and page within limit",
       pages[1].startswith("\\-") and all(len(p) <= lyrics.PAGE_CHARS for p in pages), pages)
 big = "\n".join("verse line number %04d" % i for i in range(2000))   # ~44k chars
@@ -208,6 +216,9 @@ check("title shows the match and page", embs[1].title == "Daft Punk - One More T
 check("every footer credits LRCLIB", all(e.footer.text == "Lyrics from LRCLIB" for e in embs))
 check("continuation note only on the last page",
       "lrclib.net" in (embs[2].description or "") and "lrclib.net" not in (embs[0].description or ""))
+full = ui.lyrics_embeds("A - B", ["x" * lyrics.PAGE_CHARS], True, lyrics.CONTINUES_NOTE)[0].description
+check("a full last page still has room for the continuation note",
+      full.endswith("*%s*" % lyrics.CONTINUES_NOTE), full[-60:])
 one = ui.lyrics_embeds("A - B", ["only"], False, lyrics.CONTINUES_NOTE)
 check("single page: plain title, no note", one[0].title == "A - B" and one[0].description == "only")
 check("long heading still within the title limit",
