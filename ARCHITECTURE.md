@@ -470,8 +470,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   prompt processing. About 30 is the practical ceiling before the window squeezes the reply; past
   about 35 the oldest turns fall out silently. `get_messages` returns oldest first (with a limit,
   the newest rows, reversed), because the model reads the conversation in order.
-- When the Ollama stream fails, `chat_streaming` calls `pop_last_message` to take
-  the question back out, so an unanswered question isn't replayed later.
+- When the Ollama stream fails, `chat_streaming` calls `pop_last_message` so the unanswered
+  question isn't replayed later. It removes the channel's newest row, which is that question
+  unless another message in the channel was stored meanwhile.
 - `/toggle` and `/model` persist in the `settings` table. They used to reset on restart.
   `get_bool_setting` parses a stored flag with `config.parse_bool`, as for `.env`, so an
   unrecognised value gives the caller's default. Reading it as False once turned Amy off.
@@ -509,9 +510,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   column had been added to a table before then, so it has no older shape to handle.
 - **Queue snapshots are whole, never appended.** The live queue is only in memory, so it is
   saved per guild to survive a restart. `save_player_state` deletes and rewrites a guild's
-  `saved_queue` rows and updates its `saved_player` row in one transaction, so a save that fails
+  `saved_queue` rows and writes its `saved_player` row in one transaction, so a save that fails
   part way keeps the previous snapshot. The snapshot task fires every 20s (`SNAPSHOT_INTERVAL`);
-  appending would grow the queue on every tick. Slot 0 is the track that was playing.
+  appending would grow the queue on every tick. Slot 0 is the track
+  that was playing, if any.
 - **Schema version is 3.** Migration 3 adds `guild_settings` (above; empty at first, the bot-wide `settings` rows are untouched). Migration 2 adds `saved_queue.requester_id INTEGER` (NULL for rows
   saved before it) and `is_autoplay INTEGER NOT NULL DEFAULT 0`. `music.track_to_dict` /
   `track_from_dict` carry both; a stored row with no id whose `requested_by` is
