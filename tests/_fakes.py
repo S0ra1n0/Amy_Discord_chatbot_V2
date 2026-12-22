@@ -87,12 +87,7 @@ def load_bot():
     # what these tests target is the command decision flow.
     amy.voice.get_voice_client = lambda g: getattr(g, "voice_client", None)
 
-    def _active_channel(vc):
-        if vc is None or not vc.is_connected():
-            return None
-        return vc.channel
-
-    amy.voice.active_channel = _active_channel
+    amy.voice.joined_channel = lambda vc: None if vc is None else vc.channel
     return amy
 
 

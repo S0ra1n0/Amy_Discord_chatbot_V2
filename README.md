@@ -256,7 +256,7 @@ Amy can join **guild voice channels** — the ones in your server's sidebar. (Di
 - **`/create [name]`** — Amy makes a brand-new voice channel (in the same category as the text channel you typed in) and joins it, then you hop in. Name defaults to `Amy's Room`.
 - **`/leave`** — disconnects her. If she created the channel, it's deleted on the way out, even if people are still in it. The same happens when she leaves by herself (idle, or everyone has left), and it still works after her voice connection dropped and came back. If someone else disconnects her, the channel stays.
 
-Amy **auto-leaves after 60 seconds** once the last human leaves her channel, deleting the channel if she created it. Channels she created also get cleaned up on the next startup if the bot restarts while one is still lying around.
+Amy **auto-leaves after 60 seconds** once the last human leaves her channel, deleting the channel if she created it. If her voice connection happens to be dropping and coming back when it is time to leave (here or after 5 idle minutes), she checks again after the same wait and leaves once she is back, unless someone returned or a song was queued. Channels she created also get cleaned up on the next startup if the bot restarts while one is still lying around.
 
 Amy always sits **self-deafened**, since she never listens to the call. She stays that way when `/join` or `/create` moves her to another channel.
 
