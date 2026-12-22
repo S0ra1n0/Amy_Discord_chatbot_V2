@@ -323,9 +323,9 @@ records.clear()
 music = FakeMusic(opus_packets(400, headers=False))
 m = mixer.Mixer(music, BrokenQueue())
 m.hold_music = True
-held = [m.read() for _ in range(4)]
+held = [(m.read(), m.is_opus()) for _ in range(4)]
 check("a failure on every held read stays silent and is logged once",
-      held == [mixer.SILENCE] * 4 and music.reads == 0
+      held == [(mixer.SILENCE, False)] * 4 and music.reads == 0
       and sum("mixing failed" in r for r in records) == 1, records)
 
 print()
