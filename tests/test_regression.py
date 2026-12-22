@@ -1463,6 +1463,16 @@ for _i in (0, 1):
 print("people note: OK (named with status, per turn, not stored, kept in the tool round)")
 
 import threading
+_db_threads = []
+amy.db.conn.set_trace_callback(lambda sql: _db_threads.append(threading.current_thread()))
+try:
+    _drive([[_chunk("Hi.", "stop")]], chan=4361)
+finally:
+    amy.db.conn.set_trace_callback(None)
+assert _db_threads and set(_db_threads) == {threading.main_thread()}, \
+    "FAIL a chat reply used the database off the event loop: %s" % set(_db_threads)
+print("chat reply: OK (every database call on the event loop's thread)")
+
 _prune_threads = []
 _real_prune = amy.db.prune_old_messages
 

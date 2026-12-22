@@ -751,14 +751,12 @@ def cleanup_guild_music(guild_id: int) -> None:
 STREAM_EDIT_INTERVAL: float = 1.5  # Seconds between Discord message edits during streaming
 
 def stream_worker(loop: asyncio.AbstractEventLoop, chunk_queue: "asyncio.Queue[Optional[str]]",
-                  state: llm.StreamState, convo: List[Dict[str, Any]], offer_tools: bool) -> None:
+                  state: llm.StreamState, convo: List[Dict[str, Any]], offer_tools: bool,
+                  active: str, thinking: Optional[bool]) -> None:
     """Pump one Ollama stream into the queue. Tool calls are captured, not queued."""
     try:
         # Passed explicitly rather than via **kwargs: the ollama stubs are overloaded
-        # and a kwargs dict defeats overload matching. The mode is looked up per model,
-        # because think=False is right for one model and ruinous for another.
-        active = model_manager.current     # once, so the name and its mode agree
-        thinking = think_value(model_manager.think_mode_for(active))
+        # and a kwargs dict defeats overload matching.
         if offer_tools:
             stream = ollama.chat(model=active, messages=convo, stream=True,
                                  think=thinking,
@@ -875,7 +873,10 @@ async def consume_stream(loop: asyncio.AbstractEventLoop, state: llm.StreamState
                          convo: List[Dict[str, Any]], offer_tools: bool) -> None:
     """Run one streaming pass, editing the live message as tokens arrive."""
     chunk_queue: "asyncio.Queue[Optional[str]]" = asyncio.Queue()
-    future = loop.run_in_executor(None, stream_worker, loop, chunk_queue, state, convo, offer_tools)
+    active = model_manager.current
+    thinking = think_value(model_manager.think_mode_for(active))
+    future = loop.run_in_executor(None, stream_worker, loop, chunk_queue, state, convo, offer_tools,
+                                  active, thinking)
     while True:
         chunk = await chunk_queue.get()
         if chunk is None:

@@ -518,7 +518,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **Every database call runs on the event loop.** `ConversationDB` has one connection, and a
   transaction belongs to the connection, not the thread: a call from a worker thread can land
   inside another call's transaction and fail. An unhandled error like that also stops a
-  `tasks.loop` until the next restart.
+  `tasks.loop` until the next `on_ready`. So `consume_stream` reads the model and its reasoning
+  mode before it starts `stream_worker` (once per pass, so the name and its mode agree).
 - **Schema changes are migrations.** The version lives in SQLite's `PRAGMA user_version`;
   `database.MIGRATIONS[i]` upgrades version *i* to *i+1*. To change the schema, **append** a
   migration and add its hash to `SHIPPED` in `tests/test_schema.py`. Never edit one that
