@@ -10,9 +10,10 @@ import time
 import shutil
 import urllib.parse
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Callable, Coroutine, Deque, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Coroutine, Deque, Dict, Iterator, List, Optional, Set, Tuple
 
 import discord
 
@@ -920,6 +921,8 @@ class GuildPlayer:
         # tell it is looking at the play that was voted on. In memory only.
         self.skip_votes: Set[int] = set()
         self.play_id: int = 0
+        self.pending_requests: int = 0
+        self.leaving: bool = False
 
     def new_play(self) -> None:
         """
@@ -949,6 +952,14 @@ class GuildPlayer:
         self.autoplay_lookup = None
         self.current = None
         return True
+
+    @contextmanager
+    def request_pending(self) -> Iterator[None]:
+        self.pending_requests += 1
+        try:
+            yield
+        finally:
+            self.pending_requests -= 1
 
     def cancel_idle(self) -> None:
         if self.idle_task is not None and not self.idle_task.done():
