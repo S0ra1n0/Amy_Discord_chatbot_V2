@@ -596,12 +596,20 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   (whitespace collapsed, then `voice.sanitize_channel_name`). The slash commands call them
   directly after `voice_gate`/`require_guild`/`defer`.
 - **Connecting, moving and leaving run under `voice_manager.lock_for(guild.id)`**, one lock per
-  server, so two `/join` calls can't race.
+  server, so two `/join` calls can't race. A check made before waiting for the lock is stale once
+  it is held, so check again inside: `/play` and the `/search` pick connect through
+  `voice.connect_unless_connected`, which reuses a connection another request made meanwhile and
+  returns False. The caller then applies `access_refusal`, exactly as if Amy had been connected
+  all along: she may be in a different channel from this user's.
 - **Only an admin moves Amy away from other people.** `decide_join_action` blocks anyone else, so
   an active session can't be pulled out from under its listeners.
-- **Amy self-deafens when she connects** (`voice.connect_to`): she never needs to receive audio.
-  A move (`vc.move_to`) does not keep it: discord.py sends the new voice state with
-  `self_deaf=False`.
+- **Amy self-deafens when she connects and after every move** (`voice.connect_to`,
+  `voice.move_to`): she never needs to receive audio. Never call `vc.move_to` directly: discord.py
+  sends the new voice state with `self_deaf=False`. `voice.move_to` waits for that move, then sends
+  a second voice state with `self_deaf=True`, so she shows as undeafened for a moment. It sends it
+  only if she is connected in the target channel: a voice state naming a channel would otherwise
+  repeat a move that timed out, or bring her back after a kick. A failure to deafen is only
+  logged, because the move itself worked.
 - **`leave_voice` runs `on_cleanup` even when Amy is already disconnected**, so a stale queue
   can't survive and resume later.
 - **Recorded Amy-created channels are swept in `on_ready`** (`sweep_orphan_channels`): one with

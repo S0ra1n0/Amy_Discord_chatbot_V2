@@ -990,7 +990,7 @@ async def voice_join(interaction: discord.Interaction, guild: discord.Guild) -> 
             ))
         try:
             if action is voice.JoinAction.MOVE and vc is not None:
-                await vc.move_to(target)
+                await voice.move_to(vc, guild, target)
                 verb = "Moved to"
             else:
                 await voice.connect_to(target)
@@ -1047,7 +1047,7 @@ async def voice_create(interaction: discord.Interaction, guild: discord.Guild,
         try:
             vc = voice.get_voice_client(guild)
             if vc is not None and vc.is_connected():
-                await vc.move_to(channel)
+                await voice.move_to(vc, guild, channel)
             else:
                 await voice.connect_to(channel)
         except Exception as e:  # broad on purpose: whatever failed, the channel must not be orphaned
@@ -1400,6 +1400,7 @@ class SearchResults(discord.ui.View):
         # The searcher must be in a voice channel, exactly as /play requires
         member = guild.get_member(interaction.user.id)
         state = member.voice if member else None
+        joined_user = False
         if voice.active_channel(voice.get_voice_client(guild)) is None:
             if state is None or state.channel is None:
                 await interaction.response.edit_message(
@@ -1414,14 +1415,14 @@ class SearchResults(discord.ui.View):
                 return
             try:
                 async with voice_manager.lock_for(guild.id):
-                    await voice.connect_to(state.channel)
+                    joined_user = await voice.connect_unless_connected(guild, state.channel)
             except Exception as e:      # button boundary: the click must always be answered
                 logs.log_failure("Voice connect failed during search pick", e,
                             VOICE_ERRORS)
                 await interaction.response.edit_message(
                     embed=ui.error_embed("I couldn't join your voice channel."), view=None)
                 return
-        else:
+        if not joined_user:
             # Same rule and wording as /play: queueing needs you in Amy's channel (or admin)
             # Private to the clicker: the shared results and menu stay, so they can join and retry
             refusal = access_refusal(guild, interaction.user.id, "search_pick", PLAY_OUTSIDER)
@@ -2180,6 +2181,7 @@ async def music_play(ctx: MusicContext, query: str) -> MusicResult:
 
     # Join the requester's channel if not already connected
     vc = ctx.vc
+    joined_user = False
     if voice.active_channel(vc) is None:
         state = member.voice if member else None
         if state is None or state.channel is None:
@@ -2189,7 +2191,7 @@ async def music_play(ctx: MusicContext, query: str) -> MusicResult:
             return _error(f"I need Connect and Speak permissions in **{state.channel.name}**.")
         try:
             async with voice_manager.lock_for(guild.id):
-                await voice.connect_to(state.channel)
+                joined_user = await voice.connect_unless_connected(guild, state.channel)
             vc = ctx.vc = voice.get_voice_client(guild)
         except RuntimeError as e:
             log.error(f"Voice connect failed: {e}")
@@ -2198,7 +2200,7 @@ async def music_play(ctx: MusicContext, query: str) -> MusicResult:
         except Exception as e:  # command boundary: the user always gets an answer
             logs.log_failure("Voice connect failed", e, DISCORD_ERRORS)
             return _error("I couldn't join your voice channel. Please try again.")
-    else:
+    if not joined_user:
         refused = ctx.refusal("play", PLAY_OUTSIDER)
         if refused is not None:
             return refused
