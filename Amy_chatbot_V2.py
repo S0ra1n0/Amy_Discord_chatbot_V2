@@ -3799,6 +3799,12 @@ async def on_message(msg: discord.Message) -> None:
             log.error("Failed to send error message to Discord")
 
 @bot.event
+async def on_voice_kicked(channel: voice.VocalChannel) -> None:
+    log.info(f"Amy was disconnected from voice channel: {channel.name}")
+    voice_manager.unmark_created(channel.id)
+
+
+@bot.event
 async def on_voice_state_update(
     member: discord.Member,
     before: discord.VoiceState,
@@ -3807,11 +3813,7 @@ async def on_voice_state_update(
     """Leave (and tidy up) once the last human leaves Amy's voice channel."""
     guild = member.guild
 
-    # Amy herself was moved or disconnected by someone else
     if bot.user and member.id == bot.user.id:
-        if after.channel is None and before.channel is not None:
-            log.info(f"Amy was disconnected from voice channel: {before.channel.name}")
-            voice_manager.unmark_created(before.channel.id)
         return
 
     current = voice.active_channel(voice.get_voice_client(guild))
