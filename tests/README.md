@@ -133,6 +133,8 @@ Several were written *after* a bug reached the running bot, and now stop it recu
   playing track twice, `/join` never started a quietly restored queue, `/play` said
   "Loading <your song>" while a restored one played, and `/leave` left the snapshot behind
   for up to 20s so a restart could rejoin the channel.
+- `test_queue_cmds.py` - two overlapping `on_ready` restores: the once-only flag is set before the first
+  restore, so the second starts nothing (the reason used to live only in a comment).
 - `test_queue_cmds.py` — the queue-restore resume path. `restore_player` narrows with
   `isinstance(channel, discord.VoiceChannel)`, so a duck-typed fake was invisible to it and
   the most important branch of queue persistence had no test at all. `_fakes.RealVoiceChannel`

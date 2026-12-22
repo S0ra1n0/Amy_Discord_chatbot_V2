@@ -61,6 +61,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   synthesis is slow and is best paid for before a call (as ElevenLabs' fallback, the engine usually
   loads on first need, so there it can still land in one).
 - **`clean_for_speech` drops numbers of 15 digits or more**: they are Discord IDs.
+- **At import the bot only constructs the `Speaker`.** `on_ready` spawns `Speaker.start`, which loads
+  the engine on the speech thread, because a cold load takes seconds.
 - **A voice failure never stops the bot.** `Speaker.start` catches everything, sets
   `state = "failed"` with the reason in `problem`, and Amy stays text-only.
 - **Blends are weighted here**, not by Kokoro: its own `"a,b"` syntax only averages
@@ -442,6 +444,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **Log with `logging.getLogger("amy.<area>")`, never `print`.** `logs.setup_logging` sends
   every record to the console and to the rotating `AMY_LOG_FILE`. Anything printed
   bypasses the file, which is the whole point of having one.
+- **The bot calls `setup_logging` right after `load_dotenv`**, before it parses its other
+  settings, so their warnings reach the file.
 - **DEBUG never reaches the file.** Those lines carry the full text of chat messages; a
   live console is fine, a file that accumulates for weeks is not.
 - **The console format `[LEVEL] message` is load-bearing**: `smoke_start.py` waits for
@@ -523,7 +527,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   (`parse_model_name`). Any other chat model name is shown, as that is its purpose.
 - **A bad value warns and falls back**, never crashes and never silently flips. A setting in
   `.env` that the system environment overrides is reported by name only, never by value,
-  because values can be secrets (`DISCORD_TOKEN`).
+  because values can be secrets (`DISCORD_TOKEN`). `load_dotenv` leaves an existing variable
+  alone, so the bot copies `os.environ` before calling it, to find those.
 - **History depth has one knob.** `HISTORY_LIMIT` (default 10, minimum 2) goes to
   `ConversationDB(max_messages=)`, which trims storage, and to `get_messages(limit=)`.
   `test_regression.py` asserts the two agree. The minimum is 2 because fewer can't hold one
@@ -689,7 +694,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   still syncing, and a stale snapshot used to clear it away. If the player is active (playing,
   queued or connected), `decide_restore_action` returns `NOTHING` and the snapshot is dropped.
 - **Restore runs once per process** (`_queues_restored`), because `on_ready` fires again after
-  a failed RESUME and would queue the playing track twice.
+  a failed RESUME and would queue the playing track twice. The flag is set before the first
+  restore, so an `on_ready` that arrives while one is waiting starts no second pass.
 - It only resumes when people are in the channel. Otherwise the queue, and its position, waits
   for `/join` (`start_waiting_queue`) or `/play`, which reports the real queue position
   (`music.starts_immediately`). Every leave path goes through `cleanup_guild_music`, which
@@ -737,6 +743,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **At most one empty-channel timer waits per channel** (`voice_manager.empty_timers`). Every voice
   event in the server can start one, and discord.py may never finish a reconnect (an `OSError`
   while it opens the voice socket ends its poller for good), so they would pile up.
+- **Voice commands have their own short cooldown** (`check_voice_cooldown`), separate from the
+  hourly chat limit, so `/join` can't be used to make Amy flap. `voice_gate` skips it for admins.
+- **`intents.members` is on so members are cached.** `VoiceChannel.members` (the empty-channel
+  check, through `voice.humans_in`) and `is_admin_member` look them up with `guild.get_member`.
 - **Only an admin moves Amy away from other people.** `decide_join_action` blocks anyone else, so
   an active session can't be pulled out from under its listeners.
 - **Amy self-deafens when she connects and after every move** (`voice.connect_to`,
@@ -859,6 +869,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **Slash commands must answer within 3 seconds.** Anything doing network work (`/play`,
   `/search`, `/status`, `/websearch`) calls `interaction.response.defer()` first, or Discord
   shows "application did not respond". `test_slash.py` asserts this.
+- **A handler returns text, a `ui.Reply`, or `""` when it already answered**, and `send_reply`
+  delivers it. For a `private` reply to a deferred slash command it deletes the original response
+  first, so such a handler must not return one after sending its own first follow-up: that
+  message is the original response by then, and would be deleted.
 - **`followup.send()` returns `None` unless passed `wait=True`**; editing the result without it
   crashes. Pyright catches it as an Optional access.
 - **`@app_commands.guild_only()` does not narrow the type**: `interaction.guild` stays
@@ -947,6 +961,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 
 ## The model (Ollama)
 
+- **`BASE_SYSTEM_PROMPT` states concrete habits, not adjectives**: small models follow "stop when
+  the answer is done" far better than "be concise".
 - **The right `think` setting is per model.** `false` suits qwen3.5:2b (2.3s, clean) and ruins
   qwen3:4b, which pastes 3,800 characters of its own reasoning into the reply and takes 27.8s.
   `auto` (sent as `think=None`) routes reasoning to a separate `thinking` field that never
