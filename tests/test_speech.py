@@ -167,6 +167,10 @@ check("looks_english: other languages are not English evidence",
       and not EN("Hôm nay trời đẹp, bạn có muốn nghe nhạc không?"))
 check("looks_english: a mostly accented text with one English word is still not English",
       not EN("Bạn có biết bài này không, what?"))
+for word in "the to do a an in on it can my me he be not at".split():
+    check("looks_english: %r is also unaccented Vietnamese, so it alone is no evidence" % word,
+          not EN(word))
+check("'ngon' has no Vietnamese mark, so on its own it is not Vietnamese", not VI("Ngon."))
 check("a local engine speaks English only; Vietnamese is refused, never fed to it",
       speech.FakeEngine().speaks("en") and not speech.FakeEngine().speaks("vi"))
 try:

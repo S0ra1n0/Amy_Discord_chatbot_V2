@@ -180,5 +180,6 @@ Several were written *after* a bug reached the running bot, and now stop it recu
 - `test_config.py`, `test_logs.py`, `test_speech.py` - 2026-12-22: warnings repeated what was typed on a setting's line. They now give the setting's name, what it accepts and the default used.
 - `test_regression.py` - live 2026-12-22: the daily clean-up of old messages ran on a worker thread and could collide with a queue snapshot at startup, which stopped it until the next restart. The check runs the task and needs it on the event loop's thread, with only old messages deleted. A chat reply is traced too: every statement must run on that thread.
 - `test_speech.py` - 2026-12-22: `speech.py` printed its module docstring as the command-line usage, which is empty when Python strips docstrings. The usage is now `speech.USAGE`; the check runs the script with `-OO`.
+- `test_speech.py` - 2026-12-22 (comment cleanup): two rules that only a comment held are now checks. `looks_english` counts none of the fifteen words that are also unaccented Vietnamese, and `ngon` alone (no Vietnamese mark) is not Vietnamese.
 
 When fixing a bug, add the check that would have caught it.
