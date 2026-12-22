@@ -632,6 +632,18 @@ async def _resolve(*answers):
 check("all-public answers are allowed", asyncio.run(_resolve("8.8.8.8", "1.1.1.1")) is True)
 check("a public name that also resolves to loopback is refused",
       asyncio.run(_resolve("8.8.8.8", "127.0.0.1")) is False)
+check("...whichever comes first", asyncio.run(_resolve("127.0.0.1", "8.8.8.8")) is False)
+check("a host with no addresses is refused", asyncio.run(_resolve()) is False)
+
+
+async def _resolve_fails():
+    async def fake(host, port, **kw):
+        raise websearch.socket.gaierror("no such host")
+    asyncio.get_running_loop().getaddrinfo = fake
+    return await websearch.host_is_public("name.test")
+
+
+check("a host that does not resolve is refused", asyncio.run(_resolve_fails()) is False)
 
 print()
 print("=== search over-fetches, then drops duplicate domains; retries a 202 once ===")

@@ -1015,8 +1015,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **Recency cues match on word boundaries**: substring matching made `news` fire inside
   `Newsom`, filtering out every result an unfiltered search found. Ambiguous queries stay
   unfiltered, and phrases like "history of" or "in 1998" veto a filter. A bare `news` is
-  not a cue (it fires on questions about the past), and the most specific windows are tested
-  first, so "most recent" means a year, not the week that "recent" means.
+  not a cue (it fires on questions about the past). Windows are tested in the order day, year,
+  month, week and the first match wins, so "most recent" means a year, not the week that
+  "recent" means.
 - **`fetch_page` only fetches public addresses.** Redirects are followed by hand and every hop
   is resolved and checked (at most `MAX_REDIRECTS`, 3: enough for http-to-https and www),
   or a result page could redirect to `127.0.0.1:11434` and the reply would carry it into
@@ -1032,7 +1033,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   come from strangers, and the model may repeat them into a reply and the stored history.
 - **Page fetches send browser headers**: a plain user agent got 403 from a third of sites. A
   page that can't be read falls back to its snippet; a result is never dropped. Wikipedia
-  refuses by robot policy whatever the headers.
+  still refused with them (robot policy).
 - **DuckDuckGo throttles with an empty HTTP 202**, not 429. `search()` retries once after 1.5s,
   on any non-200 status; a network error is not retried.
 - **Search parses DuckDuckGo's HTML page, not an API**: no key and no extra dependency (httpx
@@ -1043,8 +1044,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   shared with the unfiltered results on a sample query).
 - **One result per domain**, so one publisher read three times doesn't look like
   corroboration. `search()` parses `SEARCH_POOL` (10) results before dropping duplicates, so
-  there are still enough to fill the limit.
-- **The top 4 pages are read** (`ENRICH_COUNT`), because a snippet averages ~190 characters
+  there are usually still enough to fill the limit.
+- **A chat search reads the top 4 pages** (`ENRICH_COUNT`; `/websearch` shows snippets only), because a snippet averages ~190 characters
   and is often navigation text (Wikipedia's Ballon d'Or snippet was its table of contents).
   They are fetched concurrently, so they cost the slowest page, not the sum. To keep the tool
   message small for a small model, each page gives at most 1200 characters (`MAX_PAGE_CHARS`),
