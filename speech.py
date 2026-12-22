@@ -1,25 +1,3 @@
-"""
-Amy's voice: turning reply text into audio for a voice call.
-
-Pure helpers - text clean-up, the English check, sentence splitting, voice recipes, audio
-framing - plus a swappable engine. Kokoro (and PyTorch) is imported only when TTS is turned on
-and that engine is chosen. Piper (GPL-3.0) is never imported here at all: it runs in its own
-process, `piper_worker.py`, and `PiperEngine` talks to it over a pipe. So neither the bot nor
-the test suite needs either installed; `tests/test_speech.py` checks that importing this
-module pulls in none of them.
-
-One-time setup for the Kokoro voice, after `pip install -r requirements-tts.txt`:
-
-    python speech.py download                 # model + the voices in AMY_VOICE
-    python speech.py download af_bella,af_sky # extra voices, e.g. for trying blends
-
-One-time setup for the Piper voice (TTS_ENGINE=piper), after
-`pip install -r requirements-piper.txt`:
-
-    python speech.py download-piper           # the en_GB cori voice, into piper_model/
-
-The rules this follows are in ARCHITECTURE.md under "Speech".
-"""
 import asyncio
 import atexit
 import collections
@@ -48,6 +26,29 @@ with warnings.catch_warnings():
 from logs import log_failure
 
 log = logging.getLogger("amy.speech")
+
+USAGE = """
+Amy's voice: turning reply text into audio for a voice call.
+
+Pure helpers - text clean-up, the English check, sentence splitting, voice recipes, audio
+framing - plus a swappable engine. Kokoro (and PyTorch) is imported only when TTS is turned on
+and that engine is chosen. Piper (GPL-3.0) is never imported here at all: it runs in its own
+process, `piper_worker.py`, and `PiperEngine` talks to it over a pipe. So neither the bot nor
+the test suite needs either installed; `tests/test_speech.py` checks that importing this
+module pulls in none of them.
+
+One-time setup for the Kokoro voice, after `pip install -r requirements-tts.txt`:
+
+    python speech.py download                 # model + the voices in AMY_VOICE
+    python speech.py download af_bella,af_sky # extra voices, e.g. for trying blends
+
+One-time setup for the Piper voice (TTS_ENGINE=piper), after
+`pip install -r requirements-piper.txt`:
+
+    python speech.py download-piper           # the en_GB cori voice, into piper_model/
+
+The rules this follows are in ARCHITECTURE.md under "Speech".
+"""
 
 # Windows would flash a console window for every FFmpeg run without this.
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -1372,7 +1373,7 @@ def _main(argv: Sequence[str]) -> int:
         print("Fetched: " + (", ".join(fetched) if fetched else "nothing - already up to date"))
         return 0
     if len(argv) < 2 or argv[1] != "download":
-        print(__doc__)
+        print(USAGE)
         return 2
     if len(argv) > 2:
         voices = [v.strip() for v in argv[2].split(",") if v.strip()]
