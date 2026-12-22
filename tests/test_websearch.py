@@ -363,7 +363,8 @@ for ip in ["127.0.0.1", "127.1.2.3", "10.0.0.5", "192.168.1.1", "172.16.4.9",
            "169.254.169.254", "0.0.0.0", "::1", "fe80::1", "fc00::1",
            "224.0.0.1", "239.255.255.250", "ff02::1", "ff0e::1", "64:ff9b::7f00:1",
           "64:ff9b::808:808", "64:ff9b:1::a00:1", "2002:7f00:1::1", "2002:808:808::1",
-          "::7f00:1", "::808:808", "fec0::1", "::ffff:127.0.0.1",
+          "::7f00:1", "::808:808", "fec0::1", "::ffff:127.0.0.1", "::ffff:100.64.0.1",
+          "::ffff:0:7f00:1",
           "not-an-ip", ""]:
     check("blocks %-16s" % ip, websearch.is_blocked_address(ip) is True)
 for ip in ["8.8.8.8", "1.1.1.1", "151.101.1.140", "2606:4700:4700::1111",
@@ -794,6 +795,8 @@ def _encoded_handler(request):
         return _streamed(_PUBLIC, **{"content-encoding": "br"})
     if kind == "identity":
         return _streamed(_PUBLIC, **{"content-encoding": "Identity"})
+    if kind == "empty":
+        return _streamed(_PUBLIC, **{"content-encoding": ""})
     return _streamed(_PUBLIC)
 
 
@@ -802,21 +805,25 @@ try:
     with _mocked_client(_encoded_handler):
         _enc = asyncio.run(websearch.enrich([
             R("G", "http://enc.test/gzip", "s"), R("I", "http://enc.test/identity", "s"),
-            R("B", "http://enc.test/br", "s")]))
+            R("B", "http://enc.test/br", "s"), R("E", "http://enc.test/empty", "s")]))
 finally:
     websearch.host_is_public = _real_is_public
-check("asks for an uncompressed page", _asked == ["identity"] * 3, _asked)
+check("asks for an uncompressed page", _asked == ["identity"] * 4, _asked)
 check("refuses a compressed answer", _enc[0].content == "", _enc[0].content[:60])
 check("refuses any other content encoding, whatever the bytes", _enc[2].content == "",
       _enc[2].content[:60])
 check("an explicit identity answer is read", "ordinary public article" in _enc[1].content,
       _enc[1].content[:60])
+check("an empty content encoding is read", "ordinary public article" in _enc[3].content,
+      _enc[3].content[:60])
 
 _got = []
+_threads = []
 
 
 def _spy_extract(text, *a, **kw):
     _got.append(len(text))
+    _threads.append(threading.current_thread() is threading.main_thread())
     return _real_extract(text, *a, **kw)
 
 
@@ -828,11 +835,16 @@ try:
     _puny = asyncio.run(_fetch_with(
         lambda request: _streamed(_PUBLIC, **{"content-type": "text/html; charset=punycode"}),
         "http://puny.test/"))
+    _long_type = asyncio.run(_fetch_with(
+        lambda request: _streamed(_PUBLIC, **{"content-type": "text/html; charset=" + ";" * 2000}),
+        "http://type.test/"))
 finally:
     websearch.extract_page_text = _real_extract
     websearch.host_is_public = _real_is_public
 check("one oversized chunk is cut at MAX_PAGE_BYTES", _got[:1] == [websearch.MAX_PAGE_BYTES],
       _got[:1])
+check("extraction runs off the event loop's thread", _threads and not any(_threads), _threads)
+check("a page with an oversized Content-Type is not read", _long_type == "", _long_type[:60])
 check("a charset with a quadratic decoder is read as UTF-8", "ordinary public article" in _puny,
       _puny[:60])
 

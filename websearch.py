@@ -47,6 +47,7 @@ MAX_PAGE_CHARS: int = 1200
 
 MAX_PAGE_BYTES: int = 2_000_000
 MAX_REDIRECTS: int = 3
+MAX_CONTENT_TYPE: int = 1000
 
 WEB_SEARCH_TOOL: Dict[str, Any] = {
     "type": "function",
@@ -164,7 +165,8 @@ def unwrap_url(href: str) -> str:
 
 
 _BLOCKED_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
-    "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "::/96", "fec0::/10"))
+    "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "::/96", "fec0::/10",
+    "::ffff:0:0/96", "::ffff:0:0:0/96"))
 
 
 def is_blocked_address(ip: str) -> bool:
@@ -367,9 +369,10 @@ async def _fetch_page(client: httpx.AsyncClient, url: str) -> str:
                     continue
                 if resp.status_code != 200:
                     return ""
-                if "html" not in resp.headers.get("content-type", "").lower():
+                content_type = resp.headers.get("content-type", "")
+                if len(content_type) > MAX_CONTENT_TYPE or "html" not in content_type.lower():
                     return ""
-                if resp.headers.get("content-encoding", "identity").lower() != "identity":
+                if (resp.headers.get("content-encoding") or "identity").lower() != "identity":
                     return ""
 
                 chunks: List[bytes] = []
@@ -385,7 +388,7 @@ async def _fetch_page(client: httpx.AsyncClient, url: str) -> str:
             if codecs.lookup(encoding).name == "punycode":
                 encoding = "utf-8"
             body = raw.decode(encoding, errors="replace")
-            text = extract_page_text(body)
+            text = await asyncio.to_thread(extract_page_text, body)
             return text if len(text) >= MIN_PAGE_CHARS else ""
         return ""
     except FETCH_ERRORS:

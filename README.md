@@ -133,7 +133,7 @@ away the best sources rather than adding noise, so anything ambiguous stays unfi
 
 #### Fetching pages safely
 
-Reading result pages means making requests to arbitrary URLs, so two limits apply:
+Reading result pages means making requests to arbitrary URLs, so these limits apply:
 
 - **Only publicly routable addresses.** Every hop is resolved and checked, and redirects are
   followed by hand so a public URL cannot bounce the fetch onto the local network. Amy runs
