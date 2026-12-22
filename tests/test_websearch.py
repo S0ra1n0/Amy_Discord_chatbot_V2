@@ -5,6 +5,7 @@ Everything except the marked network section runs offline against saved markup, 
 DuckDuckGo outage can't fail the suite for the wrong reason.
 """
 import asyncio
+import gzip
 import io
 import json
 import os
@@ -360,9 +361,14 @@ print()
 print("=== is_blocked_address refuses anything not publicly routable ===")
 for ip in ["127.0.0.1", "127.1.2.3", "10.0.0.5", "192.168.1.1", "172.16.4.9",
            "169.254.169.254", "0.0.0.0", "::1", "fe80::1", "fc00::1",
-           "not-an-ip", ""]:
+           "224.0.0.1", "239.255.255.250", "ff02::1", "ff0e::1", "64:ff9b::7f00:1",
+          "64:ff9b::808:808", "64:ff9b:1::a00:1", "2002:7f00:1::1", "2002:808:808::1",
+          "::7f00:1", "::808:808", "fec0::1", "::ffff:127.0.0.1", "::ffff:100.64.0.1",
+          "::ffff:0:7f00:1",
+          "not-an-ip", ""]:
     check("blocks %-16s" % ip, websearch.is_blocked_address(ip) is True)
-for ip in ["8.8.8.8", "1.1.1.1", "151.101.1.140", "2606:4700:4700::1111"]:
+for ip in ["8.8.8.8", "1.1.1.1", "151.101.1.140", "2606:4700:4700::1111",
+           "2001:4860:4860::8888", "2a00:1450:4001::200e"]:
     check("allows %-16s" % ip, websearch.is_blocked_address(ip) is False)
 
 print()
@@ -468,6 +474,13 @@ _SECRET = "<html><body><p>" + "ROUTER ADMIN PAGE secret settings. " * 20 + "</p>
 _PUBLIC = "<html><body><p>" + "An ordinary public article about football. " * 20 + "</p></body></html>"
 
 
+def _streamed(text, **headers):
+    async def chunks():
+        yield text if isinstance(text, bytes) else text.encode()
+
+    return httpx.Response(200, headers={"content-type": "text/html", **headers}, content=chunks())
+
+
 def _handler(request):
     _seen.append(str(request.url))
     host, path = request.url.host, request.url.path
@@ -479,9 +492,9 @@ def _handler(request):
         n = int(path[len("/loop"):] or 0)
         return httpx.Response(302, headers={"Location": "http://public.test/loop%d" % (n + 1)})
     if host == "192.168.1.1":
-        return httpx.Response(200, headers={"content-type": "text/html"}, text=_SECRET)
+        return _streamed(_SECRET)
     if host == "other-public.test":
-        return httpx.Response(200, headers={"content-type": "text/html"}, text=_PUBLIC)
+        return _streamed(_PUBLIC)
     return httpx.Response(404)
 
 
@@ -599,8 +612,7 @@ async def _endless():
 def _sizes_handler(request):
     if request.url.path == "/big":
         return httpx.Response(200, headers={"content-type": "text/html"}, content=_endless())
-    return httpx.Response(200, headers={"content-type": "text/html"},
-                          text="<p>Please wait while this page loads its content for you.</p>")
+    return _streamed("<p>Please wait while this page loads its content for you.</p>")
 
 
 async def _sizes_fetch(path):
@@ -696,6 +708,145 @@ for q in ["vietnam news",
           "history of the latest ice age"]:
     check("%-40r stays unfiltered" % q[:40], websearch.infer_recency(q) is None,
           websearch.infer_recency(q))
+
+print()
+print("=== unclosed tags cannot freeze the event loop ===")
+
+
+def _extracts_quickly(label, page):
+    started = _time.perf_counter()
+    websearch.extract_page_text(page)
+    took = _time.perf_counter() - started
+    check("%-22s extracted quickly" % label, took < 1.5, "%.2fs" % took)
+    return took < 1.5
+
+
+_quick = [_extracts_quickly(label, unit * (size // len(unit))) for label, unit, size in [
+    ("<p>", "<p>", 40_000), ("<script>", "<script>", 80_000),
+    ("<nav> then <p>", "<nav><p>", 80_000), ("bare <", "<", 80_000),
+    ("<p with no >", "<p ", 80_000)]]
+if all(_quick):
+    _extracts_quickly("many unclosed, large", "<script>" * 100_000)
+    _extracts_quickly("one distant >, large", "<p " * 270_000 + ">")
+
+check("unclosed tags leave the same text as before",
+      websearch.strip_tags("a < b <i>c</i> <> d < e") == "a c <> d < e",
+      websearch.strip_tags("a < b <i>c</i> <> d < e"))
+_mixed = websearch.extract_page_text(
+    "<NAV>menu words</nav><script>unclosed <style>p{}</STYLE> " + PROSE)
+check("an unclosed tag does not stop later boilerplate being removed",
+      "menu words" not in _mixed and "p{}" not in _mixed and "unclosed" in _mixed, _mixed[:80])
+
+print()
+print("=== the checked host is the one httpx connects to ===")
+check("an IDNA 2008 name is not folded to another host",
+      websearch.host_of("http://fa\u00df.example/") == "xn--fa-hia.example",
+      websearch.host_of("http://fa\u00df.example/"))
+check("a URL httpx cannot parse has no host",
+      websearch.host_of("http://exa\x01mple.test/") == "",
+      websearch.host_of("http://exa\x01mple.test/"))
+
+_checked = []
+
+
+async def _record(host):
+    _checked.append(host)
+    return True
+
+
+def _idna_handler(request):
+    if request.url.host == "start.test":
+        return httpx.Response(302, headers=[(b"location", "http://fa\u00df.example/".encode())])
+    return _streamed(_PUBLIC)
+
+
+async def _fetch_with(handler, url):
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        return await websearch.fetch_page(c, url)
+
+
+websearch.host_is_public = _record
+try:
+    _hopped = asyncio.run(_fetch_with(_idna_handler, "http://start.test/"))
+    _checked_via_redirect, _checked[:] = _checked[:], []
+    asyncio.run(_fetch_with(_idna_handler, "http://fa\u00df.example/"))
+    _checked_direct, _checked[:] = _checked[:], []
+    _unparsed = asyncio.run(_fetch_with(_idna_handler, "http://exa\x01mple.test/"))
+finally:
+    websearch.host_is_public = _real_is_public
+check("the first hop checks the connecting host",
+      _checked_direct == ["xn--fa-hia.example"], _checked_direct)
+check("so does a redirect hop",
+      _checked_via_redirect == ["start.test", "xn--fa-hia.example"] and bool(_hopped),
+      _checked_via_redirect)
+check("a URL httpx cannot parse reads as nothing", _unparsed == "", _unparsed[:60])
+
+print()
+print("=== a compressed page is never decompressed ===")
+_asked = []
+
+
+def _encoded_handler(request):
+    _asked.append(request.headers.get("accept-encoding"))
+    kind = request.url.path.strip("/")
+    if kind == "gzip":
+        return _streamed(gzip.compress(_PUBLIC.encode()), **{"content-encoding": "gzip"})
+    if kind == "br":
+        return _streamed(_PUBLIC, **{"content-encoding": "br"})
+    if kind == "identity":
+        return _streamed(_PUBLIC, **{"content-encoding": "Identity"})
+    if kind == "empty":
+        return _streamed(_PUBLIC, **{"content-encoding": ""})
+    return _streamed(_PUBLIC)
+
+
+websearch.host_is_public = _yes
+try:
+    with _mocked_client(_encoded_handler):
+        _enc = asyncio.run(websearch.enrich([
+            R("G", "http://enc.test/gzip", "s"), R("I", "http://enc.test/identity", "s"),
+            R("B", "http://enc.test/br", "s"), R("E", "http://enc.test/empty", "s")]))
+finally:
+    websearch.host_is_public = _real_is_public
+check("asks for an uncompressed page", _asked == ["identity"] * 4, _asked)
+check("refuses a compressed answer", _enc[0].content == "", _enc[0].content[:60])
+check("refuses any other content encoding, whatever the bytes", _enc[2].content == "",
+      _enc[2].content[:60])
+check("an explicit identity answer is read", "ordinary public article" in _enc[1].content,
+      _enc[1].content[:60])
+check("an empty content encoding is read", "ordinary public article" in _enc[3].content,
+      _enc[3].content[:60])
+
+_got = []
+_threads = []
+
+
+def _spy_extract(text, *a, **kw):
+    _got.append(len(text))
+    _threads.append(threading.current_thread() is threading.main_thread())
+    return _real_extract(text, *a, **kw)
+
+
+_real_extract, websearch.extract_page_text = websearch.extract_page_text, _spy_extract
+websearch.host_is_public = _yes
+try:
+    asyncio.run(_fetch_with(
+        lambda request: _streamed(b"A" * (websearch.MAX_PAGE_BYTES + 50_000)), "http://big.test/"))
+    _puny = asyncio.run(_fetch_with(
+        lambda request: _streamed(_PUBLIC, **{"content-type": "text/html; charset=punycode"}),
+        "http://puny.test/"))
+    _long_type = asyncio.run(_fetch_with(
+        lambda request: _streamed(_PUBLIC, **{"content-type": "text/html; charset=" + ";" * 2000}),
+        "http://type.test/"))
+finally:
+    websearch.extract_page_text = _real_extract
+    websearch.host_is_public = _real_is_public
+check("one oversized chunk is cut at MAX_PAGE_BYTES", _got[:1] == [websearch.MAX_PAGE_BYTES],
+      _got[:1])
+check("extraction runs off the event loop's thread", _threads and not any(_threads), _threads)
+check("a page with an oversized Content-Type is not read", _long_type == "", _long_type[:60])
+check("a charset with a quadratic decoder is read as UTF-8", "ordinary public article" in _puny,
+      _puny[:60])
 
 print()
 if "--network" in sys.argv:

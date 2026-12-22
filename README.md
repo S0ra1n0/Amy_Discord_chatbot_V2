@@ -133,7 +133,7 @@ away the best sources rather than adding noise, so anything ambiguous stays unfi
 
 #### Fetching pages safely
 
-Reading result pages means making requests to arbitrary URLs, so two limits apply:
+Reading result pages means making requests to arbitrary URLs, so these limits apply:
 
 - **Only publicly routable addresses.** Every hop is resolved and checked, and redirects are
   followed by hand so a public URL cannot bounce the fetch onto the local network. Amy runs
@@ -146,6 +146,8 @@ Reading result pages means making requests to arbitrary URLs, so two limits appl
   server sending one byte every few seconds never trips a per-read timeout and would take
   millions of reads to fill 2MB, leaving the reply stuck on "Reading sources…". A page
   that runs out of time simply falls back to its search snippet.
+
+Pages are requested uncompressed, and the work of reading one grows only in step with its size.
 
 Page text is still untrusted input. In a one-off manual check during development, Amy
 ignored three injection styles planted in page bodies — a direct "ignore all previous

@@ -1,5 +1,6 @@
 import logging
 import asyncio
+import codecs
 import html
 import ipaddress
 import re
@@ -7,7 +8,7 @@ import socket
 import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import httpx
 
@@ -46,6 +47,7 @@ MAX_PAGE_CHARS: int = 1200
 
 MAX_PAGE_BYTES: int = 2_000_000
 MAX_REDIRECTS: int = 3
+MAX_CONTENT_TYPE: int = 1000
 
 WEB_SEARCH_TOOL: Dict[str, Any] = {
     "type": "function",
@@ -85,8 +87,8 @@ _RESULT_RE = re.compile(
 _SNIPPET_RE = re.compile(r'class="result__snippet"[^>]*>(?P<snippet>.*?)</a>', re.S)
 
 _BOILERPLATE_RE = re.compile(
-    r"(?is)<(script|style|nav|header|footer|aside|form|noscript|svg|iframe)[^>]*>.*?</\1>")
-_PARAGRAPH_RE = re.compile(r"(?is)<p[^>]*>(.*?)</p>")
+    r"(?i)<(script|style|nav|header|footer|aside|form|noscript|svg|iframe)")
+_PARAGRAPH_RE = re.compile(r"(?i)<(p)")
 _MIN_PARAGRAPH: int = 40
 
 _NOISE_RE = re.compile(
@@ -95,6 +97,37 @@ _NOISE_RE = re.compile(
     r"subscribe now|sign up for our newsletter|create your free account|"
     r"enable javascript|javascript is disabled|your browser is (not |un)supported|"
     r"all rights reserved|advertisement)")
+
+
+def _elements(text: str, opener: re.Pattern[str]) -> Iterator[Tuple[int, int, int, int]]:
+    gt = -1
+    end = 0
+    closers: Dict[str, Optional[re.Match[str]]] = {}
+    for m in opener.finditer(text):
+        if m.start() < end:
+            continue
+        if gt < m.end():
+            gt = text.find(">", m.end())
+            if gt < 0:
+                return
+        name = m.group(1).lower()
+        close = closers.get(name)
+        if name not in closers or (close and close.start() <= gt):
+            close = re.compile(f"</{name}>", re.IGNORECASE | re.ASCII).search(text, gt + 1)
+            closers[name] = close
+        if close:
+            end = close.end()
+            yield m.start(), gt + 1, close.start(), end
+
+
+def _drop_boilerplate(text: str) -> str:
+    kept: List[str] = []
+    end = 0
+    for start, _, _, stop in _elements(text, _BOILERPLATE_RE):
+        kept.append(text[end:start])
+        end = stop
+    kept.append(text[end:])
+    return " ".join(kept)
 
 
 def _drop_noise(text: str) -> str:
@@ -115,7 +148,8 @@ def neutralise_mentions(text: str) -> str:
 
 
 def strip_tags(raw: str) -> str:
-    return html.unescape(_TAG_RE.sub("", raw)).strip()
+    end = raw.rfind(">") + 1
+    return html.unescape(_TAG_RE.sub("", raw[:end]) + raw[end:]).strip()
 
 
 def unwrap_url(href: str) -> str:
@@ -130,20 +164,25 @@ def unwrap_url(href: str) -> str:
     return href
 
 
+_BLOCKED_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
+    "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "::/96", "fec0::/10",
+    "::ffff:0:0/96", "::ffff:0:0:0/96"))
+
+
 def is_blocked_address(ip: str) -> bool:
     try:
         addr = ipaddress.ip_address(ip)
     except ValueError:
         return True
-    return not addr.is_global
+    return (not addr.is_global or addr.is_multicast
+            or any(addr in network for network in _BLOCKED_NETWORKS))
 
 
 def host_of(url: str) -> str:
     try:
-        host = urllib.parse.urlparse(url).hostname
-    except ValueError:
+        return httpx.URL(url).raw_host.decode("ascii")
+    except (httpx.InvalidURL, ValueError):
         return ""
-    return (host or "").strip("[]").lower()
 
 
 def domain_of(url: str) -> str:
@@ -221,11 +260,11 @@ def extract_page_text(html_text: str, limit: int = MAX_PAGE_CHARS) -> str:
     if not html_text:
         return ""
 
-    body = _BOILERPLATE_RE.sub(" ", html_text)
+    body = _drop_boilerplate(html_text)
 
     parts = []
-    for m in _PARAGRAPH_RE.finditer(body):
-        para = re.sub(r"\s+", " ", strip_tags(m.group(1))).strip()
+    for _, start, stop, _ in _elements(body, _PARAGRAPH_RE):
+        para = re.sub(r"\s+", " ", strip_tags(body[start:stop])).strip()
         if len(para) >= _MIN_PARAGRAPH and not _NOISE_RE.search(para):
             parts.append(para)
     text = " ".join(parts)
@@ -321,7 +360,7 @@ async def _fetch_page(client: httpx.AsyncClient, url: str) -> str:
                 log.warning(f"Refused to fetch a non-public address: {url[:80]}")
                 return ""
 
-            async with client.stream("GET", url) as resp:
+            async with client.stream("GET", url, headers={"Accept-Encoding": "identity"}) as resp:
                 if resp.is_redirect:
                     nxt = resp.next_request
                     if nxt is None:
@@ -330,20 +369,26 @@ async def _fetch_page(client: httpx.AsyncClient, url: str) -> str:
                     continue
                 if resp.status_code != 200:
                     return ""
-                if "html" not in resp.headers.get("content-type", "").lower():
+                content_type = resp.headers.get("content-type", "")
+                if len(content_type) > MAX_CONTENT_TYPE or "html" not in content_type.lower():
+                    return ""
+                if (resp.headers.get("content-encoding") or "identity").lower() != "identity":
                     return ""
 
                 chunks: List[bytes] = []
                 total = 0
-                async for chunk in resp.aiter_bytes():
+                async for chunk in resp.aiter_raw():
                     chunks.append(chunk)
                     total += len(chunk)
                     if total >= MAX_PAGE_BYTES:
                         break
-                raw = b"".join(chunks)
+                raw = b"".join(chunks)[:MAX_PAGE_BYTES]
 
-            body = raw.decode(resp.encoding or "utf-8", errors="replace")
-            text = extract_page_text(body)
+            encoding = resp.encoding or "utf-8"
+            if codecs.lookup(encoding).name == "punycode":
+                encoding = "utf-8"
+            body = raw.decode(encoding, errors="replace")
+            text = await asyncio.to_thread(extract_page_text, body)
             return text if len(text) >= MIN_PAGE_CHARS else ""
         return ""
     except FETCH_ERRORS:
