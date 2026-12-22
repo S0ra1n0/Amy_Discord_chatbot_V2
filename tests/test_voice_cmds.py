@@ -338,7 +338,7 @@ try:
                amy.PLAY_OUTSIDER in out and queued() == [] and _connects == [], out)
         if request is pick:
             verify("...privately, leaving the shared results alone",
-                   [(m.kind, m.ephemeral) for m in pick.sent] == [("send", True)], pick.sent)
+                   [(m.kind, m.ephemeral) for m in pick.sent] == [("followup", True)], pick.sent)
 
         boss = Member(OWNER, here)
         guild = crowd(boss)
@@ -446,6 +446,265 @@ try:
         verify(label, stays_after(timer, happen) is stays)
 finally:
     amy.music.IDLE_DISCONNECT_DELAY, amy.voice.EMPTY_DISCONNECT_DELAY = _delays
+    amy.voice_manager._locks.pop(500, None)
+    amy.music_manager.cleanup(500)
+
+
+class _LingeringLeaver(_SlowLeaver):
+    async def disconnect(self, force=False):
+        await self.gate.wait()
+        self.disconnected = True
+        self.guild.voice_client = None
+
+
+class _StuckLeaver(VoiceClient):
+    async def disconnect(self, force=False):
+        raise discord.ClientException("no")
+
+
+class _Gate:
+    def __init__(self):
+        self.reached, self.open = asyncio.Event(), asyncio.Event()
+
+    async def wait(self):
+        self.reached.set()
+        await self.open.wait()
+
+
+def connected_crowd(client, *members):
+    guild = crowd(*members)
+    vc = guild.voice_client = client(here)
+    vc.guild, vc.stopped = guild, True
+    return guild
+
+
+async def _tick():
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
+async def _leave_now(guild):
+    async with amy.voice_manager.lock_for(500):
+        await amy.voice.leave_voice(guild, amy.voice_manager, on_cleanup=amy.cleanup_guild_music)
+    guild.voice_client = None
+
+
+async def _come_back(guild, channel):
+    await _leave_now(guild)
+    guild.voice_client = VoiceClient(channel)
+    guild.voice_client.stopped = True
+
+
+async def _play_during(guild, query, during, lookup_fails=False):
+    lookup = _Gate()
+
+    async def _track(query, requested_by="?", requester_id=None):
+        await lookup.wait()
+        if lookup_fails:
+            raise ValueError("nothing")
+        return make_track(amy, "song")
+
+    async def _playlist(query, author, requester_id=None):
+        await lookup.wait()
+        if lookup_fails:
+            raise ValueError("nothing")
+        return "Mix", [make_track(amy, "song"), make_track(amy, "song 2")], 0
+
+    amy.music.resolve_metadata, amy.music.resolve_playlist = _track, _playlist
+    it = Interaction(second, guild)
+    ctx = amy.MusicContext.build(it, guild)
+    asked = asyncio.create_task(amy.music_play(ctx, query))
+    await lookup.reached.wait()
+    finish = await during(guild)
+    lookup.open.set()
+    await _tick()
+    if finish is not None:
+        await finish()
+    return ctx, text_of(await asked, it)
+
+
+async def _idle_fires(guild):
+    timer = asyncio.create_task(amy.idle_disconnect(guild))
+    amy.music_manager.player_for(500).idle_task = timer
+    await asyncio.wait({timer})
+
+
+async def _goodbye_begins(guild):
+    goodbye = _Gate()
+
+    async def _say(guild):
+        await goodbye.wait()
+
+    amy.say_goodbye = _say
+    leaving = asyncio.create_task(amy.voice_leave(Interaction(second, guild), guild))
+    await goodbye.reached.wait()
+
+    async def _finish():
+        goodbye.open.set()
+        await asyncio.gather(leaving, return_exceptions=True)
+    return _finish
+
+
+async def _whole_leave(guild):
+    await (await _goodbye_begins(guild))()
+    guild.voice_client = None
+
+
+async def _disconnecting(guild):
+    leaving = asyncio.create_task(_leave_now(guild))
+    await _tick()
+
+    async def _finish():
+        guild.voice_client.gate.set()
+        await leaving
+    return _finish
+
+
+async def _failed_lookup_then_idle(guild):
+    vc, stayed = guild.voice_client, []
+
+    async def _fires(guild):
+        await _idle_fires(guild)
+        stayed.append(not vc.disconnected)
+
+    await _play_during(guild, "song", _fires, lookup_fails=True)
+    await _tick()
+    return stayed, vc.disconnected
+
+
+async def _pick_during(guild, during):
+    finish = await during(guild)
+    view = amy.SearchResults([make_track(amy, "song")], second.id, guild, query="q")
+    view.picker._values = ["0"]
+    it = Interaction(second, guild)
+    asked = asyncio.create_task(view.picker.callback(it))
+    await _tick()
+    answered = it.response.is_done()
+    await finish()
+    await asked
+    return it, view.is_finished(), answered
+
+
+_lookup_real = (amy.voice.connect_to, amy.announce, amy.advance_playback, amy.music.find_ffmpeg,
+                amy.music.resolve_metadata, amy.music.resolve_playlist, amy.say_goodbye,
+                amy.music.IDLE_DISCONNECT_DELAY)
+amy.voice.connect_to, amy.announce = _strict_connect, lambda *a, **k: None
+amy.advance_playback, amy.music.find_ffmpeg = _no_advance, lambda: "ffmpeg"
+amy.music.IDLE_DISCONNECT_DELAY = 0
+here.members = [second]
+try:
+    for name, query, songs in (
+            ("/play", "song", ["song"]),
+            ("/play playlist", "https://www.youtube.com/playlist?list=PL1", ["song", "song 2"])):
+        guild = connected_crowd(VoiceClient, second)
+        _, out = asyncio.run(_play_during(guild, query, _idle_fires))
+        verify(name + ": the idle timer does not leave during the lookup",
+               not guild.voice_client.disconnected and queued() == songs, (queued(), out))
+        verify("...and it is not left running once the song is queued",
+               amy.music_manager.player_for(500).idle_task is None)
+
+        for label, client, during in (
+                ("/leave finished during the lookup", VoiceClient, _whole_leave),
+                ("the lookup ended during /leave's goodbye", VoiceClient, _goodbye_begins),
+                ("the lookup ended while she was disconnecting", _LingeringLeaver, _disconnecting)):
+            guild = connected_crowd(client, second)
+            _, out = asyncio.run(_play_during(guild, query, during))
+            verify(name + ": " + label + ", and the reply says so",
+                   amy.LEFT_BEFORE_QUEUEING in out and "Loading **" not in out, out)
+            verify("...without queueing or rejoining", queued() == [] and _connects == [],
+                   (queued(), _connects))
+
+        guild = connected_crowd(VoiceClient, second)
+        ctx, out = asyncio.run(_play_during(guild, query, lambda g: _come_back(g, here)))
+        now = amy.music_manager.player_for(500)
+        verify(name + ": she left and came back, so it plays there",
+               queued() == songs and ctx.player is now and ctx.vc is guild.voice_client
+               and now.text_channel_id == 77, (queued(), out))
+
+        guild = connected_crowd(VoiceClient, second)
+        _, out = asyncio.run(_play_during(guild, query, lambda g: _come_back(g, there)))
+        verify(name + ": she came back to another channel, so it is refused",
+               queued() == [] and amy.PLAY_OUTSIDER in out, (queued(), out))
+
+        async def _queue_fills(guild):
+            amy.music_manager.player_for(500).queue.extend(
+                [make_track(amy, "x")] * amy.music.MAX_QUEUE_SIZE)
+
+        guild = connected_crowd(VoiceClient, second)
+        _, out = asyncio.run(_play_during(guild, query, _queue_fills))
+        verify(name + ": the queue filled up during the lookup, and the reply says so",
+               len(queued()) == amy.music.MAX_QUEUE_SIZE and amy.QUEUE_FULL in out, out)
+
+    async def _one_place_left(guild):
+        amy.music_manager.player_for(500).queue.extend(
+            [make_track(amy, "x")] * (amy.music.MAX_QUEUE_SIZE - 1))
+
+    guild = connected_crowd(VoiceClient, second)
+    _, out = asyncio.run(_play_during(guild, query, _one_place_left))
+    verify("a playlist only fills the places left after the lookup",
+           len(queued()) == amy.music.MAX_QUEUE_SIZE and queued()[-1] == "song"
+           and "1 track(s)" in out, (len(queued()), out))
+
+    guild = connected_crowd(VoiceClient, second)
+    verify("a failed lookup leaves the idle timer running",
+           asyncio.run(_failed_lookup_then_idle(guild)) == ([True], True))
+
+    for label, client, during in (
+            ("during /leave's goodbye", VoiceClient, _goodbye_begins),
+            ("while she is disconnecting", _LingeringLeaver, _disconnecting)):
+        guild = connected_crowd(client, second)
+        it, closed, answered = asyncio.run(_pick_during(guild, during))
+        verify("/search pick " + label + " acknowledges the click before waiting", answered)
+        verify("/search pick " + label + " says she is leaving, privately, and keeps the menu",
+               [(m.kind, m.ephemeral) for m in it.sent] == [("followup", True)]
+               and amy.LEFT_BEFORE_QUEUEING in text_of(None, it) and not closed, text_of(None, it))
+        verify("...without queueing or rejoining", queued() == [] and _connects == [], queued())
+
+    async def _pick_as_the_queue_fills(guild):
+        lock = amy.voice_manager.lock_for(500)
+        await lock.acquire()
+
+        async def _finish():
+            amy.music_manager.player_for(500).queue.extend(
+                [make_track(amy, "x")] * amy.music.MAX_QUEUE_SIZE)
+            lock.release()
+        return _finish
+
+    guild = connected_crowd(VoiceClient, second)
+    it, _, _ = asyncio.run(_pick_during(guild, _pick_as_the_queue_fills))
+    verify("/search pick: the queue filled up while it waited, and the reply says so",
+           len(queued()) == amy.music.MAX_QUEUE_SIZE and amy.QUEUE_FULL in text_of(None, it),
+           len(queued()))
+
+    async def _second_leave_after_a_return(guild):
+        late = await _goodbye_begins(guild)
+        await _come_back(guild, here)
+
+        async def _nothing(guild):
+            return None
+        await _play_during(guild, "song", _nothing)
+        await late()
+
+    guild = connected_crowd(VoiceClient, second)
+    asyncio.run(_second_leave_after_a_return(guild))
+    verify("a /leave overtaken by another one does not end the session started since",
+           queued() == ["song"] and not guild.voice_client.disconnected, queued())
+
+    guild = connected_crowd(_StuckLeaver, second)
+
+    async def _leave_fails_then_play():
+        await (await _goodbye_begins(guild))()
+
+        async def _nothing(guild):
+            return None
+        return await _play_during(guild, "song", _nothing)
+
+    _, out = asyncio.run(_leave_fails_then_play())
+    verify("a /leave that failed does not block later songs", queued() == ["song"], out)
+finally:
+    (amy.voice.connect_to, amy.announce, amy.advance_playback, amy.music.find_ffmpeg,
+     amy.music.resolve_metadata, amy.music.resolve_playlist, amy.say_goodbye,
+     amy.music.IDLE_DISCONNECT_DELAY) = _lookup_real
     amy.voice_manager._locks.pop(500, None)
     amy.music_manager.cleanup(500)
 
