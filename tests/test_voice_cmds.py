@@ -451,12 +451,14 @@ finally:
 
 
 class _MadeRoom(VoiceChannel):
-    def __init__(self):
+    def __init__(self, unreachable=False):
         super().__init__(778, "Made")
-        self.deleted = False
+        self.deleted, self.unreachable = False, unreachable
 
     async def delete(self, reason=None):
         await asyncio.sleep(0)
+        if self.unreachable:
+            raise OSError("connection reset")
         self.deleted = True
 
 
@@ -485,13 +487,16 @@ async def _leave_idle(guild):
     await asyncio.wait([player.idle_task])
 
 
-def room_after(leave, made=True, confirmed=True):
-    room = _MadeRoom()
+def room_after(leave, made=True, confirmed=True, unreachable=False):
+    room = _MadeRoom(unreachable)
     guild = crowd(Member(OWNER, room))
     guild.voice_client = _ConfirmedLeaver(room, guild, confirmed)
     if made:
         amy.voice_manager.mark_created(room.id, 500)
-    asyncio.run(leave(guild))
+    try:
+        asyncio.run(leave(guild))
+    except OSError as e:
+        return e
     remembered = (amy.voice_manager.is_bot_created(room.id)
                   or (room.id, 500) in amy.db.get_bot_voice_channels())
     amy.voice_manager.unmark_created(room.id)
@@ -502,19 +507,25 @@ async def _silent_goodbye(guild):
     return None
 
 
-_leave_real = amy.bot._connection.user, amy.say_goodbye, amy.music.IDLE_DISCONNECT_DELAY
+_leave_real = (amy.bot._connection.user, amy.say_goodbye, amy.music.IDLE_DISCONNECT_DELAY,
+               amy.voice.EMPTY_DISCONNECT_DELAY)
 amy.bot._connection.user = Member(1, is_bot=True)
-amy.say_goodbye, amy.music.IDLE_DISCONNECT_DELAY = _silent_goodbye, 0
+amy.say_goodbye = _silent_goodbye
+amy.music.IDLE_DISCONNECT_DELAY = amy.voice.EMPTY_DISCONNECT_DELAY = 0
 try:
-    for name, leave in (("/leave", _leave_command), ("the idle timer", _leave_idle)):
+    for name, leave in (("/leave", _leave_command), ("the idle timer", _leave_idle),
+                        ("the empty-channel timer", empty_channel_timer)):
         got = room_after(leave)
         verify(name + " deletes and forgets a channel Amy made", got == (True, True, False), got)
         got = room_after(leave, made=False)
         verify(name + " keeps a channel Amy did not make", got == (True, False, False), got)
     got = room_after(_leave_command, confirmed=False)
     verify("/leave deletes it even if Discord never confirms that she left", got == (True, True, False), got)
+    got = room_after(_leave_command, unreachable=True)
+    verify("/leave still succeeds when the delete cannot reach Discord", got == (True, False, False), got)
 finally:
-    (amy.bot._connection.user, amy.say_goodbye, amy.music.IDLE_DISCONNECT_DELAY) = _leave_real
+    (amy.bot._connection.user, amy.say_goodbye, amy.music.IDLE_DISCONNECT_DELAY,
+     amy.voice.EMPTY_DISCONNECT_DELAY) = _leave_real
     amy.voice_manager._locks.pop(500, None)
     amy.music_manager.cleanup(500)
 

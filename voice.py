@@ -158,8 +158,9 @@ async def leave_voice(
     if made_by_amy:
         try:
             await channel.delete(reason="Amy created this channel and has now left")
-        except discord.HTTPException:
-            pass
+        except DISCORD_ERRORS as e:
+            log_failure("Left, but could not delete the channel Amy made", e, DISCORD_ERRORS,
+                        logging.WARNING, log)
         manager.unmark_created(channel.id)
 
     return name
