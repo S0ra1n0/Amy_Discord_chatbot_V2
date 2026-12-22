@@ -1866,6 +1866,10 @@ except TypeError:
     cooling = "TypeError"
 check("_cooling() reads the cool-down once too (speaks() runs off the speech thread)", cooling is True, cooling)
 
+eng, http, made, clock = build(FakeHttp((429, b"")))
+eng.synthesize("Slow down.")
+check("a 429 pauses for one minute", round(eng._until - clock.t) == 60, eng._until - clock.t)
+
 echoed = [el.parse_model("sk bad!")[1], " ".join(el.parse_vi_settings(VI_VOICE, None, "sk bad!")[1])]
 check("a model setting that isn't usable is named in the problem, and its value is not repeated",
       all(p and "sk bad" not in p for p in echoed), echoed)
