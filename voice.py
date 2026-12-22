@@ -1,8 +1,13 @@
 import asyncio
+import logging
 from enum import Enum
 from typing import Callable, Dict, Optional, Set, Union
 
 import discord
+
+from logs import log_failure
+
+log = logging.getLogger("amy.voice")
 
 DISCORD_ERRORS = (discord.DiscordException, asyncio.TimeoutError, OSError)
 VOICE_ERRORS = DISCORD_ERRORS + (RuntimeError,)  # connect() raises RuntimeError without PyNaCl or davey
@@ -86,6 +91,24 @@ def human_ids_in(channel: VocalChannel) -> Set[int]:
 
 async def connect_to(channel: VocalChannel) -> discord.VoiceClient:
     return await channel.connect(self_deaf=True)
+
+
+async def connect_unless_connected(guild: discord.Guild, channel: VocalChannel) -> bool:
+    if active_channel(get_voice_client(guild)) is not None:
+        return False
+    await connect_to(channel)
+    return True
+
+
+async def move_to(vc: discord.VoiceClient, guild: discord.Guild, channel: VocalChannel) -> None:
+    await vc.move_to(channel)
+    arrived = active_channel(vc)
+    if arrived is None or arrived.id != channel.id:
+        return
+    try:
+        await guild.change_voice_state(channel=channel, self_deaf=True)
+    except DISCORD_ERRORS as e:
+        log_failure("Moved, but could not self-deafen", e, DISCORD_ERRORS, logging.WARNING, log)
 
 
 class VoiceManager:

@@ -145,6 +145,7 @@ class VoiceClient:
         self.stopped = False
         self.disconnected = False
         self.moved_to = None
+        self.guild = None
         self._paused = False
         self.source = None   # the real one has it; /volume inspects it for a PCM volume stage
 
@@ -175,6 +176,8 @@ class VoiceClient:
         self._paused = False
 
     async def move_to(self, ch):
+        if self.guild is not None:
+            await self.guild.change_voice_state(channel=ch)
         self.moved_to = ch
         self.channel = ch
 
@@ -203,6 +206,12 @@ class Guild:
         self.voice_client = voice_client
         self.self_role = None           # Amy's own bot-managed role (none in these fakes)
         self.me = type("Me", (), {"guild_permissions": me_perms or Perms()})()
+        self.voice_states = []
+        if isinstance(voice_client, VoiceClient):
+            voice_client.guild = self
+
+    async def change_voice_state(self, *, channel, self_mute=False, self_deaf=False):
+        self.voice_states.append((channel, self_deaf))
 
     def get_member(self, uid):
         return self._member if self._member is not None and self._member.id == uid else None

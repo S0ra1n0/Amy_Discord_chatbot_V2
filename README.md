@@ -258,6 +258,8 @@ Amy can join **guild voice channels** — the ones in your server's sidebar. (Di
 
 Amy **auto-leaves after 60 seconds** once the last human leaves her channel, deleting the channel if she created it. Channels she created also get cleaned up on the next startup if the bot restarts while one is still lying around.
 
+Amy always sits **self-deafened**, since she never listens to the call. She stays that way when `/join` or `/create` moves her to another channel (before, a move undeafened her).
+
 Voice commands are limited to **3 per minute** per non-admin user, so they can't be used to make Amy flap between channels. `/queue` and `/nowplaying` are exempt — checking what's playing never costs you a slot.
 
 ### Music
@@ -271,7 +273,7 @@ Voice commands are limited to **3 per minute** per non-admin user, so they can't
 | A **playlist** URL (queues up to 50 tracks) | `/play https://youtube.com/playlist?list=...` |
 | A local file, if `MUSIC_DIR` is configured | `/play song.mp3` |
 
-If Amy isn't in a voice channel, `/play` pulls her into yours automatically. Tracks queue up to **100** deep, and `/queue` pages through them 10 at a time (`/queue 2`). Positions shown are absolute, so the numbers line up with what `/remove` and `/skipto` expect.
+If Amy isn't in a voice channel, `/play` pulls her into yours automatically. If two people ask at the same moment, with `/play` or a `/search` pick, she joins once and queues both songs; if she joined a different channel from yours, you get the usual "You need to be in my voice channel to queue tracks." (Before, the second person was told she couldn't join.) Tracks queue up to **100** deep, and `/queue` pages through them 10 at a time (`/queue 2`). Positions shown are absolute, so the numbers line up with what `/remove` and `/skipto` expect.
 
 **Playlists.** Pasting a playlist URL queues up to **50** tracks at once; Amy reports how many loaded and how many were skipped as unavailable or over the cap. Share links that name a single video (`watch?v=VIDEO&list=PLAYLIST` and `youtu.be/VIDEO?list=PLAYLIST`) queue **only that one video**, so an ordinary YouTube link can't dump hundreds of tracks into the queue. Unavailable entries (private, deleted, age-restricted) are skipped rather than failing the whole request.
 
