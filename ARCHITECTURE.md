@@ -635,7 +635,11 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   state itself whenever it reconnects voice, then rejoins the same channel, and `leave_voice`
   causes it too. Only when the update came from outside does discord.py drop the voice client
   while handling it, so `AmyVoiceClient` checks for that afterwards and dispatches `voice_kicked`,
-  and only `on_voice_kicked` forgets a channel she made (`unmark_created`). Never decide it in
+  and only that makes `on_voice_kicked` forget a channel she still owns (`unmark_created`).
+  discord.py's `_disconnected` flag stays set after its own reconnect; left so, a kick whose voice
+  socket closes (4014) before the gateway reports it makes discord.py drop the client on its own,
+  unseen, so `AmyVoiceClient` clears the flag before each update (discord.py sets it
+  again at once when the update has no channel). Never decide it in
   `on_voice_state_update`: forgotten during a reconnect, the channel would never be deleted, not
   even by the startup sweep. Always connect through `voice.connect_to`, which uses that class.
 - **`leave_voice` asks whether Amy made the channel before it disconnects**, so nothing that runs

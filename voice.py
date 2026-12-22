@@ -92,6 +92,8 @@ def human_ids_in(channel: VocalChannel) -> Set[int]:
 class AmyVoiceClient(discord.VoiceClient):
     async def on_voice_state_update(self, data: Any) -> None:
         guild, channel = self.guild, self.channel
+        # discord.py 2.7.1 leaves this set after its own reconnect, and then misreads a 4014 close
+        self._connection._disconnected.clear()
         await super().on_voice_state_update(data)
         if guild.voice_client is not self:
             self.client.dispatch("voice_kicked", channel)

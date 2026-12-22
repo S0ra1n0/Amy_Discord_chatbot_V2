@@ -903,6 +903,14 @@ async def _reconnects_then_is_kicked(guild, vc, gateway):
     await _is_kicked(guild, vc, gateway)
 
 
+async def _reconnects_then_socket_closes_before_the_kick_arrives(guild, vc, gateway):
+    await _drops_and_reconnects(guild, vc, gateway)
+    vc.ws.drop(4014)
+    for _ in range(50):
+        await asyncio.sleep(0)
+    await _is_kicked(guild, vc, gateway)
+
+
 async def _fake_voice_socket(connection, **options):
     return _VoiceSocket(connection)
 
@@ -918,7 +926,10 @@ try:
             ("a channel Amy made is forgotten when someone disconnects her",
              _is_kicked, ([779, None], (False, False), [])),
             ("a kick after a reconnect still forgets it",
-             _reconnects_then_is_kicked, ([779, None, 779, None], (False, False), []))):
+             _reconnects_then_is_kicked, ([779, None, 779, None], (False, False), [])),
+            ("...also when the voice socket closes before Discord reports the kick",
+             _reconnects_then_socket_closes_before_the_kick_arrives,
+             ([779, None, 779, None], (False, False), []))):
         got = asyncio.run(_made_room_after(happen))
         verify(label, got == expect, got)
 finally:
