@@ -1014,14 +1014,51 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `websearch.infer_recency` instead. `test_websearch.py` pins both.
 - **Recency cues match on word boundaries**: substring matching made `news` fire inside
   `Newsom`, filtering out every result an unfiltered search found. Ambiguous queries stay
-  unfiltered, and phrases like "history of" or "in 1998" veto a filter.
+  unfiltered, and phrases like "history of" or "in 1998" veto a filter. A bare `news` is
+  not a cue (it fires on questions about the past). Windows are tested in the order day, year,
+  month, week and the first match wins, so "most recent" means a year, not the week that
+  "recent" means.
 - **`fetch_page` only fetches public addresses.** Redirects are followed by hand and every hop
-  is resolved and checked, or a result page could redirect to `127.0.0.1:11434` and the reply
-  would carry it into Discord. Bodies are capped at 2MB (`MAX_PAGE_BYTES`) and each page has
-  an 8-second overall deadline (`PAGE_DEADLINE`), because httpx timeouts are per read.
+  is resolved and checked (at most `MAX_REDIRECTS`, 3: enough for http-to-https and www),
+  or a result page could redirect to `127.0.0.1:11434` and the reply would carry it into
+  Discord. So the page client keeps `follow_redirects=False`.
+  `host_is_public` refuses a host if any address it resolves to is not `is_global` (Python
+  counts multicast as global, so that gets through), or if it doesn't resolve. DNS rebinding
+  between that check and the connection is an accepted gap: pinning the socket to the checked
+  address is more machinery than a home bot warrants. Bodies are capped at 2MB
+  (`MAX_PAGE_BYTES`; a 40MB page took 5.7s and 120MB of peak memory with four running) and
+  each page has an 8-second overall deadline (`PAGE_DEADLINE`), because httpx timeouts are
+  per read.
+- **Web text is defused of mentions** (`neutralise_mentions`): titles, snippets and page text
+  come from strangers, and the model may repeat them into a reply and the stored history.
 - **Page fetches send browser headers**: a plain user agent got 403 from a third of sites. A
-  page that can't be read falls back to its snippet; a result is never dropped.
-- **DuckDuckGo throttles with an empty HTTP 202**, not 429. `search()` retries once after 1.5s.
+  page that can't be read falls back to its snippet; a result is never dropped. Wikipedia
+  still refused with them (robot policy).
+- **DuckDuckGo throttles with an empty HTTP 202**, not 429. `search()` retries once after 1.5s,
+  on any non-200 status; a network error is not retried.
+- **Search parses DuckDuckGo's HTML page, not an API**: no key and no extra dependency (httpx
+  ships with ollama). The price is that a markup change can leave no results, though
+  never an exception.
+  `kl` is pinned to `us-en` because the endpoint geolocates ("hot news today" from Vietnam
+  returned five Vietnamese sites), and the `df` date filter really re-ranks (0 of 6 URLs
+  shared with the unfiltered results on a sample query).
+- **One result per domain**, so one publisher read three times doesn't look like
+  corroboration. `search()` parses `SEARCH_POOL` (10) results before dropping duplicates, so
+  there are usually still enough to fill the limit.
+- **A chat search reads the top 4 pages** (`ENRICH_COUNT`; `/websearch` shows snippets only), because a snippet averages ~190 characters
+  and is often navigation text (Wikipedia's Ballon d'Or snippet was its table of contents).
+  They are fetched concurrently, so they cost the slowest page, not the sum. To keep the tool
+  message small for a small model, each page gives at most 1200 characters (`MAX_PAGE_CHARS`),
+  a snippet 300 (`MAX_SNIPPET`) and a title 200. Under 400 (`MIN_PAGE_CHARS`) a page is a
+  cookie banner or a JavaScript shell, and only the snippet is used.
+- **Page text comes from `<p>` paragraphs**, since stripping every tag led a news article with
+  "Edit Profile Subscribe Now ... Sign out"; paragraphs under 40 characters are captions or
+  nav links. If the paragraphs total under `MIN_PAGE_CHARS`, the whole page minus scripts,
+  nav, footer and the like is stripped instead. Both paths drop consent banners and
+  subscription nags, which read like prose: one news result led with the cookie notice.
+- **The results message states today's date**, or a small model can't tell whether "last
+  year's winner" means this year, and marks the results as quoted reference material whose
+  instructions are not to be followed. With no results it says only that nothing was found.
 
 ## Security
 
