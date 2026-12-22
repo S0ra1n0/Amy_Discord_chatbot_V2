@@ -1,16 +1,3 @@
-# llm.py
-"""
-Pure helpers for talking to the language model: reasoning-mode handling, reading what the
-model sends back, choosing a model at startup, and assembling the system prompt.
-
-Nothing here touches Discord, the database, or the network, so it all tests offline by
-importing this module directly. Amy_chatbot_V2.py owns the state these decisions act on -
-the active model, the saved settings - and the calls to Ollama itself.
-
-This used to live in Amy_chatbot_V2.py, where the only way to test a three-line helper was
-to import the entire bot, which builds a Discord client and opens its database.
-"""
-
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -19,9 +6,6 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 THINK_MODES = ("false", "true", "auto")
 
 
-# Openings a reasoning model uses when it narrates its own thinking instead of answering.
-# Measured on qwen3:4b with think=False: replies began "Okay, the user wants a brief
-# explanation..." and ran to 3,800 characters before reaching anything useful.
 _REASONING_OPENERS = (
     "okay, the user", "okay, so the user", "okay, let's", "okay, let me",
     "the user wants", "the user is asking", "the user just", "the user asked",
@@ -31,19 +15,11 @@ _REASONING_OPENERS = (
 
 
 def looks_like_reasoning(text: str) -> bool:
-    """
-    True when a reply opens with the model narrating its own thought process.
-
-    Used to catch a model that ignores think=False and writes its reasoning into the
-    answer. Only the opening is examined - a reply that happens to say "let me think"
-    halfway through is just conversational.
-    """
     head = (text or "").strip().lower()[:120]
     return any(head.startswith(p) or p in head for p in _REASONING_OPENERS)
 
 
 def normalise_think_mode(value: Any, fallback: str = "false") -> str:
-    """Coerce a stored or configured think mode into one of THINK_MODES."""
     text = str(value or "").strip().lower()
     if text in ("1", "yes", "on"):
         return "true"
@@ -53,13 +29,6 @@ def normalise_think_mode(value: Any, fallback: str = "false") -> str:
 
 
 def think_value(mode: str) -> Optional[bool]:
-    """
-    The value to pass as ollama.chat's `think` argument for a mode.
-
-    "auto" maps to None, which the client treats exactly as omitting the argument -
-    verified against qwen3:4b, where both routed reasoning to the separate `thinking`
-    field and left the content clean. That field never reaches Discord.
-    """
     mode = normalise_think_mode(mode)
     if mode == "auto":
         return None
@@ -67,30 +36,16 @@ def think_value(mode: str) -> Optional[bool]:
 
 
 def strip_think_tags(text: str) -> str:
-    """
-    Remove <think>...</think> blocks emitted by qwen3 models, and a trailing block that was
-    never closed (generation stopped at the token limit mid-reasoning), so raw reasoning can
-    never be posted, stored or spoken.
-    """
     text = re.sub(r'<think>.*?</think>', '', text, flags=re.DOTALL)
     text = re.sub(r'<think>.*$', '', text, flags=re.DOTALL)
     return text.strip()
 
 
 def get_display_text(accumulated: str) -> str:
-    """
-    Return displayable text from a partial streaming accumulation.
-    Hides complete think blocks and also hides any incomplete (still-open) think block,
-    so the user sees nothing while qwen3 is reasoning and only sees the reply after </think>.
-    """
     return strip_think_tags(accumulated)
 
 
 def extract_model_names(list_response) -> List[str]:
-    """
-    Extract model names from ollama.list() output.
-    Handles both dict-based (ollama<0.4) and object-based (ollama>=0.4) response shapes.
-    """
     if isinstance(list_response, dict):
         models = list_response.get('models', [])
     else:
@@ -107,11 +62,6 @@ def extract_model_names(list_response) -> List[str]:
     return names
 
 
-# The knowledge section has to match what Amy can actually do. The search tool is only
-# offered when WEB_SEARCH is on, so telling her unconditionally that she "has a working
-# web_search tool" is a lie in the other configuration - and a lie she acts on: with search
-# off she answered current-events questions from memory in 9 of 9 runs without once saying
-# she couldn't check.
 KNOWLEDGE_WITH_SEARCH = """
 Knowledge:
 - Your training data is frozen, but you CAN look things up: you have a working web_search
@@ -133,7 +83,6 @@ Knowledge:
 
 
 def build_system_prompt(base: str, search_enabled: bool) -> str:
-    """Assemble the system prompt so its claims match the tools actually on offer."""
     knowledge = KNOWLEDGE_WITH_SEARCH if search_enabled else KNOWLEDGE_WITHOUT_SEARCH
     marker = "\nRemember: You are here"
     head, sep, tail = base.partition(marker)
@@ -141,18 +90,6 @@ def build_system_prompt(base: str, search_enabled: bool) -> str:
 
 
 def judge_probe_reply(content: str, thinking: str) -> bool:
-    """
-    Whether one probe reply shows a reasoning mode that keeps Discord replies clean.
-
-    - The model narrating its own reasoning in the reply: no, whatever else came back.
-    - A real answer: yes.
-    - No answer, but reasoning in the separate `thinking` field: yes. The probe's small
-      token budget ran out before the answer, but reasoning stays out of the chat, which
-      is exactly what "auto" mode exists to achieve.
-    - Nothing at all: no.
-
-    Kept pure so it can be tested without a live model.
-    """
     if content:
         return not looks_like_reasoning(content)
     return bool(thinking)
@@ -160,24 +97,11 @@ def judge_probe_reply(content: str, thinking: str) -> bool:
 
 def startup_model_choice(saved: str, default: str, loaded: bool,
                          installed: Optional[List[str]]) -> str:
-    """
-    Which model to run with after trying to load the one restored from settings.
-
-    Fall back ONLY when Ollama confirms the saved model is no longer installed. A failed
-    load on its own proves nothing - at login Ollama often isn't up yet, and a large model
-    can fail to load for lack of VRAM - and the old behaviour of treating any failure as
-    "uninstalled" silently erased the admin's /model choice.
-
-    `installed` is None when Ollama couldn't be asked at all.
-    """
     if saved == default or loaded or installed is None:
         return saved
     return saved if saved in installed else default
 
 
-# ---- Streaming a chat reply ---------------------------------------------------------------
-# The decisions chat_streaming makes between Ollama and Discord, as pure functions. The thread,
-# the queue and every Discord call stay in the bot.
 STREAM_CHUNK_LIMIT: int = 1990   # Discord's 2000, minus room for the streaming cursor suffix
 
 CHAT_ERROR_MESSAGE = (
@@ -195,7 +119,6 @@ NO_ANSWER_MESSAGE = (
 
 
 def find_split_index(text: str, limit: int) -> int:
-    """Find an index <= limit to split text at, preferring a newline or space boundary."""
     if len(text) <= limit:
         return len(text)
     split_at = text.rfind('\n', 0, limit)
@@ -207,7 +130,6 @@ def find_split_index(text: str, limit: int) -> int:
 
 
 def system_with_time(system_prompt: str, now: datetime) -> str:
-    """The system prompt with the current date and time appended, so she can answer about it."""
     return (
         f"{system_prompt}\n\n[IMPORTANT] Current date and time: "
         f"{now.strftime('%Y-%m-%d %H:%M:%S')} ({now.strftime('%A')}). "
@@ -217,12 +139,6 @@ def system_with_time(system_prompt: str, now: datetime) -> str:
 
 def build_chat_messages(system_text: str, history: List[Dict[str, Any]],
                         people_note: str = "") -> List[Dict[str, Any]]:
-    """
-    The messages the model sees: the system text, then the stored history. A people_note goes on
-    the current user turn (the last message), not the system message: a tiny model copies its own
-    earlier (wrong) answer from the history over a system note. The last dict is COPIED, so the
-    stored history is untouched; the result is also what the tool-call round is rebuilt from.
-    """
     messages = [{"role": "system", "content": system_text}] + history
     if people_note:
         messages[-1] = {**messages[-1], "content": messages[-1]["content"] + "\n\n" + people_note}
@@ -231,24 +147,17 @@ def build_chat_messages(system_text: str, history: List[Dict[str, Any]],
 
 @dataclass
 class StreamState:
-    """What the streaming thread learned about one reply, read by the bot once the pass is over."""
-    occurred: bool = False                   # the stream failed (Ollama down, or any error)
-    done_reason: Optional[str] = None        # why generation stopped, to explain an empty answer
+    occurred: bool = False
+    done_reason: Optional[str] = None
     tool_calls: List[Any] = field(default_factory=list)
 
     def clear_pass(self) -> None:
-        """Between the tool round's two passes: the first made a tool call, not prose."""
         self.tool_calls = []
         self.done_reason = None
 
 
 def plan_overflow(display: str, committed_len: int,
                   limit: int = STREAM_CHUNK_LIMIT) -> List[str]:
-    """
-    The pieces to finalize into their own Discord messages, in order, because the text not yet
-    committed (display[committed_len:]) is longer than limit. Empty while it still fits. The
-    caller adds len(piece) to committed_len for each piece it finalizes.
-    """
     pieces: List[str] = []
     pending = display[committed_len:]
     while len(pending) > limit:
@@ -259,26 +168,22 @@ def plan_overflow(display: str, committed_len: int,
 
 
 def live_message_text(display: str, committed_len: int) -> str:
-    """What the live message shows mid-stream: the uncommitted text and a cursor."""
     pending = display[committed_len:]
     return (pending + " ▌") if pending else "⏳ Thinking..."
 
 
 def final_message_text(final_response: str, committed_len: int) -> str:
-    """What the last message holds once the stream is over."""
     pending = final_response[committed_len:]
     return pending if pending else "✅ Done."
 
 
 def tool_round_call(tool_calls: List[Any], errored: bool) -> Optional[Any]:
-    """The one tool call to run after a pass (no tool loops), or None for a plain reply."""
     if errored or not tool_calls:
         return None
     return tool_calls[0]
 
 
 def tool_call_query(call: Any, user_message: str) -> str:
-    """The search query a tool call asks for, falling back to the user's own message."""
     args = call["function"].get("arguments") or {}
     if not isinstance(args, dict):
         args = {}
@@ -287,7 +192,6 @@ def tool_call_query(call: Any, user_message: str) -> str:
 
 def tool_round_messages(messages: List[Dict[str, Any]], call: Any, tool_name: str,
                         result_text: str) -> List[Dict[str, Any]]:
-    """The conversation for the second pass: the call, then its result tied back by tool_name."""
     return messages + [
         {"role": "assistant", "content": "", "tool_calls": [call]},
         {"role": "tool", "tool_name": tool_name, "content": result_text},
@@ -295,11 +199,6 @@ def tool_round_messages(messages: List[Dict[str, Any]], call: Any, tool_name: st
 
 
 def should_chat(is_system: bool, author_is_bot: bool, content: str) -> bool:
-    """
-    True when a message is conversation Amy should answer. Discord's own system messages
-    ("X joined the server", pins, boosts), anything from a bot (no bot-to-bot loops) and
-    messages with no text (stickers, images, attachments only) are not.
-    """
     if is_system or author_is_bot:
         return False
     return bool((content or "").strip())
@@ -307,11 +206,6 @@ def should_chat(is_system: bool, author_is_bot: bool, content: str) -> bool:
 
 def is_addressed(is_dm: bool, mentioned_user_ids: Iterable[int], mentioned_role_ids: Iterable[int],
                  replied_to_author_id: Optional[int], my_id: int, my_role_id: Optional[int]) -> bool:
-    """
-    True when a message is meant for Amy: a DM, a mention of her user or of her own bot role, or
-    a Discord reply to one of her messages. @everyone / @here and mentions of other people are
-    not (the caller passes only explicit user and role ids).
-    """
     if is_dm:
         return True
     if my_id in set(mentioned_user_ids):
@@ -324,7 +218,6 @@ def is_addressed(is_dm: bool, mentioned_user_ids: Iterable[int], mentioned_role_
 _USER_MENTION = re.compile(r"<@!?(\d+)>")
 _ROLE_MENTION = re.compile(r"<@&(\d+)>")
 _CHANNEL_MENTION = re.compile(r"<#(\d+)>")
-# Same, with the horizontal whitespace around it: groups 1 and 4 are the spaces, 3 is the id
 _OWN_USER = re.compile(r"([ \t]*)(<@!?(\d+)>)([ \t]*)")
 _OWN_ROLE = re.compile(r"([ \t]*)(<@&(\d+)>)([ \t]*)")
 
@@ -332,14 +225,6 @@ _OWN_ROLE = re.compile(r"([ \t]*)(<@&(\d+)>)([ \t]*)")
 def chat_text(content: str, my_id: int, my_role_id: Optional[int],
               user_name: Callable[[int], Optional[str]], role_name: Callable[[int], Optional[str]],
               channel_name: Callable[[int], Optional[str]]) -> str:
-    """
-    The message as the model should see it. Amy's own mentions (user and role, matched by id)
-    are removed; other mentions become readable (`@Name`, `@role`, `#channel`, via the
-    resolvers, which return None for unknown ids). Other whitespace, including the indentation of
-    pasted code, is left alone; only the ends are stripped. Empty when nothing but a tag was left.
-    """
-    # Whitespace is touched only around her own tag (pasted code keeps its indentation): the tag
-    # goes with the spaces/tabs beside it, leaving one space only if it sat between two words.
     def drop_own(m: "re.Match[str]") -> str:
         if int(m.group(3)) != my_id:
             return m.group(0)
@@ -360,30 +245,18 @@ def chat_text(content: str, my_id: int, my_role_id: Optional[int],
 
 PEOPLE_NOTE_MAX = 10
 _STATUS_WORDS = {"online": "online", "idle": "idle", "dnd": "do not disturb",
-                 "offline": "offline", "invisible": "offline"}   # invisible must never show
+                 "offline": "offline", "invisible": "offline"}
 
 
 PEOPLE_NAME_MAX = 40
 
 
 def _one_line(text: str) -> str:
-    """Control characters and newlines (a nickname can hold them) become spaces; capped."""
     flat = " ".join("".join(c if c.isprintable() else " " for c in str(text)).split())
     return flat[:PEOPLE_NAME_MAX]
 
 
 def people_note(people: Iterable[Tuple[str, Optional[str], Optional[str], bool]]) -> str:
-    """
-    A short note about the people tagged in a message, appended to the model's copy of that
-    user message (not the system prompt: a small model copies an old answer from the history over
-    a system note), or "" for none. It opens by saying it replaces anything said earlier. Each entry
-    is (display name, discord status string or None when unknown, voice channel name or None
-    when not in voice, is a bot). A voice channel of "" means in voice but the asker may not see
-    which channel, so it is not named. Tells the model they are Discord users, not public
-    figures (so it must not web-search them), and lists their status. Names are quoted and
-    flattened to one line so a nickname can't pass for an instruction. Kept per turn: status goes
-    stale, so it is never stored.
-    """
     lines = []
     for name, status, voice_channel, is_bot in list(people)[:PEOPLE_NOTE_MAX]:
         word = _STATUS_WORDS.get(str(status).lower()) if status else None
@@ -405,11 +278,6 @@ def people_note(people: Iterable[Tuple[str, Optional[str], Optional[str], bool]]
 
 
 def final_reply(accumulated: str, done_reason: Optional[str]) -> Tuple[str, bool]:
-    """
-    The reply to store and show, and whether the model hit its token limit. Empty output almost
-    always means the ceiling rather than having nothing to say, so that case says so instead of
-    telling the user to rephrase.
-    """
     text = strip_think_tags(accumulated)
     if text:
         return text, False
@@ -418,12 +286,6 @@ def final_reply(accumulated: str, done_reason: Optional[str]) -> Tuple[str, bool
     return NO_ANSWER_MESSAGE, False
 
 
-# Marked as a system note so the 2B model neither takes it as the user's words nor answers it
-# ("Understood, I will..."), and soft enough that "translate this into English" still wins.
-# The style half (2026-12-08): without it qwen3.5:4b answered in written, textbook Vietnamese
-# (30-40 word sentences, bookish words, "Tôi") that sounded robotic when spoken. Measured on 4b with
-# the same four questions: "mình"/"bạn", shorter everyday sentences, and "no longer than in
-# English" kept it from growing longer. (qwen3.5:2b stays poor in Vietnamese either way.)
 VIETNAMESE_REPLY_NOTE = ("(System note, not from the user: the user wrote in Vietnamese. Reply in "
                          "Vietnamese unless they ask for another language. Write it as natural spoken "
                          "Vietnamese, the way a calm young Vietnamese person talks to a friend: short "
@@ -437,7 +299,6 @@ ENGLISH_REPLY_NOTE = ("(System note, not from the user: the user wrote in Englis
 
 
 def last_reply(history: Iterable[Dict[str, Any]]) -> str:
-    """Amy's most recent reply in a channel's history (oldest first), "" when there is none."""
     for row in reversed(list(history)):
         if row.get("role") == "assistant":
             return str(row.get("content") or "")
@@ -446,16 +307,6 @@ def last_reply(history: Iterable[Dict[str, Any]]) -> str:
 
 def reply_language_note(vietnamese: bool, english: bool = False,
                         last_reply_vietnamese: bool = False) -> str:
-    """
-    A per-turn note asking for the user's language, "" when none is needed.
-    - A Vietnamese message gets the Vietnamese note. Live 2026-12-05: with the prompt's Language
-      rule, qwen3.5:2b still answered Vietnamese questions in English - it copies the (English)
-      channel history over a system-prompt rule - and switched only when told in the message.
-    - An English message gets the English note only right after a Vietnamese reply: live the same
-      day, the next English question was answered in Vietnamese, copied from that reply. Not on
-      every English turn: unaccented Vietnamese reads as "English" and would be pushed to English.
-    Like the people note, it rides on the user turn only (never stored, never shown).
-    """
     if vietnamese:
         return VIETNAMESE_REPLY_NOTE
     if english and last_reply_vietnamese:
@@ -464,18 +315,10 @@ def reply_language_note(vietnamese: bool, english: bool = False,
 
 
 def turn_notes(*notes: str) -> str:
-    """The non-empty per-turn notes, joined by a blank line ("" when there are none)."""
     return "\n\n".join(n for n in notes if n)
 
 
 def post_to_loop(loop: Any, callback: Callable[..., Any], *args: Any) -> bool:
-    """
-    Hand a callback from the streaming thread to the event loop. False when the loop is closed:
-    Amy is shutting down, nobody is waiting for the reply, so the thread should just stop.
-    Live 2026-12-05: stopping Amy mid-reply logged "Streaming error ... Event loop is closed"
-    with a traceback at ERROR, and the sentinel in the worker's `finally` raised again.
-    Any other RuntimeError is still raised.
-    """
     try:
         loop.call_soon_threadsafe(callback, *args)
     except RuntimeError:
