@@ -401,6 +401,49 @@ finally:
     amy.ollama.chat, amy.ollama.list = _real_chat, _real_list
     amy.model_manager.current = _real_model
 
+from _check import check
+
+_saved_state = (amy.ollama.chat, amy.ollama.list, amy.model_manager.current,
+                amy.model_manager.warmup_task, amy.db.get_setting("model"))
+try:
+    amy.db.set_setting("model", "saved:1")
+    _restored = amy.models.ModelManager(amy.db, "default:1", "false", "30m")
+    check("a saved /model choice is restored after a restart",
+          _restored.current == "saved:1", _restored.current)
+
+    async def _two_startup_checks():
+        amy.model_manager.warmup_task = None
+        amy.model_manager.start_startup_check()
+        first = amy.model_manager.warmup_task
+        amy.model_manager.start_startup_check()
+        second = amy.model_manager.warmup_task
+        await _asyncio.gather(first, second)
+        return first is second
+
+    amy.ollama.chat = lambda **kw: {"done": True}
+    check("on_ready firing again (failed RESUME) starts no second check while one runs",
+          _asyncio.run(_two_startup_checks()))
+
+    def _down(*a, **kw):
+        raise ConnectionError("down")
+
+    amy.ollama.chat = _down
+    amy.ollama.list = lambda: {"models": [{"model": "unsure:1"}]}
+    amy.db.set_setting("think_mode:unsure:1", "auto")
+
+    async def _unverified_switch():
+        await amy.model_manager.switch("unsure:1")
+        await amy.model_manager.warmup_task
+
+    _asyncio.run(_unverified_switch())
+    check("an unverified probe records no guess over the known think mode",
+          amy.db.get_setting("think_mode:unsure:1") == "auto",
+          amy.db.get_setting("think_mode:unsure:1"))
+finally:
+    (amy.ollama.chat, amy.ollama.list, amy.model_manager.current,
+     amy.model_manager.warmup_task) = _saved_state[:4]
+    amy.db.set_setting("model", _saved_state[4] or "")
+
 # ---- Review M8: the /model probe's decisions, offline -----------------------------------
 # These used to be reachable only through a live Ollama, in a network-tier suite that
 # reported success when Ollama was missing. A scripted fake Ollama makes them deterministic.
