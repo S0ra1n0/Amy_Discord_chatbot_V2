@@ -263,8 +263,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   every other one. **It returns `b""` only when music and speech are both finished**, except
   after a failure: the unmixed song ends when its music does, and a music source that also fails
   the fallback read ends the track there. Speech queued meanwhile is not played by that Mixer; it
-  stays on the player until another Mixer is built (the next song's, or a speech-only one started
-  by a later utterance after this one ends).
+  stays on the player until another Mixer is built (a restart of this song by `/seek`, `/replay`
+  or `/filter`, the next song's, or a speech-only one started by a later utterance after this one
+  ends).
 - **The first two packets of every passed-through song are Ogg headers** (`OpusHead`,
   `OpusTags`); decoding them raises `OpusError`, and the Mixer skips them. A song starting
   while Amy is mid-sentence used to be the trigger: unhandled, one `/skip` while she talked
@@ -274,8 +275,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   sentence carries on across `/skip`, `/seek` and `/previous`. `stop_all` clears it. It is
   filled and cleared on the event loop and drained by discord.py's audio player thread
   (`Mixer.read`), so every access to the queued sentences holds its lock. A backlog over
-  `MAX_QUEUED_SECONDS` (30 s) drops whole sentences, oldest first, never loose frames, which
-  would leave half a word; a single longer sentence is kept whole.
+  `MAX_QUEUED_SECONDS` (30 s) drops whole queued sentences, oldest first, rather than loose
+  frames across them; that includes the rest of one already being spoken. A single longer
+  sentence is kept whole.
 - **"Is something playing" now has two meanings.** With nothing loaded, Amy speaks through a
   speech-only Mixer and `player.speech_only` is set. Code asking whether a TRACK is loaded
   uses `music.music_active(vc, player)`, never `vc.is_playing()`; code asking whether the
