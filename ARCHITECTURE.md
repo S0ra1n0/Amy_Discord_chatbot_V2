@@ -856,7 +856,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   (a romanized name vs a native one cannot be matched), the length is the only evidence, so the
   duration preference over all results applies. Local files go through `local_title` before
   `search_terms`: the extension is dropped, and so is a leading one- or two-digit number followed
-  by a dot. A number followed by a hyphen, spaced or not, is dropped only when zero-padded ("01")
+  by a dot. Such a number followed by a hyphen, spaced or not, goes only when zero-padded ("01")
   or when the rest still has a spaced dash (`-`, `–` or `—`), so "21 - Adele" keeps its artist.
   `split_pages` rejects `limit < 2`.
 - **Lyrics are never spoken** and never go to the model: `music_lyrics` has no `announce`.
