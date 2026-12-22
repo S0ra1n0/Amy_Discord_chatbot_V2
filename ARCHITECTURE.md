@@ -58,7 +58,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **Sentences are synthesised one at a time**, so she starts speaking after the first.
   `split_sentences` joins a piece shorter than `MIN_SENTENCE_CHARS` to a neighbour so speech
   isn't choppy. Kokoro's and Piper's `load` each end by speaking a throwaway sentence, because the first
-  synthesis is slow and must not be paid for in a call.
+  synthesis is slow and is best paid for before a call (as ElevenLabs' fallback, the engine loads on first
+  need, so there it can still land in one).
 - **`clean_for_speech` drops numbers of 15 digits or more**: they are Discord IDs.
 - **A voice failure never stops the bot.** `Speaker.start` catches everything, sets
   `state = "failed"` with the reason in `problem`, and Amy stays text-only.
@@ -121,7 +122,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **The Piper voice is pinned and checksummed.** `PIPER_REVISION` plus `PIPER_SHA256`:
   `python speech.py download-piper` fetches `en_GB-cori-medium` into `piper_model/` over plain
   HTTPS, verifies each file, and only then moves it into place - so a half or altered download
-  can never be loaded. A download that fails or is stopped with Ctrl+C removes its `.part` file.
+  can never be loaded. A download that fails or is stopped while fetching, or fails its checksum, removes its `.part` file.
 - **The Piper voice settings were picked by ear.** `DEFAULT_PIPER_LENGTH` (above 1 is slower)
   and `DEFAULT_PIPER_PITCH` (semitones) are the defaults of `PIPER_LENGTH` and `PIPER_PITCH`.
   `PIPER_NOISE_SCALE` and `PIPER_NOISE_W`, how much random variation the model adds to the
@@ -147,7 +148,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   lower case, with accented and plain spellings apart because titles often lose the accents;
   check how espeak reads a new respelling before adding it. The "featuring" rewrite needs a
   capital or digit after "feat."/"ft.", no number right before it, and before it the start of the
-  text, a comma, bracket, dash, "&" or a capitalised word.
+  text, a comma, an opening "(", a dash, "&" or a capitalised word.
   "feat." and "ft." are in `split_sentences`' abbreviations so a credit isn't cut in two before
   `piper_text` sees it - including "(feat." / "[ft.", which is why the last word is compared
   with any opening bracket stripped. Known, accepted edges of the "featuring" rewrite: a
@@ -230,8 +231,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   fallback is speaking).
 - **The English checks lean on what Vietnamese looks like.** `is_english` (can the English voice
   read it) fails a text only when more than `MAX_FOREIGN_WORD_SHARE` of its words hold a
-  non-ASCII letter: Vietnamese marks most of its words, English with a borrowed accented word
-  stays far below, and non-Latin scripts count too. That lets unaccented Vietnamese, Indonesian
+  non-ASCII letter: Vietnamese marks most of its words, and non-Latin scripts count too. English
+  with one borrowed accented word passes from four words up; shorter ("Visit the café") it fails. That lets unaccented Vietnamese, Indonesian
   or a bare emoji through, so `looks_english` also needs one of `_EN_FUNCTION_WORDS`. The list
   leaves out English words that are also unaccented Vietnamese (the, to, do, a, an, in, on, it,
   can, my, me, he, be, not, at).
@@ -247,9 +248,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   the Vietnamese alphabet anywhere (ç ț ż ṣ ü, non-Latin scripts; ã/õ are Vietnamese and allowed),
   and at least `MIN_VI_SHORT_SHARE` of the words Vietnamese-looking, so "Chào means hello." stays
   English. `ngon` is the one listed word with no mark, and a reply still needs a Vietnamese
-  letter somewhere. The weak marks are ones other languages (French, Spanish, Portuguese, Italian) use too,
-  and the two shares are set so ordinary Vietnamese passes while English with a food name in it
-  doesn't. Despite its name this branch has no length cap: the share gate is its only limit. A lone "Phở" in English stays English; unaccented Vietnamese is not detected).
+  letter somewhere. The weak marks are mostly ones other languages (French, Spanish, Portuguese, Italian) use too,
+  and the two shares are set so ordinary Vietnamese passes while a longer English sentence with a
+  food name in it doesn't; a very short one ("Eat phở.") does count as Vietnamese. Despite its name this branch has no length cap: the share gate is its only limit. One "Phở" among four or more English words stays English; unaccented Vietnamese is not detected).
   `vi_ok` is `speaker.engine.speaks("vi")`: only
   `ElevenLabsEngine` ever says yes (a Vietnamese slot or the main voice with a model that isn't in
   `NO_VIETNAMESE_MODELS`, and not cooling down); the base `SpeechEngine.synthesize_lang` raises
