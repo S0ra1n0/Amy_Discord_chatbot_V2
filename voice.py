@@ -149,12 +149,13 @@ async def leave_voice(
         return None
 
     name = channel.name
+    made_by_amy = manager.is_bot_created(channel.id)
     await vc.disconnect(force=False)
 
     if on_cleanup is not None:
         on_cleanup(guild.id)
 
-    if manager.is_bot_created(channel.id):
+    if made_by_amy:
         try:
             await channel.delete(reason="Amy created this channel and has now left")
         except discord.HTTPException:

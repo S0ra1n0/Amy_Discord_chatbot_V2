@@ -618,6 +618,13 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   logged, because the move itself worked.
 - **`leave_voice` runs `on_cleanup` even when Amy is already disconnected**, so a stale queue
   can't survive and resume later.
+- **`leave_voice` asks whether Amy made the channel before it disconnects.** discord.py's
+  `disconnect` waits for Discord's confirmation, and `on_voice_state_update` runs on that same
+  event first and forgets the channel (`unmark_created`, meant for when someone else disconnects
+  her). Asked afterwards, the answer is always no and the channel is never deleted.
+- **`idle_disconnect` detaches itself (`player.idle_task = None`) before it leaves.** Leaving
+  resets the player, which cancels its idle timer: still attached, the timer would cancel itself
+  and stop at its next `await`, before the channel is deleted.
 - **Recorded Amy-created channels are swept in `on_ready`** (`sweep_orphan_channels`): one with
   no humans is deleted, an occupied one is re-adopted, so leaving it later deletes it.
 
