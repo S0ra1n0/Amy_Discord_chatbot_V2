@@ -214,9 +214,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `ElevenLabsEngine` ever says yes (a Vietnamese slot or the main voice with a model that isn't in
   `NO_VIETNAMESE_MODELS`, and not cooling down); the base `SpeechEngine.synthesize_lang` raises
   `SpeechUnavailable` for anything but "en", so local engines can't be handed Vietnamese. Kind
-  `"vi"` carries final text: as written, or the opening sentences plus `REST_IN_CHAT_VI` - never the
-  English paraphrase. `speak(..., lang=)` -> `_queue_utterance` -> `_speak_sentences` -> `Speaker.frames_for`
-  carry `lang` through unchanged, with one `speech.Utterance` per reply: the engine tries the voices
+  `"vi"` carries final text: as written up to `SHORT_REPLY_CHARS`, else the opening sentences plus
+  `REST_IN_CHAT_VI` - never the English paraphrase, which would rewrite the answer in English.
+  `speak(..., lang=)` -> `_queue_utterance` -> `_speak_sentences` -> `Speaker.frames_for` carry
+  `lang` through unchanged, with one `speech.Utterance` per reply: the engine tries the voices
   for the FIRST sentence only (slot, then main voice, within ONE `REQUEST_TIMEOUT` budget in total -
   a second voice gets only the time left, `MIN_ATTEMPT_SECONDS` at least) and pins the voice that
   answered in `utterance.voice`; every later sentence goes to that voice alone and, if it fails, the
@@ -294,23 +295,33 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **`/volume` reaches the volume stage through the Mixer** (`mixer.music_source`).
 - **What Amy says lives in `voicelines.py`, pure.** Confirmations are plain text with
   several phrasings, never a model call (instant). Every phrasing of every event is checked
-  by `test_voicelines.py` to format cleanly into speakable English.
+  by `test_voicelines.py` to format cleanly into speakable English. There are several so that a
+  run of commands doesn't sound canned; one is picked at random, so each must make sense on its
+  own.
+- **A title is tidied before it is read** (`speakable_title`): bracketed text (unless nothing would
+  be left without it), whatever follows a spaced `|` or `//`, an audio file extension and
+  underscores are clutter when heard. A title with nothing left but words like "Official Video" is
+  read as "this one", and one over `MAX_TITLE_CHARS` is cut between words where it can be.
 - **A chat reply is calmed before it is spoken, not before it is written.** `voicelines.calm_reply`
   drops trailing stock filler (closing offers of help, "How about you?") and turns "!" into "."
-  in `speak_reply`. It runs on the CLEANED text (inside `plan_reply`, and on the output of
-  `judge_paraphrase`), never on raw markdown: it joins sentences with spaces, which would defeat
-  the line-anchored bullet/heading/quote stripping. The 2b chat model ignores soft prompt lines,
-  so the prompt names the bans and this is the net underneath. It never touches `/say` or music
-  lines, and never empties a reply.
+  in `speak_reply` (Piper reads "!" with extra energy; the "!" of "!=" stays). It runs on the
+  CLEANED text (inside `plan_reply`, and on the output of `judge_paraphrase`), never on raw
+  markdown: it joins sentences with spaces, which would defeat the line-anchored
+  bullet/heading/quote stripping. The 2b chat model ignores soft prompt lines, so the prompt names
+  the bans and this is the net underneath. It never touches `/say` or music lines, and never empties
+  a reply.
 - **Chat replies are spoken only to someone in the call with her** (`in_call_with_amy`),
   checked in `on_message`, and always in the background (`music.spawn(speak_reply(...))`):
   the text reply is already out, and the paraphrase plus synthesis take seconds.
+- **An English reply of up to `SHORT_REPLY_CHARS` after clean-up is read as written**; a longer
+  one is paraphrased.
 - **The paraphrase prompt is load-bearing and measured.** A first version made qwen3.5:2b
   answer the reply as if the user had written it, and flip a fact ("rain Thursday" for "Thursday
   stays dry"). Telling it the text is its OWN answer and to keep every fact: 4/4 faithful.
   `test_voicelines.py` pins the cues; changing them means re-measuring. A paraphrase that
   times out (`PARAPHRASE_TIMEOUT`), runs long, isn't English or reads like reasoning is
   replaced by the opening sentences plus "the rest is in the chat" - never spoken as is.
+  The timeout is set from qwen3.5:2b with the chat model warm: 2.2-3.3 s for four long replies.
 - **`announce` speaks only after an action succeeded**: errors and read-only commands stay
   silent, and `can_speak` (voice loaded and in a call) gates every line.
 - **One utterance at a time per server** (`GuildPlayer.speech_turn`, held by
@@ -334,11 +345,12 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **"Up next" is spoken only when a song ends by itself**
   (`voicelines.should_announce_next`): a different track follows one that finished - not a
   `/skip`/`/skipto` (`force_next`), `/previous`, a restored mid-track start, or a repeat (same
-  track object). `advance_playback` announces right after `play_track` succeeds and BEFORE
-  the `refresh_now_playing` await: `/skip` and `/stop` don't take the player lock, so one
-  landing during that Discord edit would otherwise be followed by a stale "Up next". The
-  announce has its own try, so a speech failure is never taken for a bad track. `up_next`
-  (`/voice up_next:`, saved, default on) is independent of `voice_enabled`.
+  track object). `/skip`, `/skipto` and `/previous` speak their own line.
+  `advance_playback` announces right after `play_track` succeeds and BEFORE the
+  `refresh_now_playing` await: `/skip` and `/stop` don't take the player lock, so one landing during
+  that Discord edit would otherwise be followed by a stale "Up next". The announce has its own try,
+  so a speech failure is never taken for a bad track. `up_next` (`/voice up_next:`, saved, default
+  on) is independent of `voice_enabled`.
 - **Autoplay happens only when a YouTube song really played and ended on its own, with listeners present**
   (`music.should_autoplay`). `advance_playback` calls it when `advance_with_history` finds
   nothing next, using `previous`: `/stop`, `/leave`, the Stop button and idle leaves clear

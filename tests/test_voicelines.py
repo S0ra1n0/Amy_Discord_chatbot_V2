@@ -85,9 +85,16 @@ for raw, want in [
     ("Chill **mix** https://youtu.be/x", "Chill mix a link"),
 ]:
     check("%r -> %r" % (raw[:40], want), V.speakable_title(raw) == want, V.speakable_title(raw))
+check("a title that is all brackets keeps them", V.speakable_title("(Intro)") == "(Intro)",
+      V.speakable_title("(Intro)"))
 long = V.speakable_title("word " * 40)
 check("long titles stop at a word, within the cap",
       len(long) <= V.MAX_TITLE_CHARS and not long.endswith(" "), long)
+cut = V.speakable_title("abcdefg " * 10)
+check("...never in the middle of a word", cut == " ".join(["abcdefg"] * 7), cut)
+check("only a spaced '//' starts the extras, so a band name keeps its slashes",
+      V.speakable_title("AC//DC - Thunder // live") == "AC//DC - Thunder",
+      V.speakable_title("AC//DC - Thunder // live"))
 
 print()
 print("=== speakable_time / count_of ===")
@@ -209,6 +216,7 @@ check("stays short", len(fb) <= V.SHORT_REPLY_CHARS + 40, len(fb))
 one_long = "word " * 120 + "end."
 fb = V.fallback_summary(one_long, random.Random(0))
 check("one huge sentence is still capped", len(fb) <= V.SHORT_REPLY_CHARS + 40, len(fb))
+check("...and still said, not only the pointer to the chat", fb.startswith("word word"), fb[:40])
 
 print()
 print("=== judge_paraphrase ===")
