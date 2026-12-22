@@ -199,6 +199,9 @@ fields = {f.name: f.value for f in ui.queued_embed(T(who=NAME), 2).fields}
 check("queued 'Requested by' escaped", fields["Requested by"] == ESC_NAME, fields["Requested by"])
 check("a very long requester name stays within the field limit",
       len(ui._requester(T(who="*" * 5000))) <= ui.MAX_FIELD_VALUE)
+check("...and its cut leaves no lone backslash (clipped, then escaped)",
+      ui._requester(T(who="*" * 5000)).endswith(BS + "*\u2026"),
+      ui._requester(T(who="*" * 5000))[-4:])
 q = music.render_queue(T(who=NAME), deque([T(who=NAME)]), LoopMode.OFF)
 check("/queue: requester names escaped (now playing and queued)", q.count(ESC_NAME) == 2 and NAME not in q, q)
 
