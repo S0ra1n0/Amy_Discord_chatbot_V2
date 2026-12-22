@@ -35,6 +35,8 @@ one guards against.
 That's why the offline suites can cover queue logic, permissions and model decisions with no
 Discord connection. `llm.py` must never import Discord or Ollama (`test_llm.py` enforces it).
 
+`ui.py` holds no bot state, so each of its embed builders can be called and asserted offline.
+
 **Decisions that are hard to reach go in a pure function.** `voice.decide_join_action` and
 `voice.decide_restore_action` take plain values; the caller resolves the Discord objects. The
 whole truth table is then tested offline. Try this before writing "needs manual testing".
@@ -793,6 +795,20 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   is the second layer, on web text.
 - **Messages over 2000 characters are rejected outright.** Send plain text through
   `send_reply`, which splits. `/help` is the exception: it is embeds (`commands_help.help_pages` -> `ui.help_embeds`, one description per page, admins get a second), so it has 4,096 characters per description and 6,000 per message to grow into; `test_slash.py` guards both limits.
+- **Card colours.** Green (`ui.COLOUR_OK`) is for the playing card, queued, playlist added and
+  `voice_embed` (join, leave, create); blurple (`COLOUR_INFO`) for the finished card, /queue,
+  search, web search and lyrics results, /help and `info_embed` notices; yellow (`COLOUR_WARN`)
+  for the paused card, an empty web search and everything through `error_embed` (refusals,
+  failures, usage mistakes and the /forget confirmation). Refusals and failures are not red:
+  `COLOUR_ERROR` is defined but unused.
+- **The playing card's `Ends <t:N:R>` line** is counted down by the Discord client, so it keeps
+  moving between redraws while the progress bar does not. It is left off while paused (the clock
+  is stopped), on the finished card, and when the length is unknown or already passed.
+- **The "Requested by" field and web result titles and snippets go through `ui._md_clip`**, which
+  clips to half the limit and only then escapes. Escaping at most doubles the length, so the
+  result still fits, and a cut made after escaping could leave a lone backslash. /queue (requester
+  names included) and /search results do not use it: they are escaped first and the whole
+  description is clipped afterwards.
 - Discord caches the command list client-side. After clearing stale commands, check with the
   API; the client keeps showing them until it is restarted (Ctrl+R).
 
