@@ -13,7 +13,7 @@ import tempfile
 from collections import deque
 
 import discord
-from dotenv import dotenv_values
+import dotenv
 
 PROJ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -21,16 +21,18 @@ PROJ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REAL_DB = os.path.abspath(os.path.join(PROJ, "amy_memory.db"))
 
 
-def ensure_token():
-    """
-    The bot exits at import without a DISCORD_TOKEN. A fresh checkout (CI, a new
-    contributor) has no .env, so supply a dummy - the offline tests never connect. Only
-    when there's no real one, so a local run doesn't trip the "system environment
-    overrides .env" warning.
-    """
-    if not os.environ.get("DISCORD_TOKEN") and \
-            not dotenv_values(os.path.join(PROJ, ".env")).get("DISCORD_TOKEN"):
-        os.environ["DISCORD_TOKEN"] = "dummy-not-a-real-token"
+_real_load_dotenv, _real_dotenv_values = dotenv.load_dotenv, dotenv.dotenv_values
+
+
+def _isolate_dotenv(use_dotenv):
+    def load(*_args, **_kwargs):
+        loaded = use_dotenv and _real_load_dotenv()
+        if not os.environ.get("DISCORD_TOKEN"):
+            os.environ["DISCORD_TOKEN"] = "dummy-not-a-real-token"
+        return loaded
+
+    dotenv.load_dotenv = load
+    dotenv.dotenv_values = _real_dotenv_values if use_dotenv else lambda *_args, **_kwargs: {}
 
 
 def _isolate_log():
@@ -40,7 +42,7 @@ def _isolate_log():
         os.environ["AMY_LOG_FILE"] = tempfile.mktemp(prefix="amy_test_", suffix=".log")
 
 
-def isolate_db():
+def isolate_db(use_dotenv=False):
     """
     Point the bot at a throwaway database. Must run BEFORE the bot is imported.
 
@@ -51,7 +53,7 @@ def isolate_db():
     A value already set by the test runner is kept only if it is a temp file; anything else
     (say, an AMY_DB_PATH in the user's own shell pointing at a real database) is replaced.
     """
-    ensure_token()   # every bot import starts here, so this is the one place to do it
+    _isolate_dotenv(use_dotenv)
     _isolate_log()
     current = os.environ.get("AMY_DB_PATH", "")
     temp_root = os.path.abspath(tempfile.gettempdir())
@@ -71,11 +73,11 @@ def assert_isolated_db(amy):
         "importing the bot" % path)
 
 
-def load_bot():
+def load_bot(use_dotenv=False):
     """Import Amy_chatbot_V2 as a module, with duck-typed voice helpers for the fakes."""
     sys.path.insert(0, PROJ)
     os.chdir(PROJ)
-    isolate_db()
+    isolate_db(use_dotenv)
     spec = importlib.util.spec_from_file_location("amy", os.path.join(PROJ, "Amy_chatbot_V2.py"))
     amy = importlib.util.module_from_spec(spec)
     sys.modules["amy"] = amy

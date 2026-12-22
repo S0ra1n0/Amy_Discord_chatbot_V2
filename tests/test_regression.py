@@ -1,9 +1,10 @@
-import io, os, sys, importlib.util
+import io, os, sys, tempfile, importlib.util
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
 # Resolve the project root from this file, so the suite runs from any checkout
 PROJ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJ); os.chdir(PROJ)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _fakes
 from _fakes import assert_isolated_db, isolate_db
 isolate_db()            # before the import: the bot reads settings from its DB at import time
 spec = importlib.util.spec_from_file_location("amy", os.path.join(PROJ, "Amy_chatbot_V2.py"))
@@ -14,6 +15,21 @@ amy = importlib.util.module_from_spec(spec); spec.loader.exec_module(amy)
 # default over the user's choice.
 assert_isolated_db(amy)
 print("test database isolated: OK (%s)" % os.path.basename(amy.db.path))
+
+_dotenv_reads = []
+_real_load, _fakes._real_load_dotenv = _fakes._real_load_dotenv, lambda *a, **kw: _dotenv_reads.append(a)
+_env_file = os.path.join(tempfile.mkdtemp(prefix="amy_test_"), ".env")
+with open(_env_file, "w", encoding="utf-8") as f:
+    f.write("AMY_DOTENV_MARKER=1" + chr(10))
+try:
+    amy.load_dotenv(_env_file)
+    assert not _dotenv_reads and "AMY_DOTENV_MARKER" not in os.environ, "FAIL a test import loaded a .env file"
+    assert amy.dotenv_values(_env_file) == {}, "FAIL a test import read a .env file"
+finally:
+    _fakes._real_load_dotenv = _real_load
+    os.remove(_env_file)
+    os.rmdir(os.path.dirname(_env_file))
+print("test settings isolated: OK (no .env is read)")
 
 UID = 1234
 amy.rate_limit_store.clear()

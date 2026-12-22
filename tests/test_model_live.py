@@ -26,7 +26,7 @@ os.chdir(PROJ)
 
 from _fakes import load_bot
 
-amy = load_bot()
+amy = load_bot(use_dotenv=True)
 # The loader points AMY_DB_PATH at a temp file, so /model here never touches real settings.
 
 from _check import check, finish
