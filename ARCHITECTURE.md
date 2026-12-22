@@ -423,7 +423,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `except discord.HTTPException: pass` on a cosmetic edit or delete.
 - **Every module has been audited.** Calls to Ollama catch `models.OLLAMA_ERRORS`
   (`httpx.HTTPError`/`OSError`/`ValueError`/`ollama.ResponseError`; `/status` uses the same
-  tuple); the after-callback catches `RuntimeError` (a closed loop); page fetches catch
+  tuple), except the streamed chat: `stream_worker`, a thread boundary, logs `httpx.ConnectError`
+  as one warning line and anything else with its traceback; the after-callback
+  catches `RuntimeError` (a closed loop); page fetches catch
   `websearch.FETCH_ERRORS` and log anything else with a traceback. The remaining broad catches
   are boundaries and say so with a `# boundary: <reason>` comment: `Mixer.read` (audio thread), `ModelManager.warm` and
   `paraphrase`, `Speaker.start`/`frames_for`, the web search/enrichment wrappers, the Opus
@@ -870,8 +872,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   probes and stores `think_mode:<model>`; `ModelManager.think_mode_for()` reads it.
 - **Release the old model before loading the new one.** `OLLAMA_KEEP_ALIVE` (default `30m`)
   holds it resident, so switching loaded both at once; on an 8GB GPU one `/model` took 337s.
-  Freeing first: 14s. The probe uses a short `PROBE_KEEP_ALIVE` so a rejected candidate
-  doesn't stay loaded either.
+  Freeing first: 14s. The probe passes a short `PROBE_KEEP_ALIVE`, long enough for the second
+  mode to reuse the loaded model; `switch` takes the model whatever the probe says, and the
+  warm-up that follows asks for the normal keep-alive.
 - **`/model` shows progress by editing one message, and progress is cosmetic.**
   `ModelManager.switch(name, progress)` awaits the optional callback with
   `switch_progress_text("switching"|"loading", ...)` before the slow steps (never for the
@@ -884,14 +887,34 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   after the first, the answer is sent as a normal reply instead of being lost.
 - **The probe needs about 256 tokens.** In `auto` mode the reasoning uses the budget first, so
   a small cap returns empty content. Empty content with a filled `thinking` field means the
-  mode works.
+  mode works. It still has a cap (`PROBE_MAX_TOKENS`) and each attempt is waited for no longer
+  than `PROBE_TIMEOUT`: the probe makes Ollama load the model, which can take minutes, and a
+  leaking model shows it in its first few words. `probe_think_mode` tries the configured
+  default, then `auto` if that gave no usable reply (a timeout or an error ends the probe at
+  once), each mode only once, so no mode costs a second wait.
+- **`models.OLLAMA_ERRORS` is what an Ollama call is expected to raise.** Not running or
+  unreachable (`httpx.HTTPError`/`OSError`; the client turns a refused connect into
+  `ConnectionError`, except on a streamed call, where `stream_worker` gets the raw
+  `httpx.ConnectError`), a 200 from something that isn't Ollama (`ValueError` covers
+  `JSONDecodeError` and pydantic's `ValidationError`) or an error reply
+  (`ollama.ResponseError`). The model listing in `switch` and `verify_restored`, the release of
+  the old model and `/status` catch only these, so anything else is a bug and surfaces. The
+  probe also counts a malformed reply shape (`KeyError`/`AttributeError`/`TypeError`) as
+  unverified, with a traceback, so `switch` still finishes after the old model was released.
+  `warm` and `paraphrase` are boundaries and log anything else with a traceback.
 - **A failed load is not evidence a model is gone.** `ModelManager.warm` only preloads and
-  never changes the active model. At startup `verify_restored` falls back only when
-  `ollama.list()` confirms the model is absent, in memory only, and not if a `/model` happened
-  meanwhile.
-- The model is preloaded at startup in the background (`ollama.chat(messages=[])` loads
-  without generating). It must never block and must swallow errors. An idle model is unloaded
-  after about 5 minutes and reloading costs ~4.3s, hence the keep-alive on every call.
+  never changes the active model. At startup `verify_restored` falls back to the default (every
+  reply would fail on an uninstalled model) only when `ollama.list()` confirms the model is
+  absent, in memory only (the saved choice stays, so after a reinstall the next startup uses it
+  again), and not if a `/model` happened meanwhile.
+- The model is preloaded in the background at startup and after a `/model` switch, so the
+  first message doesn't pay for the load (`ollama.chat(messages=[])` loads without generating,
+  and with `keep_alive=0` unloads). It must never block (the call is synchronous, so it runs in
+  an executor) and must swallow errors. `warmup_task` holds the task: asyncio keeps only a weak
+  reference, so an unheld task can be collected mid-flight. An idle model is unloaded
+  after about 5 minutes and reloading costs ~4.3s, hence the keep-alive on every call. `paraphrase`
+  also uses the active model and its own think mode, so no second model loads, and
+  `PARAPHRASE_MAX_TOKENS` caps one that rambles.
 - **Tool results need `tool_name`**, or the model ignores its own search results.
 - **`chat_streaming` only does the I/O, and is a short orchestrator.** The worker thread
   (`stream_worker`, module level; reports into an `llm.StreamState`), the queue, the 1.5 s edit
