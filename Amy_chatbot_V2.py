@@ -1086,7 +1086,10 @@ async def voice_leave(interaction: discord.Interaction, guild: discord.Guild) ->
     try:
         await say_goodbye(guild)     # waits for it to play, at most GOODBYE_WAIT seconds
         async with voice_manager.lock_for(guild.id):
-            left = await voice.leave_voice(guild, voice_manager, on_cleanup=cleanup_guild_music)
+            left = None
+            if music_manager.player_for(guild.id) is player:
+                left = await voice.leave_voice(
+                    guild, voice_manager, on_cleanup=cleanup_guild_music)
     finally:
         player.leaving = False
     if not left:
@@ -1392,12 +1395,13 @@ class SearchResults(discord.ui.View):
     @discord.ui.select(placeholder="Choose a track...", min_values=1, max_values=1)
     async def picker(self, interaction: discord.Interaction,
                      select: discord.ui.Select) -> None:
+        await interaction.response.defer()
         track = self.tracks[int(select.values[0])]
         guild = self.guild
         player = music_manager.player_for(guild.id)
 
         if len(player.queue) >= music.MAX_QUEUE_SIZE:
-            await interaction.response.edit_message(
+            await interaction.edit_original_response(
                 embed=ui.error_embed(f"The queue is full ({music.MAX_QUEUE_SIZE} tracks)."),
                 view=None)
             return
@@ -1408,12 +1412,12 @@ class SearchResults(discord.ui.View):
         joined_user = False
         if voice.active_channel(voice.get_voice_client(guild)) is None:
             if state is None or state.channel is None:
-                await interaction.response.edit_message(
+                await interaction.edit_original_response(
                     embed=ui.error_embed("You're not in a voice channel."), view=None)
                 return
             perms = state.channel.permissions_for(guild.me)
             if not perms.connect or not perms.speak:
-                await interaction.response.edit_message(
+                await interaction.edit_original_response(
                     embed=ui.error_embed(
                         f"I need Connect and Speak permissions in **{state.channel.name}**."),
                     view=None)
@@ -1425,7 +1429,7 @@ class SearchResults(discord.ui.View):
             except Exception as e:      # button boundary: the click must always be answered
                 logs.log_failure("Voice connect failed during search pick", e,
                             VOICE_ERRORS)
-                await interaction.response.edit_message(
+                await interaction.edit_original_response(
                     embed=ui.error_embed("I couldn't join your voice channel."), view=None)
                 return
         if not joined_user:
@@ -1433,7 +1437,7 @@ class SearchResults(discord.ui.View):
             # Private to the clicker: the shared results and menu stay, so they can join and retry
             refusal = access_refusal(guild, interaction.user.id, "search_pick", PLAY_OUTSIDER)
             if refusal is not None:
-                await interaction.response.send_message(
+                await interaction.followup.send(
                     embed=ui.error_embed(refusal), ephemeral=True)
                 return
 
@@ -1444,7 +1448,7 @@ class SearchResults(discord.ui.View):
                 player.queue.append(track)
                 player.cancel_idle()
         if refusal is not None:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=ui.error_embed(refusal), ephemeral=True)
             return
         self.stop()
@@ -1452,20 +1456,18 @@ class SearchResults(discord.ui.View):
         vc = voice.get_voice_client(guild)
         playing = music.music_active(vc, player)
         if not music.starts_immediately(len(player.queue), playing):
-            # Acknowledge first: starting a backlog resolves a stream URL, which can outlast
-            # the 3-second interaction window.
             if not playing:
-                await interaction.response.edit_message(
+                await interaction.edit_original_response(
                     embed=ui.queued_embed(track, len(player.queue) - 1), view=None)
                 await advance_playback(guild)
                 announce(guild, "queued", title=track.title, pos=len(player.queue))
                 return
-            await interaction.response.edit_message(
+            await interaction.edit_original_response(
                 embed=ui.queued_embed(track, len(player.queue)), view=None)
             announce(guild, "queued", title=track.title, pos=len(player.queue))
             return
 
-        await interaction.response.edit_message(
+        await interaction.edit_original_response(
             embed=ui.info_embed(f"Loading **{markup.escape_markdown(track.title)}**..."), view=None)
         await advance_playback(guild)   # posts the now-playing card
         announce(guild, "play_now", title=track.title)
@@ -2182,6 +2184,8 @@ def player_to_queue_on(guild: discord.Guild, asked: music.GuildPlayer, user_id: 
     player = music_manager.player_for(guild.id)
     if player.leaving or voice.active_channel(voice.get_voice_client(guild)) is None:
         return player, LEFT_BEFORE_QUEUEING
+    if len(player.queue) >= music.MAX_QUEUE_SIZE:
+        return player, QUEUE_FULL
     if player is asked:
         return player, None
     return player, access_refusal(guild, user_id, action, PLAY_OUTSIDER)
@@ -2247,9 +2251,7 @@ async def queue_after_lookup(
             return [], refusal
         ctx.player, ctx.vc = player, voice.get_voice_client(ctx.guild)
         player.text_channel_id = ctx.interaction.channel_id
-        added = tracks[:max(0, music.MAX_QUEUE_SIZE - len(player.queue))]
-        if not added:
-            return [], QUEUE_FULL
+        added = tracks[:music.MAX_QUEUE_SIZE - len(player.queue)]
         player.queue.extend(added)
         player.cancel_idle()
         return added, None

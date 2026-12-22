@@ -306,6 +306,10 @@ class Interaction:
         if self.edit_raises is not None and len(self.original_edits) >= self.edit_raises_after:
             raise self.edit_raises
         self.original_edits.append(content)
+        if embed is not None:
+            m = SentMessage(content, embed, view)
+            m.kind, m.ephemeral = "edit", False
+            self.sent.append(m)
         if self.on_edit is not None:
             await self.on_edit(content)     # lets a test run something while an edit is in flight
 

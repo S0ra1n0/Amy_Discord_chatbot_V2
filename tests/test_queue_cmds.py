@@ -1918,7 +1918,7 @@ try:
           "You need to be in my voice channel to queue tracks." in text and len(p.queue) == 0, text)
     _m = _pick.it.sent
     check("...privately: one ephemeral message, the results message is not edited",
-          len(_m) == 1 and _m[0].kind == "send" and _m[0].ephemeral, [(m.kind, m.ephemeral) for m in _m])
+          len(_m) == 1 and _m[0].kind == "followup" and _m[0].ephemeral, [(m.kind, m.ephemeral) for m in _m])
     p, text = _pick(Member(98, None, name="nowhere"))
     check("a user in no voice channel is refused too (ephemeral)",
           len(p.queue) == 0 and "voice channel" in text and _pick.it.sent[0].ephemeral, text)

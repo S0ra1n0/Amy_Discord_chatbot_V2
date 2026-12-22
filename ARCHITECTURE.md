@@ -609,7 +609,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   read earlier may be gone. `queue_after_lookup` (`/play`) and the `/search` pick answer
   `LEFT_BEFORE_QUEUEING` when Amy is disconnected or a `/leave` is under way (`player.leaving`):
   she never rejoins after a deliberate leave unless asked again. If she left and is already back,
-  the song goes to the new player, after `access_refusal` for her new channel.
+  the song goes to the new player, after `access_refusal` for her new channel (a kick keeps the
+  player, so it brings no second check). The queue cap is re-checked there too (`QUEUE_FULL`).
+- **A `/leave` ends only the session it was asked to end**: if the player changed during its
+  goodbye, another leave got there first and it does nothing.
 - **The idle timer never beats a `/play` in progress.** `music_play` holds
   `player.request_pending()` from the "Searching" message on; `idle_disconnect` then starts a
   fresh timer instead of leaving, so a failed lookup still ends in an idle leave. The
@@ -709,7 +712,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   own response (defer, or edit the card). The Pause button passes `refresh=False` to
   `music_pause`/`music_resume`, so the card is edited once, by the click response (a second
   REST edit through `refresh_now_playing` could miss the 3-second window). The `/search`
-  picker's "not in my channel" refusal is ephemeral and leaves the shared menu in place. A rule added to a command therefore applies to its
+  pick defers first, because it waits for the voice lock; its refusals are ephemeral and leave
+  the shared menu in place. A rule added to a command therefore applies to its
   button. `PlayerControls` has no blanket `interaction_check` (a listener may click Shush but not
   Pause when a DJ role is set): `Previous` calls `music_previous`, which shares `go_back`; `Shush`
   asks the same `shush` action as `/shush` before `shush`.
