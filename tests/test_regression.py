@@ -867,7 +867,6 @@ import threading
 
 
 def _overlap(second_fails):
-    """Two people ask at once in one channel; the first stream fails after the second one ends."""
     second_done = threading.Event()
 
     def fake_chat(**kw):
