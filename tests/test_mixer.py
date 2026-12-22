@@ -27,6 +27,7 @@ import discord
 import discord.opus
 
 import mixer
+import speech
 from _check import check, finish
 
 try:
@@ -96,6 +97,12 @@ def peak(frame):
     return mixer.audioop.max(frame, 2)
 
 
+print("=== frame size ===")
+check("mixer and speech cut the 20 ms frames discord.py encodes",
+      mixer.FRAME_BYTES == speech.FRAME_BYTES == discord.opus.Encoder.FRAME_SIZE,
+      (mixer.FRAME_BYTES, speech.FRAME_BYTES, discord.opus.Encoder.FRAME_SIZE))
+
+print()
 print("=== SpeechQueue ===")
 q = mixer.SpeechQueue(max_seconds=1)               # 50 frames
 check("empty is falsy", not q and q.pop_frame() is None)
