@@ -1462,5 +1462,30 @@ for _i in (0, 1):
         "FAIL pass %d put the people note in the system message" % (_i + 1)
 print("people note: OK (named with status, per turn, not stored, kept in the tool round)")
 
+import threading
+_prune_threads = []
+_real_prune = amy.db.prune_old_messages
+
+
+def _spy_prune(days):
+    _prune_threads.append(threading.current_thread())
+    return _real_prune(days)
+
+
+amy.db.store_message(1, 4360, "user", "fresh")
+amy.db.store_message(1, 4360, "user", "stale")
+amy.db.conn.execute("UPDATE messages SET timestamp = datetime('now', ?) WHERE content = 'stale'",
+                    ("-%d days" % (amy.DB_PRUNE_DAYS + 1),))
+amy.db.conn.commit()
+amy.db.prune_old_messages = _spy_prune
+try:
+    _asyncio.run(amy.prune_old_messages_task.coro())
+finally:
+    amy.db.prune_old_messages = _real_prune
+assert _prune_threads == [threading.main_thread()], \
+    "FAIL pruning left the event loop's thread: %s" % _prune_threads
+assert [m["content"] for m in amy.db.get_messages(1, 4360)] == ["fresh"], "FAIL pruning kept or dropped the wrong message"
+print("prune task: OK (on the event loop's thread, only old messages go)")
+
 print()
 print("ALL REGRESSION TESTS PASSED")

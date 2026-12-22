@@ -547,8 +547,7 @@ def prune_rate_limit_stores() -> int:
 
 @tasks.loop(hours=24)
 async def prune_old_messages_task() -> None:
-    loop = asyncio.get_running_loop()
-    deleted = await loop.run_in_executor(None, db.prune_old_messages, DB_PRUNE_DAYS)
+    deleted = db.prune_old_messages(DB_PRUNE_DAYS)
     if deleted:
         log.info(f"Pruned {deleted} message(s) older than {DB_PRUNE_DAYS} days")
 
