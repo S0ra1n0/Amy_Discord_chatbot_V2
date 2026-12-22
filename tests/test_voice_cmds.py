@@ -920,6 +920,13 @@ async def _reconnects_then_socket_closes_before_the_kick_arrives(guild, vc, gate
     await _is_kicked(guild, vc, gateway)
 
 
+_timers_waiting = []
+
+
+def _empty_channel_timers():
+    return sum(task.get_name() == "discord.py: on_voice_state_update" for task in asyncio.all_tasks())
+
+
 def leaves_during_a_reconnect(start_timer, meanwhile=lambda gateway: None):
     async def happen(guild, vc, gateway):
         lock = amy.voice_manager.lock_for(500)
@@ -934,6 +941,7 @@ def leaves_during_a_reconnect(start_timer, meanwhile=lambda gateway: None):
         await _tick()
         meanwhile(gateway)
         await _tick()
+        _timers_waiting.append(_empty_channel_timers())
         async with lock:
             gateway.answering.set()
             await _until(vc.is_connected)
@@ -952,6 +960,11 @@ def _queue_runs_dry(guild, gateway):
 
 def _listener_returns(gateway):
     gateway.moves(USER, 779)
+
+
+def _more_voice_events(gateway):
+    for _ in range(5):
+        gateway.moves(USER, None)
 
 
 def _song_is_queued(gateway):
@@ -990,14 +1003,18 @@ try:
             ("the last listener leaving during a voice reconnect still makes her leave",
              leaves_during_a_reconnect(lambda guild, gateway: None,
                                        lambda gateway: gateway.moves(USER, None)), left),
+            ("...and still leaves after more voice events meanwhile",
+             leaves_during_a_reconnect(_listener_leaves, _more_voice_events), left),
             ("idle timer firing during a voice reconnect leaves once she is back",
              leaves_during_a_reconnect(_queue_runs_dry), left),
             ("...but stays when a song was queued meanwhile",
              leaves_during_a_reconnect(_queue_runs_dry, _song_is_queued), stayed)):
         amy.music_manager.cleanup(500)
         amy.voice_manager._locks.pop(500, None)
-        _, remembered, _ = asyncio.run(_made_room_after(happen))
-        verify(label, remembered == expect, remembered)
+        _, *got = asyncio.run(_made_room_after(happen))
+        verify(label, got == [expect, [779]], got)
+    verify("voice events during a reconnect never add a second empty-channel timer",
+           _timers_waiting == [1, 0, 1, 1, 0, 0], _timers_waiting)
 finally:
     amy.music.IDLE_DISCONNECT_DELAY, amy.voice.EMPTY_DISCONNECT_DELAY = _delays
     amy.voice_manager._locks.pop(500, None)

@@ -131,6 +131,7 @@ class VoiceManager:
     def __init__(self, db=None) -> None:
         self.db = db
         self.bot_created: Set[int] = set()
+        self.empty_timers: Set[int] = set()
         self._locks: Dict[int, asyncio.Lock] = {}
 
     def lock_for(self, guild_id: int) -> asyncio.Lock:

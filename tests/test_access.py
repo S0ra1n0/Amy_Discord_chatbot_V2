@@ -1225,7 +1225,7 @@ finally:
     amy.voice.leave_voice = _real_leave
 src_evt = inspect.getsource(amy.on_voice_state_update)
 check("the re-check comes before the empty-channel grace period",
-      0 < src_evt.index("recheck_skip_vote") < src_evt.index("EMPTY_DISCONNECT_DELAY"))
+      0 < src_evt.index("recheck_skip_vote") < src_evt.index("leave_once_empty"))
 
 print()
 print("=== /dj wording ===")
