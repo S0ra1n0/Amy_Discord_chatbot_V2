@@ -237,7 +237,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   "Up next" are English templates and stay English.
 - **The Vietnamese voice is a `speech.VoiceSlot`** (`available`, `try_speak` -> PCM or None, `status`,
   `close`), so another provider can fill it without touching the routing. Today it is a second,
-  voice-only `ElevenLabsEngine` built from `ELEVENLABS_VI_VOICE_ID` / `_VI_API_KEY` / `_VI_MODEL`
+  voice-only `ElevenLabsEngine` built from `ELEVENLABS_VI_VOICE_ID` / `ELEVENLABS_VI_API_KEY` / `ELEVENLABS_VI_MODEL`
   (blank key/model = the main ones; a set-but-unusable key or an English-only model switches it off with
   a warning naming the setting; with an unusable key the main one is not tried instead, since a voice on
   another account would only refuse it). Its voice settings are its OWN, `ELEVENLABS_VI_STABILITY`,
