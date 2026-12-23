@@ -791,6 +791,17 @@ try:
     p, it = setup(USER, "userA", [])
     check("/play with a blank query asks what to play",
           "What should I play?" in slash("play", it, "   "))
+
+    async def _refuse(query, requested_by="?", requester_id=None):
+        raise ValueError("no result")
+
+    amy.music.resolve_metadata = _refuse
+    p, it = setup(USER, "userA", [])
+    check("/play with a refused link says which links work",
+          "only play YouTube and SoundCloud links" in slash("play", it, "https://example.com/a.mp3"))
+    p, it = setup(USER, "userA", [])
+    check("/play with an unknown song says it found nothing",
+          "couldn't find anything for `no such song`" in slash("play", it, "no such song"))
 finally:
     amy.music.resolve_metadata, amy.advance_playback, amy.music.find_ffmpeg = (
         _real_resolve, _real_advance, _real_ffmpeg)

@@ -255,7 +255,7 @@ YTDL_OPTIONS: Any = {
     "noplaylist": True,
     "quiet": True,
     "no_warnings": True,
-    "default_search": "ytsearch",
+    "allowed_extractors": ["youtube.*", "soundcloud.*"],
     "ignoreerrors": True,
     "skip_download": True,
 }
@@ -267,6 +267,10 @@ YTDL_FLAT_OPTIONS: Any = dict(
     extract_flat=True,
     ignoreerrors=True,
 )
+
+
+def is_link(query: str) -> bool:
+    return query.strip().lower().startswith(("http://", "https://"))
 
 
 def is_playlist_url(query: str) -> bool:
@@ -302,7 +306,7 @@ def _ytdl_extract(query: str) -> Dict[str, Any]:
     import yt_dlp
 
     with yt_dlp.YoutubeDL(YTDL_OPTIONS) as ydl:
-        raw = ydl.extract_info(query, download=False)
+        raw = ydl.extract_info(query.strip() if is_link(query) else "ytsearch:" + query, download=False)
     if raw is None:
         raise ValueError("no result")
     info: Dict[str, Any] = dict(raw)

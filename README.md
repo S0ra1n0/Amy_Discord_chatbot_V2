@@ -11,7 +11,7 @@ Amy is an intelligent personal assistant bot that runs on your Discord server. S
 - Conversational AI powered by Ollama with **real-time streaming responses**
 - **Web search** — Amy searches on her own when a question needs current information, then answers in her own words with sources
 - **Voice channel support** — summon Amy into your voice channel, or have her create one
-- **Music playback** — queue tracks from YouTube (search, URL, or whole playlists), direct audio URLs, or local files
+- **Music playback** — queue tracks from YouTube (search, URL, or whole playlists), SoundCloud URLs, or local files
 - **Queue management** — paginated listing, remove, shuffle, skip-to, and clear
 - **`/search` picker** — choose from the top 5 matches instead of accepting the first hit
 - **Rich embeds and player buttons** — now-playing card with thumbnail, plus Previous/Pause/Skip/Stop buttons that survive a bot restart
@@ -52,7 +52,7 @@ Amy is an intelligent personal assistant bot that runs on your Discord server. S
 | `/join`                  | Bring Amy into the voice channel you're currently in                      | Everyone   |
 | `/leave`                 | Make Amy leave her voice channel                                          | In-channel or admin |
 | `/create [name]`         | Create a new voice channel and have Amy join it (e.g., `/create Music Room`) | Admin only |
-| `/play [query]`          | Queue a track — song name, YouTube/audio URL, or local file path          | In-channel |
+| `/play [query]`          | Queue a track — song name, YouTube/SoundCloud URL, or local file path          | In-channel |
 | `/search [song]`         | Show the top 5 matches and pick one from a menu                           | In-channel |
 | `/pause` / `/resume`     | Pause or resume playback                                                  | In-channel (DJ if a role is set) |
 | `/skip`                  | Skip the current track (someone else's song takes a [vote](#skip-votes))  | In-channel |
@@ -271,9 +271,11 @@ Voice commands are limited to **3 per minute** per non-admin user, so they can't
 | Input | Example |
 | ----- | ------- |
 | Song name (searches YouTube) | `/play never gonna give you up` |
-| A URL (YouTube, SoundCloud, direct audio, radio stream) | `/play https://youtu.be/dQw4w9WgXcQ` |
+| A YouTube or SoundCloud URL | `/play https://youtu.be/dQw4w9WgXcQ` |
 | A **playlist** URL (queues up to 50 tracks) | `/play https://youtube.com/playlist?list=...` |
 | A local file, if `MUSIC_DIR` is configured | `/play song.mp3` |
+
+Links to other sites, direct audio files and radio streams are refused, so nobody can use `/play` to make the computer Amy runs on open an address of their choice. SoundCloud's short `on.soundcloud.com` links don't work either: open one and copy the full address.
 
 If Amy isn't in a voice channel, `/play` pulls her into yours automatically. If two people ask at the same moment, with `/play` or a `/search` pick, she joins once and queues both songs; if she joined a different channel from yours, you get the usual "You need to be in my voice channel to queue tracks." If she is already disconnecting when you ask, she comes back and plays your song. Her 5-minute idle timer waits while `/play` is looking up your song. If she leaves for another reason meanwhile (`/leave`, or everyone left her channel), she tells you the song was not queued instead of coming back uninvited; a `/search` pick made while she says goodbye gets the same answer and keeps its menu, so you can pick again. Tracks queue up to **100** deep, and `/queue` pages through them 10 at a time (`/queue 2`). Positions shown are absolute, so the numbers line up with what `/remove` and `/skipto` expect.
 

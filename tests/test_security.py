@@ -97,6 +97,82 @@ except Exception:
     check("with MUSIC_DIR unset, a previously valid local track is refused", True)
 
 # --- review M10: nothing Amy sends may ping @everyone, a role, or an arbitrary user ---
+print()
+print("=== /play opens YouTube and SoundCloud links only ===")
+import http.server
+import threading
+
+import yt_dlp
+
+_hits = []
+
+
+class _Local(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        _hits.append(self.path)
+        self.send_response(200)
+        self.send_header("Content-Type", "audio/wav")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    do_HEAD = do_GET
+
+    def log_message(self, *args):
+        pass
+
+
+_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Local)
+threading.Thread(target=_server.serve_forever, daemon=True).start()
+_local = "http://127.0.0.1:%d" % _server.server_port
+
+
+def _lookup(fn, url):
+    try:
+        asyncio.run(fn(url, "tester"))
+        return "resolved"
+    except ValueError:
+        return "refused"
+
+
+try:
+    for _fn, _path in ((music.resolve_metadata, "/a.wav"), (music.resolve_metadata, "/page"),
+                       (music.resolve_playlist, "/a?list=PL123")):
+        _got = _lookup(_fn, _local + _path)
+        check("refused without a request: %s %s" % (_fn.__name__, _path),
+              _got == "refused" and not _hits, (_got, _hits))
+finally:
+    _server.shutdown()
+    _server.server_close()
+
+_asked = []
+_real_extract = yt_dlp.YoutubeDL.extract_info
+yt_dlp.YoutubeDL.extract_info = lambda self, url, **kw: _asked.append(url) or {"title": "t"}
+try:
+    for _q in ("never gonna give you up", "peertube:127.0.0.1:abc", "file:///c:/x",
+               "https://youtu.be/dQw4w9WgXcQ", " HTTPS://youtu.be/dQw4w9WgXcQ "):
+        asyncio.run(music.resolve_metadata(_q, "tester"))
+finally:
+    yt_dlp.YoutubeDL.extract_info = _real_extract
+check("anything that isn't a web link is a YouTube search, never a yt-dlp scheme",
+      _asked == ["ytsearch:never gonna give you up", "ytsearch:peertube:127.0.0.1:abc",
+                 "ytsearch:file:///c:/x", "https://youtu.be/dQw4w9WgXcQ", "HTTPS://youtu.be/dQw4w9WgXcQ"], _asked)
+
+for _name, _options in (("one track", music.YTDL_OPTIONS), ("playlist", music.YTDL_FLAT_OPTIONS)):
+    with yt_dlp.YoutubeDL(_options) as _ydl:
+        def _known(url):
+            return any(ie.suitable(url) for ie in _ydl._ies.values())
+        _wanted = ["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "https://youtu.be/dQw4w9WgXcQ",
+                   "https://music.youtube.com/watch?v=dQw4w9WgXcQ", "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+                   "https://www.youtube.com/playlist?list=PL123456789012", "ytsearch5:x",
+                   "https://soundcloud.com/a/b", "https://soundcloud.com/a/sets/b",
+                   "https://api.soundcloud.com/tracks/123"]
+        check("%s lookup: YouTube and SoundCloud links are known" % _name,
+              all(map(_known, _wanted)), [u for u in _wanted if not _known(u)])
+        _unwanted = [_local + "/a.wav", "http://192.168.1.1/", "http://[::1]/", "https://example.com/a.mp3",
+                     "peertube:127.0.0.1:9c9de5e8-0a1e-484a-b099-e80766180a6d"]
+        check("%s lookup: nothing else is" % _name, not any(map(_known, _unwanted)),
+              [u for u in _unwanted if _known(u)])
+
 # discord.py sends no mention restriction unless the client sets one, and Discord then
 # parses everything. Amy repeats text she doesn't control - model replies, which can be
 # steered by fetched web pages or simply by asking; YouTube titles in "Loading **...**" -
