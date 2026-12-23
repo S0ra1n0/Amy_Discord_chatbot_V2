@@ -1013,6 +1013,10 @@ def drops_while_playing(problems, meanwhile, songs):
 
         async def prepare(track, volume, start_at, filter_name):
             starts.append((track.title, round(start_at)))
+            if starts == [("slow", 0)]:
+                _socket_problems[:] = [_refused()]
+                vc.ws.drop(4006)
+                await _wait_for(lambda: not vc.is_connected())
             return _EndlessSong()
 
         def send(self, data, *, encode=True):
@@ -1033,8 +1037,8 @@ def drops_while_playing(problems, meanwhile, songs):
             await _wait_for(lambda: not vc.is_connected())
             if meanwhile is not None:
                 await meanwhile(guild, vc, gateway)
-            await _wait_for(lambda: not _socket_problems and guild.voice_client is not None
-                            and guild.voice_client.is_connected(), 4)
+            await _wait_for(lambda: guild.voice_client is None or (
+                not _socket_problems and guild.voice_client.is_connected()), 4)
             sent.clear()
             await _wait_for(lambda: sent, 2)
             now = guild.voice_client
@@ -1042,7 +1046,7 @@ def drops_while_playing(problems, meanwhile, songs):
                 playing=bool(sent) and sent[-1] is now, starts=list(starts),
                 current=player.current and player.current.title,
                 queue=[t.title for t in player.queue], voice="left" if now is None else "connected" if now.is_connected() else "stuck",
-                one_client=now is vc or vc._connection._runner.done())
+                one_client=now is vc or _stopped_trying(vc._connection))
         finally:
             _socket_problems.clear()
             for client in {vc, guild.voice_client} - {None}:
@@ -1050,6 +1054,23 @@ def drops_while_playing(problems, meanwhile, songs):
             await asyncio.sleep(0.05)
             (amy.music.prepare_source, discord.VoiceClient.send_audio_packet, amy.bot.get_guild) = real
     return happen, outcome
+
+
+def _stopped_trying(connection):
+    return all(task is None or task.done() for task in (connection._runner, connection._connector))
+
+
+async def _is_told_to_leave(guild, vc, gateway):
+    await _wait_for(lambda: not _socket_problems)
+    await amy.voice.leave_voice(guild, amy.voice_manager, on_cleanup=amy.cleanup_guild_music)
+    await asyncio.sleep(0.05)
+
+
+async def _gets_a_new_server_and_is_given_up_on(guild, vc, gateway):
+    await _wait_for(lambda: not _socket_problems)
+    _socket_problems.append(_HANGS)
+    guild._state.parse_voice_server_update({"guild_id": "500", "token": "t", "endpoint": "new.test"})
+    await _is_given_up_on(guild, vc, gateway)
 
 
 async def _skips(guild, vc, gateway):
@@ -1130,7 +1151,17 @@ try:
              _is_given_up_on, ("first", "second"),
              dict(playing=True, starts=[("first", 0), ("first", 60)], current="first",
                   queue=["second"], voice="connected")),
-            ("...and if she cannot join again, the queue is kept", [OSError("no network")],
+            ("...also when that attempt had moved to a new voice server", [_HANGS],
+             _gets_a_new_server_and_is_given_up_on, ("first", "second"),
+             dict(playing=True, starts=[("first", 0), ("first", 60)], current="first",
+                  queue=["second"], voice="connected")),
+            ("leaving while voice is down stops discord.py from coming back", [_HANGS],
+             _is_told_to_leave, ("first", "second"),
+             dict(playing=False, starts=[("first", 0)], current=None, queue=[], voice="left")),
+            ("a song still loading when voice drops is played once she is back", [_refused()], None,
+             ("slow", "second"), dict(playing=True, starts=[("slow", 0), ("slow", 0)],
+                                      current="slow", queue=["second"], voice="connected")),
+            ("if she cannot join again, the queue is kept", [OSError("no network")],
              _is_given_up_on_and_cannot_rejoin, ("first", "second"),
              dict(playing=False, starts=[("first", 0)], current=None, queue=["first", "second"],
                   voice="left")),

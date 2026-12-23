@@ -774,14 +774,18 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   keeps it waiting until she is connected, the song is stopped or the client is given up, so the
   song goes on where it was. `advance_playback` waits for a reconnect too
   (`voice.reconnect_settled`), before it takes the player lock: a `/skip` meanwhile must not reach
-  its "not connected" reset, which empties the queue.
+  its "not connected" reset, which empties the queue. A song still loading when voice drops goes
+  back to the front of the queue. Not covered: when discord.py itself drops the client (a kick, or
+  a resume that fails after close code 4015), the queue is still emptied.
 - **Voice still down after `voice.RECONNECT_LIMIT` seconds is given up** (`voice_watch_task`, then
   `replace_lost_voice`). discord.py may never finish and never drops the client, and until then
   nothing can connect again. With someone listening and something to play, she joins the same
   channel once more and goes on from where voice dropped (within one tick of the watch task); if
-  joining fails, the queue is kept for the next `/join`. Otherwise she leaves as usual. `give_up`
-  also cancels discord.py's own retries, which would disconnect the new client, and advances from
-  the old client's songs are ignored (`ended_on`).
+  joining fails, the queue is kept for the next `/join`. Otherwise she leaves as usual. Advances
+  from the old client's songs are ignored (`ended_on`).
+- **`AmyVoiceClient.disconnect` stops discord.py's own retries first** (`give_up`: `_runner` and
+  `_connector`). discord.py doesn't, and a retry left running rejoins a channel she left, or
+  disconnects the client that replaced this one.
 - **At most one empty-channel timer waits per channel** (`voice_manager.empty_timers`). Every voice
   event in the server can start one, and discord.py may never finish a reconnect (an `OSError`
   while it opens the voice socket ends its poller for good), so they would pile up.

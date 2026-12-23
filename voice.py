@@ -118,8 +118,13 @@ class AmyVoiceClient(discord.VoiceClient):
 
     def give_up(self) -> None:
         self.given_up = True
-        if self._connection._runner is not None:
-            self._connection._runner.cancel()
+        for retrying in (self._connection._runner, self._connection._connector):
+            if retrying is not None:
+                retrying.cancel()
+
+    async def disconnect(self, *, force: bool = False) -> None:
+        self.give_up()
+        await super().disconnect(force=True)
 
     async def on_voice_state_update(self, data: Any) -> None:
         guild, channel = self.guild, self.channel

@@ -1464,6 +1464,12 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
         except Exception as e:      # any failure skips this track, never the whole queue
             logs.log_failure(f"Could not play '{next_track.title}'", e,
                         music.lookup_errors() + DISCORD_ERRORS)
+            if not started and not vc.is_connected():
+                player.queue.appendleft(next_track)
+                player.resume_position = start_at
+                player.current = None
+                music.spawn(advance_playback(guild))
+                return
             if autoplayed and not started:
                 # Nothing the user asked for: try the next related song from the same
                 # lookup, and finish when they are used up.
