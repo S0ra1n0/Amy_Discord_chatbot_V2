@@ -70,10 +70,6 @@ os.environ.pop("MUSIC_DIR", None)
 shutil.rmtree(base, ignore_errors=True)
 shutil.rmtree(sibling, ignore_errors=True)
 
-# --- review L8: a local track is re-checked against the sandbox when it PLAYS ---
-# A track saved in the queue snapshot is rebuilt at startup and handed to FFmpeg. If
-# MUSIC_DIR had since been unset or moved, the stored absolute path still played - the
-# check only happened when the track was first queued.
 print()
 print("=== /play opens YouTube and SoundCloud links only ===")
 import http.server
@@ -128,11 +124,13 @@ try:
     for _q in ("never gonna give you up", "peertube:127.0.0.1:abc", "file:///c:/x",
                "https://youtu.be/dQw4w9WgXcQ", " Https://YouTu.be/dQw4w9WgXcQ "):
         asyncio.run(music.resolve_metadata(_q, "tester"))
+    asyncio.run(music.resolve_playlist("Https://YouTube.com/playlist?list=PL1", "tester"))
 finally:
     yt_dlp.YoutubeDL.extract_info = _real_extract
 check("anything that isn't a web link is a YouTube search, never a yt-dlp scheme",
       _asked == ["ytsearch:never gonna give you up", "ytsearch:peertube:127.0.0.1:abc",
-                 "ytsearch:file:///c:/x", "https://youtu.be/dQw4w9WgXcQ", "https://youtu.be/dQw4w9WgXcQ"], _asked)
+                 "ytsearch:file:///c:/x", "https://youtu.be/dQw4w9WgXcQ", "https://youtu.be/dQw4w9WgXcQ",
+                 "https://youtube.com/playlist?list=PL1"], _asked)
 
 for _name, _options in (("one track", music.YTDL_OPTIONS), ("playlist", music.YTDL_FLAT_OPTIONS)):
     with yt_dlp.YoutubeDL(_options) as _ydl:
@@ -150,6 +148,10 @@ for _name, _options in (("one track", music.YTDL_OPTIONS), ("playlist", music.YT
         check("%s lookup: nothing else is" % _name, not any(map(_known, _unwanted)),
               [u for u in _unwanted if _known(u)])
 
+# --- review L8: a local track is re-checked against the sandbox when it PLAYS ---
+# A track saved in the queue snapshot is rebuilt at startup and handed to FFmpeg. If
+# MUSIC_DIR had since been unset or moved, the stored absolute path still played - the
+# check only happened when the track was first queued.
 print()
 print("=== local tracks are re-checked at play time ===")
 _play_dir = tempfile.mkdtemp(prefix="amy_play_")
