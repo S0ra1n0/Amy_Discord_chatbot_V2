@@ -1151,8 +1151,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 The details are in [tests/README.md](tests/README.md). The rules that matter when changing code:
 
 - **No test touches the real database.** The bot reads settings from it at import, so every
-  loader calls `_fakes.isolate_db()` first, which points `AMY_DB_PATH` at a temp file (and
-  supplies a dummy token on a fresh clone).
+  loader calls `_fakes.isolate_db()` first, which points `AMY_DB_PATH` at a temp file,
+  keeps the bot from reading any `.env` and supplies a dummy token. `use_dotenv=True` lets the real
+  `.env` in, for a live suite that needs the configured model.
 - **Checks record through `tests/_check.py`**, whose gate fails the process at exit, so a
   check's position in the file can't hide its failure.
 - **Exit 77 means skipped**, never passed.
