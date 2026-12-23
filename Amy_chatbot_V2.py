@@ -470,6 +470,44 @@ async def snapshot_queues_task() -> None:
         snapshot_player(guild_id)
 
 
+@tasks.loop(seconds=5)
+async def voice_watch_task() -> None:
+    for vc in list(bot.voice_clients):
+        if isinstance(vc, voice.AmyVoiceClient) and not vc.given_up and vc.is_lost():
+            vc.give_up()
+            music.spawn(replace_lost_voice(vc))
+
+
+async def replace_lost_voice(vc: voice.AmyVoiceClient) -> None:
+    guild, channel = vc.guild, voice.joined_channel(vc)
+    log.warning(f"Voice in guild {guild.id} did not come back - dropping the connection")
+    async with voice_manager.lock_for(guild.id):
+        player = music_manager.player_for(guild.id)
+        if (channel is None or voice.humans_in(channel) == 0
+                or (player.current is None and not player.queue)):
+            await voice.leave_voice(guild, voice_manager, on_cleanup=cleanup_guild_music)
+            return
+        async with player.lock:
+            position = player.position(now=vc.lost_at)
+            await vc.disconnect(force=True)
+            player.supersede_autoplay_lookup()
+            if player.current is not None:
+                player.queue.appendleft(player.current)
+                player.current = None
+                player.resume_position = position
+                player.mark_stopped()
+            if player.speech is not None:
+                player.speech.clear()
+            player.speech_only = False
+        try:
+            await voice.connect_to(channel)
+        except VOICE_ERRORS as e:
+            logs.log_failure(f"Could not rejoin {channel.name}; the queue is kept", e, VOICE_ERRORS,
+                             logging.WARNING)
+            return
+    await advance_playback(guild)
+
+
 async def restore_player(guild: discord.Guild) -> bool:
     state = db.load_player_state(guild.id)
     if not state:
@@ -1393,7 +1431,7 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
                         resumed: bool, autoplayed: bool, user_queued: bool) -> None:
     """Start the first of `attempts` that plays. Called by advance_playback under the lock."""
     loop = asyncio.get_running_loop()
-    after = music.make_after_callback(loop, lambda: advance_playback(guild))
+    after = music.make_after_callback(loop, lambda: advance_playback(guild, vc))
     # A restored queue starts mid-track; every other advance starts at zero.
     start_at = player.resume_position
     player.resume_position = 0.0
@@ -1426,6 +1464,12 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
         except Exception as e:      # any failure skips this track, never the whole queue
             logs.log_failure(f"Could not play '{next_track.title}'", e,
                         music.lookup_errors() + DISCORD_ERRORS)
+            if not started and not vc.is_connected():
+                player.queue.appendleft(next_track)
+                player.resume_position = start_at
+                player.current = None
+                music.spawn(advance_playback(guild))
+                return
             if autoplayed and not started:
                 # Nothing the user asked for: try the next related song from the same
                 # lookup, and finish when they are used up.
@@ -1439,7 +1483,8 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
             return
 
 
-async def advance_playback(guild: discord.Guild) -> None:
+async def advance_playback(guild: discord.Guild,
+                           ended_on: Optional[discord.VoiceClient] = None) -> None:
     """
     Play the next track. Called when one finishes, and to kick off the first track.
     Runs under the player lock so a finishing track and a new /play can't race.
@@ -1450,6 +1495,10 @@ async def advance_playback(guild: discord.Guild) -> None:
     gets the lock meanwhile (a /play, a /previous) supersedes the marker and wins; the lookup
     then finds its marker gone and does nothing. See ARCHITECTURE.md, "Autoplay".
     """
+    if isinstance(ended_on, voice.AmyVoiceClient) and ended_on.given_up:
+        return
+    if not await voice.reconnect_settled(guild):
+        return
     player = music_manager.player_for(guild.id)
     async with player.lock:
         vc = voice.get_voice_client(guild)
@@ -1500,6 +1549,8 @@ async def advance_playback(guild: discord.Guild) -> None:
     # The lock is free here, so /play, /seek, /filter and /previous are not held up.
     try:
         candidates = await autoplay_candidates(previous)
+        if not await voice.reconnect_settled(guild):
+            return
         async with player.lock:
             if player.autoplay_lookup is not token:
                 log.info("Autoplay: another advance took over during the lookup")
@@ -2386,7 +2437,7 @@ async def _restart_playing(
     `failed` completes "I couldn't ...", `stopped` is the reply if /stop beat the restart.
     """
     loop = asyncio.get_running_loop()
-    after = music.make_after_callback(loop, lambda: advance_playback(guild))
+    after = music.make_after_callback(loop, lambda: advance_playback(guild, vc))
     # The lock is what makes this safe: stopping the old source fires the after-callback,
     # which calls advance_playback and would otherwise pull the next track off the queue.
     # Holding the lock keeps that advance waiting until the new source is playing, at which
@@ -3482,6 +3533,9 @@ async def on_ready() -> None:
     if not snapshot_queues_task.is_running():
         snapshot_queues_task.start()
         log.info(f"Queue snapshots every {SNAPSHOT_INTERVAL}s")
+
+    if not voice_watch_task.is_running():
+        voice_watch_task.start()
 
     # Register the persistent player buttons so they keep working across restarts
     bot.add_view(PlayerControls())
