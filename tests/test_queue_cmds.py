@@ -400,7 +400,7 @@ try:
     import inspect as _inspect
     _src = _inspect.getsource(amy)
     check("L3: every leave path uses the clearing cleanup",
-          _src.count("on_cleanup=cleanup_guild_music") == 3
+          _src.count("on_cleanup=cleanup_guild_music") == 4
           and "on_cleanup=music_manager.cleanup" not in _src,
           (_src.count("on_cleanup=cleanup_guild_music"),
            _src.count("on_cleanup=music_manager.cleanup")))

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from enum import Enum
 from typing import Any, Callable, Dict, Optional, Set, Union
 
@@ -16,6 +17,8 @@ DEFAULT_CHANNEL_NAME: str = "Amy's Room"
 # Discord's channel name limit
 MAX_CHANNEL_NAME_LEN: int = 100
 EMPTY_DISCONNECT_DELAY: int = 60
+RECONNECT_LIMIT: int = 120
+RECONNECT_POLL: float = 0.2
 
 
 class JoinAction(Enum):
@@ -96,6 +99,28 @@ def human_ids_in(channel: VocalChannel) -> Set[int]:
 
 
 class AmyVoiceClient(discord.VoiceClient):
+    lost_at: Optional[float] = None
+    given_up: bool = False
+
+    def wait_until_connected(self, timeout: Optional[float] = None) -> bool:
+        player = self._player
+        while (not self.is_connected() and not self.given_up
+               and player is not None and self._player is player):
+            time.sleep(RECONNECT_POLL)
+        return self.is_connected()
+
+    def is_lost(self) -> bool:
+        if self.is_connected():
+            self.lost_at = None
+        elif self.lost_at is None:
+            self.lost_at = time.monotonic()
+        return self.lost_at is not None and time.monotonic() - self.lost_at >= RECONNECT_LIMIT
+
+    def give_up(self) -> None:
+        self.given_up = True
+        if self._connection._runner is not None:
+            self._connection._runner.cancel()
+
     async def on_voice_state_update(self, data: Any) -> None:
         guild, channel = self.guild, self.channel
         # discord.py 2.7.1 leaves this set after its own reconnect, and then misreads a 4014 close
@@ -103,6 +128,14 @@ class AmyVoiceClient(discord.VoiceClient):
         await super().on_voice_state_update(data)
         if guild.voice_client is not self:
             self.client.dispatch("voice_kicked", channel)
+
+
+async def reconnect_settled(guild: discord.Guild) -> bool:
+    vc = guild.voice_client
+    while (isinstance(vc, AmyVoiceClient) and vc is guild.voice_client
+           and not vc.is_connected() and not vc.given_up):
+        await asyncio.sleep(RECONNECT_POLL)
+    return not (isinstance(vc, AmyVoiceClient) and vc.given_up)
 
 
 async def connect_to(channel: VocalChannel) -> discord.VoiceClient:
@@ -159,7 +192,7 @@ async def leave_voice(
     on_cleanup: Optional[Callable[[int], None]] = None,
 ) -> Optional[str]:
     vc = get_voice_client(guild)
-    channel = active_channel(vc)
+    channel = joined_channel(vc)
     if vc is None or channel is None:
         if on_cleanup is not None:
             on_cleanup(guild.id)
@@ -167,7 +200,7 @@ async def leave_voice(
 
     name = channel.name
     made_by_amy = manager.is_bot_created(channel.id)
-    await vc.disconnect(force=False)
+    await vc.disconnect(force=True)
 
     if on_cleanup is not None:
         on_cleanup(guild.id)

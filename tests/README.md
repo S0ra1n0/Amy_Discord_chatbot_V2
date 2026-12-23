@@ -97,6 +97,7 @@ Several were written *after* a bug reached the running bot, and now stop it recu
 - `test_security.py` — `/play` could once probe any file on the host, including `.env`
 - `test_security.py` — `/play` handed any link to yt-dlp, which would open whatever address it named. Only YouTube and SoundCloud links are looked up now; the check runs a local server that must never be asked, and pins that plain text is always a YouTube search
 - `test_commands_audit.py` — `/dice 6 1000000000` froze the entire bot for minutes
+- `test_voice_cmds.py` — a dropped voice connection could empty the queue (a `/skip` meanwhile, or a reconnect whose first attempt failed), and one that never came back left Amy stuck in the channel until a restart. Run with discord.py's real voice client and player on a fake gateway
 - `test_queue_mgmt.py` — `/skip` silently did nothing under `loop track`
 - `test_ui.py` — a long track title exceeded Discord's limit and rejected the whole message
 - `test_security.py` — a local track restored from the saved queue played its stored path without re-checking `MUSIC_DIR`, so unsetting `MUSIC_DIR` didn't stop it. The sandbox is now re-checked at play time.
