@@ -273,6 +273,13 @@ def is_link(query: str) -> bool:
     return query.strip().lower().startswith(("http://", "https://"))
 
 
+def lookup_text(query: str) -> str:
+    if not is_link(query):
+        return "ytsearch:" + query
+    parts = urllib.parse.urlsplit(query.strip())
+    return parts._replace(netloc=parts.netloc.lower()).geturl()
+
+
 def is_playlist_url(query: str) -> bool:
     try:
         parsed = urllib.parse.urlparse(query.strip())
@@ -306,7 +313,7 @@ def _ytdl_extract(query: str) -> Dict[str, Any]:
     import yt_dlp
 
     with yt_dlp.YoutubeDL(YTDL_OPTIONS) as ydl:
-        raw = ydl.extract_info(query.strip() if is_link(query) else "ytsearch:" + query, download=False)
+        raw = ydl.extract_info(lookup_text(query), download=False)
     if raw is None:
         raise ValueError("no result")
     info: Dict[str, Any] = dict(raw)
@@ -348,7 +355,7 @@ async def resolve_playlist(
     requester_id: Optional[int] = None,
 ) -> Tuple[str, List[Track], int]:
     loop = asyncio.get_running_loop()
-    info = await loop.run_in_executor(None, _ytdl_extract_flat, url)
+    info = await loop.run_in_executor(None, _ytdl_extract_flat, lookup_text(url))
 
     raw_entries = info.get("entries") or []
     usable = []

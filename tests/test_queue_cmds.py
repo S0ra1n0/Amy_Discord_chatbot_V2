@@ -798,7 +798,7 @@ try:
     amy.music.resolve_metadata = _refuse
     p, it = setup(USER, "userA", [])
     check("/play with a refused link says which links work",
-          "only play YouTube and SoundCloud links" in slash("play", it, "https://example.com/a.mp3"))
+          "Only public YouTube and SoundCloud links work" in slash("play", it, "https://example.com/a.mp3"))
     p, it = setup(USER, "userA", [])
     check("/play with an unknown song says it found nothing",
           "couldn't find anything for `no such song`" in slash("play", it, "no such song"))

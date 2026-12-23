@@ -1190,8 +1190,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **`/play` opens YouTube and SoundCloud links only.** `YTDL_OPTIONS["allowed_extractors"]` lists
   them, for playlists too. yt-dlp's generic extractor would fetch any address, including this
   computer's and the home network's; some named ones accept a host inside a `scheme:host:id` text.
-  The generic one also turned plain text into a search, so `_ytdl_extract` adds `ytsearch:` itself to
-  whatever isn't an http(s) link.
+  The generic one also turned plain text into a search, so `lookup_text` adds `ytsearch:` itself to
+  whatever isn't an http(s) link. It also lowercases the scheme and host: yt-dlp's site patterns
+  are case-sensitive.
 - **Local file playback is sandboxed to `MUSIC_DIR`** and off by default; otherwise any member
   could probe host files through `/play`. Don't loosen `resolve_local_path`: it resolves `..`
   and symlinks (`realpath`) before the containment check. Local tracks are

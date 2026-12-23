@@ -75,29 +75,6 @@ shutil.rmtree(sibling, ignore_errors=True)
 # MUSIC_DIR had since been unset or moved, the stored absolute path still played - the
 # check only happened when the track was first queued.
 print()
-print("=== local tracks are re-checked at play time ===")
-_play_dir = tempfile.mkdtemp(prefix="amy_play_")
-_song = os.path.join(_play_dir, "song.mp3")
-open(_song, "wb").close()
-os.environ["MUSIC_DIR"] = _play_dir
-_inside = music.Track(title="song.mp3", query=os.path.realpath(_song), is_local=True)
-check("a track inside MUSIC_DIR still plays",
-      asyncio.run(music.resolve_stream_url(_inside)) == os.path.realpath(_song))
-_forged = music.Track(title=".env", query=os.path.join(PROJ, ".env"), is_local=True)
-try:
-    asyncio.run(music.resolve_stream_url(_forged))
-    check("a stored path outside MUSIC_DIR is refused", False)
-except Exception:
-    check("a stored path outside MUSIC_DIR is refused", True)
-os.environ.pop("MUSIC_DIR", None)
-try:
-    asyncio.run(music.resolve_stream_url(_inside))
-    check("with MUSIC_DIR unset, a previously valid local track is refused", False)
-except Exception:
-    check("with MUSIC_DIR unset, a previously valid local track is refused", True)
-
-# --- review M10: nothing Amy sends may ping @everyone, a role, or an arbitrary user ---
-print()
 print("=== /play opens YouTube and SoundCloud links only ===")
 import http.server
 import threading
@@ -149,13 +126,13 @@ _real_extract = yt_dlp.YoutubeDL.extract_info
 yt_dlp.YoutubeDL.extract_info = lambda self, url, **kw: _asked.append(url) or {"title": "t"}
 try:
     for _q in ("never gonna give you up", "peertube:127.0.0.1:abc", "file:///c:/x",
-               "https://youtu.be/dQw4w9WgXcQ", " HTTPS://youtu.be/dQw4w9WgXcQ "):
+               "https://youtu.be/dQw4w9WgXcQ", " Https://YouTu.be/dQw4w9WgXcQ "):
         asyncio.run(music.resolve_metadata(_q, "tester"))
 finally:
     yt_dlp.YoutubeDL.extract_info = _real_extract
 check("anything that isn't a web link is a YouTube search, never a yt-dlp scheme",
       _asked == ["ytsearch:never gonna give you up", "ytsearch:peertube:127.0.0.1:abc",
-                 "ytsearch:file:///c:/x", "https://youtu.be/dQw4w9WgXcQ", "HTTPS://youtu.be/dQw4w9WgXcQ"], _asked)
+                 "ytsearch:file:///c:/x", "https://youtu.be/dQw4w9WgXcQ", "https://youtu.be/dQw4w9WgXcQ"], _asked)
 
 for _name, _options in (("one track", music.YTDL_OPTIONS), ("playlist", music.YTDL_FLAT_OPTIONS)):
     with yt_dlp.YoutubeDL(_options) as _ydl:
@@ -173,6 +150,29 @@ for _name, _options in (("one track", music.YTDL_OPTIONS), ("playlist", music.YT
         check("%s lookup: nothing else is" % _name, not any(map(_known, _unwanted)),
               [u for u in _unwanted if _known(u)])
 
+print()
+print("=== local tracks are re-checked at play time ===")
+_play_dir = tempfile.mkdtemp(prefix="amy_play_")
+_song = os.path.join(_play_dir, "song.mp3")
+open(_song, "wb").close()
+os.environ["MUSIC_DIR"] = _play_dir
+_inside = music.Track(title="song.mp3", query=os.path.realpath(_song), is_local=True)
+check("a track inside MUSIC_DIR still plays",
+      asyncio.run(music.resolve_stream_url(_inside)) == os.path.realpath(_song))
+_forged = music.Track(title=".env", query=os.path.join(PROJ, ".env"), is_local=True)
+try:
+    asyncio.run(music.resolve_stream_url(_forged))
+    check("a stored path outside MUSIC_DIR is refused", False)
+except Exception:
+    check("a stored path outside MUSIC_DIR is refused", True)
+os.environ.pop("MUSIC_DIR", None)
+try:
+    asyncio.run(music.resolve_stream_url(_inside))
+    check("with MUSIC_DIR unset, a previously valid local track is refused", False)
+except Exception:
+    check("with MUSIC_DIR unset, a previously valid local track is refused", True)
+
+# --- review M10: nothing Amy sends may ping @everyone, a role, or an arbitrary user ---
 # discord.py sends no mention restriction unless the client sets one, and Discord then
 # parses everything. Amy repeats text she doesn't control - model replies, which can be
 # steered by fetched web pages or simply by asking; YouTube titles in "Loading **...**" -

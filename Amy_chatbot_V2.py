@@ -2127,7 +2127,7 @@ async def look_up_and_queue(ctx: MusicContext, query: str) -> MusicResult:
     except Exception as e:      # command boundary: the user always gets an answer
         logs.log_failure("Could not resolve query", e, music.lookup_errors())
         if music.is_link(query):
-            problem = " I couldn't open that link. I can only play YouTube and SoundCloud links."
+            problem = " I couldn't open that link. Only public YouTube and SoundCloud links work."
         else:
             problem = " I couldn't find anything for `" + shown + "`."
         await status_msg.edit(content=DENY + problem)
