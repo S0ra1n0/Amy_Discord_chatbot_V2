@@ -1,6 +1,3 @@
-# Amy_chatbot_V2.py
-
-#-------Import Libraries----------
 import os
 import re
 import time
@@ -42,7 +39,6 @@ from models import ModelManager
 import speech
 import elevenlabs_tts
 import voicelines
-# Re-exported so the rest of this file - and tests reaching in as amy.<name> - keep working.
 from llm import (  # noqa: F401
     _REASONING_OPENERS,
     build_system_prompt,
@@ -71,34 +67,24 @@ from llm import (  # noqa: F401
 )
 import ui
 from ui import Reply
-#----------------------------------
 
-#----Utility Functions------
-MAX_DICE_SIDES: int = 1000     # Guard rails for /dice - the roll runs on the
-MAX_DICE_AMOUNT: int = 100     # event loop, so an unbounded amount freezes the bot
+MAX_DICE_SIDES: int = 1000
+MAX_DICE_AMOUNT: int = 100
 MAX_DISCORD_LEN: int = 2000
-#--------------------------------------
 
-#----Setup Discord Bot and Ollama Model------
-# Snapshot first: python-dotenv never overrides a variable that already exists, so a
-# setting defined both system-wide and in .env silently takes the system value. Report any.
 _env_before_dotenv = dict(os.environ)
 load_dotenv()
-# Console as it always looked, plus a rotating file (logs.py). Set up before anything
-# below can warn. AMY_LOG_FILE blank turns the file off; the tests point it at a temp file.
 log = logging.getLogger("amy")
 _log_problem = logs.setup_logging(os.getenv("AMY_LOG_FILE", "amy.log").strip())
 if _log_problem:
     log.warning(_log_problem)
 for _name in config.shadowed_settings(_env_before_dotenv, dotenv_values()):
-    # Names only - the values may be secrets.
     log.warning(f"{_name} is set both in your system environment and in .env, "
                 f"with different values. The system value wins; the .env line is ignored.")
 del _env_before_dotenv
 
 
 def _setting(parsed):
-    """Unpack a config.parse_* result, logging the problem if the raw value was unusable."""
     value, problem = parsed
     if problem:
         log.warning(problem)
@@ -109,39 +95,20 @@ discord_token = os.getenv("DISCORD_TOKEN")
 ADMIN_ROLE_NAME: str = os.getenv("ADMIN_ROLE_NAME", "Admin")
 DB_PRUNE_DAYS: int = _setting(config.parse_int("DB_PRUNE_DAYS", os.getenv("DB_PRUNE_DAYS"),
                                                 default=30, minimum=1))
-# Guild-scoped command sync is instant; global sync can take an hour to appear.
-# How the model's reasoning phase is handled. This is NOT one-size-fits-all - the right
-# answer differs per model, which is why it can be overridden per model at runtime:
-#   "false" - send think=False. Correct for qwen3.5:2b (2.3s and a clean answer).
-#   "auto"  - send nothing and let Ollama decide. Reasoning then arrives in a separate
-#             `thinking` field that never reaches Discord. Correct for qwen3:4b, where
-#             think=False makes it dump 3,800 characters of reasoning into the reply.
-#   "true"  - force reasoning on. Rarely wanted: on qwen3.5:2b it burned the whole budget
-#             thinking and returned 0 characters of content (done_reason="length").
-# The default suits the default model; /model detects and records the right mode for others.
+
 _raw_think = os.getenv("OLLAMA_THINK")
 OLLAMA_THINK: str = normalise_think_mode(_raw_think, fallback="")
 if not OLLAMA_THINK:
     if _raw_think and _raw_think.strip():
         log.warning("OLLAMA_THINK isn't false, true or auto; using false.")
     OLLAMA_THINK = "false"
-# Web search is on by default. Turn it off if DuckDuckGo starts refusing requests -
-# it scrapes their HTML page, so it can break the way yt-dlp does.
-# An unrecognised word keeps search on and says so. It used to read as "off", so a typo
-# like WEB_SEARCH=ture silently disabled the feature.
+
 WEB_SEARCH: bool = _setting(config.parse_bool("WEB_SEARCH", os.getenv("WEB_SEARCH"),
                                               default=True))
-# Ollama unloads an idle model after ~5 minutes, and reloading it costs 4.3 seconds before
-# the first character appears - measured cold 4.31s vs warm 0.03s. For a bot that is used in
-# bursts that penalty lands on almost every conversation, so ask Ollama to keep the model
-# resident. The cost is real: the model holds its weights in memory (2.4 GB for qwen3.5:2b)
-# for this long after the last message. Set "0" to restore the old unload-immediately
-# behaviour, or a longer window like "2h" on a dedicated machine.
+
 OLLAMA_KEEP_ALIVE: Union[str, int] = _setting(config.parse_keep_alive("OLLAMA_KEEP_ALIVE",
                                                           os.getenv("OLLAMA_KEEP_ALIVE"), default="30m"))
-# Amy's voice in calls (speech.py). Off unless TTS=on: it needs `pip install -r
-# requirements-tts.txt` (about 1.2 GB) and `python speech.py download` first. With it off,
-# Kokoro and PyTorch are never imported.
+
 TTS: bool = _setting(config.parse_bool("TTS", os.getenv("TTS"), default=False))
 AMY_VOICE: speech.Recipe = _setting(speech.parse_voice_recipe(os.getenv("AMY_VOICE")))
 TTS_SPEED: float = _setting(config.parse_float("TTS_SPEED", os.getenv("TTS_SPEED"),
@@ -149,9 +116,7 @@ TTS_SPEED: float = _setting(config.parse_float("TTS_SPEED", os.getenv("TTS_SPEED
                                                maximum=2.0))
 TTS_THREADS: int = _setting(config.parse_int("TTS_THREADS", os.getenv("TTS_THREADS"),
                                              default=speech.DEFAULT_THREADS, minimum=1))
-# Which voice engine: kokoro (the default), piper or elevenlabs. Piper needs `pip install -r
-# requirements-piper.txt` and `python speech.py download-piper`; it is never imported unless
-# chosen here. TTS_SPEED and AMY_VOICE are Kokoro's; the PIPER_* settings are Piper's.
+
 TTS_ENGINE: str = _setting(speech.parse_engine(os.getenv("TTS_ENGINE")))
 PIPER_VOICE: str = _setting(speech.parse_piper_voice(os.getenv("PIPER_VOICE")))
 PIPER_LENGTH: float = _setting(config.parse_float("PIPER_LENGTH", os.getenv("PIPER_LENGTH"),
@@ -162,9 +127,7 @@ PIPER_PITCH: float = _setting(config.parse_float("PIPER_PITCH", os.getenv("PIPER
                                                  minimum=-4.0, maximum=4.0))
 PIPER_SOFT: bool = _setting(config.parse_bool("PIPER_SOFT", os.getenv("PIPER_SOFT"),
                                               default=True))
-# TTS_ENGINE=elevenlabs: an online voice (optional, costs credits). The key is a secret: it is
-# only held here and passed to the engine, never logged. Missing key or voice id = Amy uses the
-# fallback engine and says so once. Playback only - never training data (ARCHITECTURE.md).
+
 ELEVENLABS_API_KEY: str = (os.getenv("ELEVENLABS_API_KEY") or "").strip()
 ELEVENLABS_VOICE_ID: str = _setting(elevenlabs_tts.parse_voice_id(os.getenv("ELEVENLABS_VOICE_ID")))
 ELEVENLABS_MODEL: str = _setting(elevenlabs_tts.parse_model(os.getenv("ELEVENLABS_MODEL")))
@@ -174,33 +137,28 @@ ELEVENLABS_SETTINGS, _el_problems = elevenlabs_tts.parse_voice_settings(
     os.getenv("ELEVENLABS_SPEED"))
 for _problem in _el_problems:
     log.warning(_problem)
-# The optional Vietnamese voice: its own voice id, and (when it lives in another account or needs
-# another model) its own key and model. Blank key/model = the main ones. Same secrecy as above.
+
 (ELEVENLABS_VI_VOICE_ID, ELEVENLABS_VI_API_KEY, ELEVENLABS_VI_MODEL), _vi_problems = \
     elevenlabs_tts.parse_vi_settings(os.getenv("ELEVENLABS_VI_VOICE_ID"),
                                      os.getenv("ELEVENLABS_VI_API_KEY"),
                                      os.getenv("ELEVENLABS_VI_MODEL"))
 for _problem in _vi_problems:
     log.warning(_problem)
-# The Vietnamese voice's own stability / similarity / speed (never the main voice's). Blank = the
-# settings that voice was designed with.
+
 ELEVENLABS_VI_SETTINGS, _vi_set_problems = elevenlabs_tts.parse_voice_settings(
     os.getenv("ELEVENLABS_VI_STABILITY"), os.getenv("ELEVENLABS_VI_SIMILARITY"),
     os.getenv("ELEVENLABS_VI_SPEED"), prefix="ELEVENLABS_VI_")
 for _problem in _vi_set_problems:
     log.warning(_problem)
-# How loud the music stays while Amy speaks over it: 0.3 = 30%, 1.0 = not lowered at all.
+
 DUCK_LEVEL: float = _setting(config.parse_float("DUCK_LEVEL", os.getenv("DUCK_LEVEL"),
                                                 default=mixer.DEFAULT_DUCK, minimum=0.0,
                                                 maximum=1.0))
-# How loud Amy's voice is: 1.0 = full (normalised) level, 0.75 = 25% quieter.
+
 VOICE_LEVEL: float = _setting(config.parse_float("VOICE_LEVEL", os.getenv("VOICE_LEVEL"),
                                                  default=speech.DEFAULT_VOICE_LEVEL,
                                                  minimum=0.1, maximum=1.0))
-# How far back Amy remembers, and how much is replayed to the model each reply. The cap
-# itself lives in database.py because storage enforces it too; this is the single source of
-# truth for both. It is a speed knob as well as a memory one - every stored message is sent
-# on every reply, and prompt processing grew from 0.15s at 10 messages to 0.95s at 200.
+
 HISTORY_LIMIT: int = _setting(config.parse_int("HISTORY_LIMIT", os.getenv("HISTORY_LIMIT"),
                                                 default=DEFAULT_MAX_MESSAGES,
                                                 minimum=MIN_MAX_MESSAGES))
@@ -213,36 +171,18 @@ if not discord_token:
     exit(1)
 
 intents = discord.Intents.default()
+# discord.py: privileged intents must also be enabled in the Developer Portal, or login fails.
 intents.message_content = True
-# Privileged: must also be enabled in the Discord Developer Portal.
-# Needed so VoiceChannel.members resolves reliably (it looks up guild.get_member),
-# which is what empty-channel auto-disconnect depends on.
 intents.members = True
-# Privileged: must also be enabled in the Discord Developer Portal, or the bot won't start
-# (PrivilegedIntentsRequired). Needed for the online/idle/do-not-disturb status of the
-# members tagged in a chat message (llm.people_note).
 intents.presences = True
 
-# Nothing Amy sends may ping @everyone, @here, a role, or an arbitrary user. She repeats
-# text she doesn't control - model replies (steerable by fetched web pages, or by simply
-# asking her to), YouTube titles in "Loading **...**" - and without this discord.py sends
-# no restriction at all, so Discord parses every mention in it. Set client-wide so it
-# covers channel messages, their streamed edits, and slash-command follow-ups alike.
-# Replies still notify the person replied to, as they always have.
 NO_MASS_PINGS = discord.AllowedMentions(everyone=False, users=False, roles=False,
                                         replied_user=True)
 bot = discord.Client(intents=intents, allowed_mentions=NO_MASS_PINGS)
 
-# The model Amy talks with. Set OLLAMA_MODEL in .env to change it without editing source.
-# This is the fallback: the value actually used is restored from saved settings below, and
-# comes back to this if nothing was saved or the saved model is no longer installed.
 DEFAULT_MODEL: str = _setting(config.parse_model_name("OLLAMA_MODEL", os.getenv("OLLAMA_MODEL"),
                                                       default="qwen3.5:2b"))
-# Concrete habits rather than adjectives: small models follow "end when the answer is done"
-# far better than "be concise". It claims only what chat can really do (web search comes
-# from build_system_prompt) - the old "execute commands" and "manage reminders" lines made
-# her promise actions nothing performs. Keep the "Remember: You are here" line: the
-# knowledge block is inserted just before it.
+
 BASE_SYSTEM_PROMPT = '''You are Amy, a personal assistant with the manner of a composed, discreet professional secretary.
 
 Manner:
@@ -272,50 +212,32 @@ Remember: You are here to make your master's life easier, more organized, and mo
 
 
 system_prompt = build_system_prompt(BASE_SYSTEM_PROMPT, WEB_SEARCH)
-#----------------------------------------------
 
-#----Database------
-# Where conversation memory, settings and the saved queue live. Overridable so a second
-# instance - or the test suite - can use its own file. The tests set this before importing
-# the bot: settings are read from the database at import time, so swapping `db` afterwards
-# is too late, and the suite used to run against the operator's real file.
 DB_PATH: str = os.getenv("AMY_DB_PATH", "").strip() or "amy_memory.db"
 try:
     db = ConversationDB(DB_PATH, max_messages=HISTORY_LIMIT)
 except SchemaTooNewError as e:
-    # Written by a newer Amy (an older checkout is running). Refusing beats corrupting.
     log.error(f"The database (AMY_DB_PATH): {e}")
     exit(1)
-#----------------------------------------------
 
-#----Voice & Music------
 voice_manager = VoiceManager(db)
-# With TTS on, every player gets a speech queue and every track plays through a Mixer.
-# The hold callback is looked up at call time: it's defined further down.
+
 music_manager = MusicManager(speech=TTS, duck=DUCK_LEVEL,
                              on_hold_done=lambda gid: _on_hold_done(gid))
-#----------------------------------------------
 
-#----Bot State------
-# /toggle and /model are persisted. As plain globals they reset on every restart, so an
-# admin could switch to a bigger model, restart, and be silently back on the default - with
-# nothing but /status to reveal it. The saved model is verified against Ollama at startup
-# (ModelManager.verify_restored), because checking needs a network call this code can't make.
 model_manager = ModelManager(db, DEFAULT_MODEL, OLLAMA_THINK, OLLAMA_KEEP_ALIVE)
 bot_enabled: bool = db.get_bool_setting("bot_enabled", True)
-# /voice on|off (admins). Mutes her without unloading the engine, so turning it back on is
-# instant. Saved, like /toggle. Only matters when TTS=on loads the engine at all.
+
 voice_enabled: bool = db.get_bool_setting("voice_enabled", True)
-# /voice up_next on|off (admins): say "Up next, ..." when a song changes by itself, and
-# /autoplay on|off: when the queue runs out, play a song YouTube considers related. Both are
-# PER SERVER (database `guild_settings`; a server with no row inherits the old bot-wide row,
-# else on): read through autoplay_on / up_next_on below, never as globals.
+
+
 def autoplay_on(guild_id: int) -> bool:
     return db.guild_bool(guild_id, config.AUTOPLAY_KEY, True)
 
 
 def up_next_on(guild_id: int) -> bool:
     return db.guild_bool(guild_id, config.UP_NEXT_KEY, True)
+
 
 if model_manager.current != DEFAULT_MODEL:
     log.info(f"Restored saved model: {model_manager.current}")
@@ -324,8 +246,8 @@ if not bot_enabled:
 if TTS and not voice_enabled:
     log.info("Restored saved state: voice is OFF (use /voice on to enable)")
 
+
 def describe_voice() -> str:
-    """The active engine's voice and settings, in one line (the log and /voice)."""
     if TTS_ENGINE == "elevenlabs":
         return elevenlabs_tts.format_elevenlabs(
             ELEVENLABS_MODEL, ELEVENLABS_FALLBACK,
@@ -339,7 +261,6 @@ def describe_voice() -> str:
 
 
 def make_local_engine(name: str) -> speech.SpeechEngine:
-    """Piper or Kokoro, unloaded. Constructing one imports nothing heavy; load() does."""
     if name == "piper":
         return speech.PiperEngine(PIPER_VOICE, length=PIPER_LENGTH, pitch=PIPER_PITCH,
                                   soft=PIPER_SOFT, threads=TTS_THREADS,
@@ -348,7 +269,6 @@ def make_local_engine(name: str) -> speech.SpeechEngine:
 
 
 def make_engine() -> speech.SpeechEngine:
-    """The engine TTS_ENGINE names. ElevenLabs builds its fallback only when first needed."""
     if TTS_ENGINE == "elevenlabs":
         if ELEVENLABS_VI_SETTINGS and not ELEVENLABS_VI_VOICE_ID:
             log.warning("ELEVENLABS_VI_STABILITY/_SIMILARITY/_SPEED are set but ELEVENLABS_VI_VOICE_ID is not: "
@@ -369,19 +289,15 @@ def make_engine() -> speech.SpeechEngine:
     return make_local_engine(TTS_ENGINE)
 
 
-# Loaded in the background from on_ready, never here: a cold load takes seconds.
 speaker: Optional[speech.Speaker] = (
     speech.Speaker(make_engine(), level=VOICE_LEVEL) if TTS else None)
 if speaker is not None:
     log.info(f"Voice on: {describe_voice()} - loading after login")
-#----------------------------------------------
 
-#----Slash Command Tree------
 tree = app_commands.CommandTree(bot)
 
 
 async def deny(interaction: discord.Interaction, message: str) -> None:
-    """Refuse a command privately, so permission errors don't clutter the channel."""
     embed = ui.error_embed(message)
     if interaction.response.is_done():
         await interaction.followup.send(embed=embed, ephemeral=True)
@@ -390,12 +306,6 @@ async def deny(interaction: discord.Interaction, message: str) -> None:
 
 
 def admin_only():
-    """
-    Gate a slash command behind Amy's admin rule.
-
-    Discord's own permission checks can't express this: admin means server owner OR the
-    Administrator permission OR the configured role, so it reuses is_admin_member.
-    """
     async def predicate(interaction: discord.Interaction) -> bool:
         if is_admin_member(interaction.guild, interaction.user.id):
             return True
@@ -406,12 +316,6 @@ def admin_only():
 
 async def send_reply(interaction: discord.Interaction, result,
                      ephemeral: bool = False) -> None:
-    """
-    Deliver whatever a handler returned.
-
-    Handlers return a str, a ui.Reply, or "" when they already sent their own message.
-    Uses followup when the interaction was deferred, otherwise responds directly.
-    """
     if not result:
         return
 
@@ -427,26 +331,17 @@ async def send_reply(interaction: discord.Interaction, result,
             kwargs["ephemeral"] = True
         if (result.private and interaction.response.is_done()
                 and interaction.type == discord.InteractionType.application_command):
-            # A deferred command's first follow-up takes over the PUBLIC "thinking" message and
-            # its visibility, so a private refusal would show to everyone. Drop that message
-            # first; the follow-up is then a new, truly ephemeral one. This assumes the original
-            # response is still that deferred "thinking" message: a handler must never return a
-            # private refusal after sending its own first follow-up (it would delete that).
-            # Only for a slash command: a button's original response is the message carrying
-            # the buttons (the now-playing card), which must never be deleted; there an
-            # already-answered click just gets the ephemeral follow-up.
+            # Discord: a deferred command's first follow-up takes over the public thinking message and its visibility.
             try:
                 await interaction.delete_original_response()
             except discord.HTTPException:
-                pass    # best effort (NotFound is one): the refusal is still sent below
+                pass
         if interaction.response.is_done():
             await interaction.followup.send(**kwargs)
         else:
             await interaction.response.send_message(**kwargs)
         return
 
-    # Plain text: split at a word boundary rather than truncating. Discord rejects a
-    # message over 2000 characters outright, so a growing /help would start erroring.
     remaining = result
     while remaining:
         idx = find_split_index(remaining, MAX_DISCORD_LEN)
@@ -455,21 +350,13 @@ async def send_reply(interaction: discord.Interaction, result,
             await interaction.followup.send(chunk, ephemeral=ephemeral)
         else:
             await interaction.response.send_message(chunk, ephemeral=ephemeral)
-#--------------------------------------
 
-#----Admin Helper------
+
 def is_admin_member(guild: Optional[discord.Guild], user_id: int) -> bool:
-    """
-    True if the user owns the guild, has Administrator, or holds the admin role.
-
-    Takes ids rather than a Message so both text commands and button interactions can
-    share one definition of "admin".
-    """
     if guild is None:
         return False
     if guild.owner_id == user_id:
         return True
-    # Resolve to Member for roles/permissions (the cache may not hold every user)
     member = guild.get_member(user_id)
     if member is None:
         return False
@@ -479,27 +366,21 @@ def is_admin_member(guild: Optional[discord.Guild], user_id: int) -> bool:
 
 
 def is_admin(msg: discord.Message) -> bool:
-    """Admin check for a text command."""
     return is_admin_member(msg.guild, msg.author.id)
-#----------------------------------------------
 
-#----Rate Limiting------
+
 rate_limit_store: Dict[int, List[float]] = defaultdict(list)
 RATE_LIMIT_MAX: int = 5
-RATE_LIMIT_WINDOW: int = 3600  # 1 hour in seconds
+RATE_LIMIT_WINDOW: int = 3600
 
-# Voice commands get their own, much shorter window so /join can't be used to make Amy flap
 voice_cmd_store: Dict[int, List[float]] = defaultdict(list)
 VOICE_CMD_MAX: int = 3
-VOICE_CMD_WINDOW: int = 60  # 1 minute in seconds
+VOICE_CMD_WINDOW: int = 60
+
 
 def _sliding_window_check(
     store: Dict[int, List[float]], user_id: int, max_calls: int, window: int
 ) -> Tuple[bool, int]:
-    """
-    Shared sliding-window limiter.
-    Returns (allowed, seconds_until_reset), pruning timestamps outside the window first.
-    """
     now = time.time()
     store[user_id] = [t for t in store[user_id] if now - t < window]
     if len(store[user_id]) >= max_calls:
@@ -508,31 +389,24 @@ def _sliding_window_check(
     store[user_id].append(now)
     return True, 0
 
+
 def check_rate_limit(user_id: int) -> Tuple[bool, int]:
-    """Chat message limiter."""
     return _sliding_window_check(rate_limit_store, user_id, RATE_LIMIT_MAX, RATE_LIMIT_WINDOW)
 
+
 def check_voice_cooldown(user_id: int) -> Tuple[bool, int]:
-    """Voice command limiter."""
     return _sliding_window_check(voice_cmd_store, user_id, VOICE_CMD_MAX, VOICE_CMD_WINDOW)
 
+
 def get_rate_limited_count() -> int:
-    """Return how many users are currently at or over the rate limit."""
     now = time.time()
     return sum(
         1 for timestamps in rate_limit_store.values()
         if len([t for t in timestamps if now - t < RATE_LIMIT_WINDOW]) >= RATE_LIMIT_MAX
     )
-#----------------------------------------------
 
-#----Auto-Prune Old Messages------
+
 def prune_rate_limit_stores() -> int:
-    """
-    Drop users whose rate-limit windows have fully expired.
-
-    The sliding-window check trims each user's timestamps but never removes the entry
-    itself, so without this every user who ever spoke keeps a dict slot forever.
-    """
     now = time.time()
     removed = 0
     for store, window in ((rate_limit_store, RATE_LIMIT_WINDOW),
@@ -556,25 +430,16 @@ async def prune_old_messages_task() -> None:
         log.info(f"Dropped {dropped} expired rate-limit entr(ies)")
 
 
-#----Queue Persistence------
-# The queue only ever lived in memory, so restarting Amy threw away whatever was lined up -
-# including a 50-track playlist someone had just added. A snapshot is taken periodically and
-# at every track change, and restored on startup.
-SNAPSHOT_INTERVAL: int = 20   # seconds; also the worst-case drift of the saved position
+SNAPSHOT_INTERVAL: int = 20
 
 
 def snapshot_player(guild_id: int) -> None:
-    """
-    Save one guild's queue and player state. Never raises - persistence is a convenience,
-    and a database problem must not interrupt playback.
-    """
     try:
         player = music_manager.player_for(guild_id)
         guild = bot.get_guild(guild_id)
         vc = voice.get_voice_client(guild) if guild else None
         channel = voice.active_channel(vc)
 
-        # Slot 0 is the track playing right now, so a restore knows where to pick up.
         tracks = []
         if player.current is not None:
             tracks.append(music.track_to_dict(player.current))
@@ -591,24 +456,14 @@ def snapshot_player(guild_id: int) -> None:
             volume=player.volume,
             voice_channel_id=channel.id if channel else None,
             text_channel_id=player.text_channel_id,
-            # Only meaningful when there is a current track occupying slot 0
             resume_position=player.position() if player.current is not None else 0.0,
         )
-    except Exception:       # best effort: a failed save must not stop playback or the 20 s tick
+    except Exception:       # boundary: a failed save must not stop playback or the snapshot tick
         log.warning(f"Could not save the queue for guild {guild_id}", exc_info=True)
 
 
 @tasks.loop(seconds=SNAPSHOT_INTERVAL)
 async def snapshot_queues_task() -> None:
-    """
-    Keep every active guild's snapshot fresh, including the playback position.
-
-    Skips a player whose lock is held. advance_playback pops the next track into a local
-    and spends seconds resolving it while player.current still holds the finished one; a
-    snapshot taken then saved neither, so a crash in that window lost the next track. Once
-    the change completes, advance_playback snapshots it itself. The same goes for the lock-free
-    autoplay lookup (`autoplay_lookup` set): `current` is still the ended song then.
-    """
     for guild_id, player in list(music_manager.players.items()):
         if player.lock.locked() or player.autoplay_lookup is not None:
             continue
@@ -616,18 +471,6 @@ async def snapshot_queues_task() -> None:
 
 
 async def restore_player(guild: discord.Guild) -> bool:
-    """
-    Put a saved queue back for one guild. Returns True if anything was restored.
-
-    Amy rejoins and resumes only when people are still sitting in the voice channel she was
-    in. Coming back from a restart to an empty channel and playing music to nobody would be
-    worse than waiting - so in that case the queue is restored silently, and the next /play
-    or /join starts it (from where it stopped, the same as a resume would).
-
-    A player that is already in use always wins: the snapshot is dropped and nothing is
-    touched. Restore runs while on_ready is still syncing commands, so a /play can get in
-    first - and applying a stale snapshot on top used to replace the live queue outright.
-    """
     state = db.load_player_state(guild.id)
     if not state:
         return False
@@ -641,8 +484,6 @@ async def restore_player(guild: discord.Guild) -> bool:
     player_active = (player.current is not None or bool(player.queue)
                      or voice.active_channel(voice.get_voice_client(guild)) is not None)
 
-    # The decision itself lives in voice.py, free of Discord objects, so every branch can
-    # be covered offline - this one only runs at startup and is otherwise awkward to reach.
     action = voice.decide_restore_action(
         restorable_tracks=len(tracks),
         channel_found=channel is not None,
@@ -656,14 +497,13 @@ async def restore_player(guild: discord.Guild) -> bool:
         db.clear_player_state(guild.id)
         return False
 
-    player.queue.clear()                        # empty by construction; NOTHING covers live
-    player.queue.extend(tracks)                 # slot 0 replays from the front
+    player.queue.clear()
+    player.queue.extend(tracks)
     player.loop_mode = music.loop_mode_from(state["loop_mode"])
     player.volume = state["volume"]
     player.text_channel_id = state["text_channel_id"]
-    # Kept for whichever starts it - an immediate resume below, or a later /play or /join
     player.resume_position = max(0.0, float(state["resume_position"]))
-    db.clear_player_state(guild.id)             # consumed; the snapshot task rewrites it
+    db.clear_player_state(guild.id)
     log.info(f"Restored {len(tracks)} track(s) for guild {guild.id}")
 
     if action is voice.RestoreAction.QUEUE_ONLY:
@@ -671,9 +511,7 @@ async def restore_player(guild: discord.Guild) -> bool:
         log.info(f"{where} - queue restored but not resumed")
         return True
 
-    assert channel is not None                  # RESUME implies a channel with people in it
-    # Same lock /play and /join connect under, re-checked inside, so a command that connects
-    # while this is waiting doesn't race it into a second connect.
+    assert channel is not None
     async with voice_manager.lock_for(guild.id):
         if voice.active_channel(voice.get_voice_client(guild)) is None:
             try:
@@ -683,29 +521,24 @@ async def restore_player(guild: discord.Guild) -> bool:
                             logging.WARNING)
                 return True
 
-    await advance_playback(guild)               # no-op if a command already started playback
+    await advance_playback(guild)
     log.info(f"Resumed playback in {channel.name}")
     return True
 
 
-# Restoring is a once-per-process event. discord.py fires on_ready again whenever a RESUME
-# fails, and by then the snapshot holds the track that is currently playing - restoring
-# again would queue it a second time and revert any edits made in the last 20 seconds.
 _queues_restored: bool = False
 
 
 async def restore_saved_queues() -> int:
-    """Restore every saved queue, once per process. Returns how many guilds were restored."""
     global _queues_restored
     if _queues_restored:
         return 0
-    _queues_restored = True                     # set first, so an overlapping READY can't
-                                                # start a second pass while this one runs
+    _queues_restored = True
     restored = 0
     for saved_id in db.saved_guild_ids():
         saved_guild = bot.get_guild(saved_id)
         if saved_guild is None:
-            db.clear_player_state(saved_id)     # she is no longer in that server
+            db.clear_player_state(saved_id)
             continue
         try:
             if await restore_player(saved_guild):
@@ -716,12 +549,6 @@ async def restore_saved_queues() -> int:
 
 
 async def start_waiting_queue(guild: discord.Guild) -> int:
-    """
-    If tracks are queued but nothing is playing, start them. Returns how many were waiting.
-
-    This is how a quietly restored queue gets picked up when someone joins: the docs always
-    said /join would do it, but /join only connected and went silent.
-    """
     player = music_manager.player_for(guild.id)
     vc = voice.get_voice_client(guild)
     if player.current is not None or not player.queue:
@@ -734,18 +561,12 @@ async def start_waiting_queue(guild: discord.Guild) -> int:
 
 
 def cleanup_guild_music(guild_id: int) -> None:
-    """
-    Forget all playback state for a guild that Amy has left - in memory and on disk.
-
-    music_manager.cleanup alone left the saved snapshot in place until the next 20-second
-    tick, so a restart inside that window rejoined the channel she had been told to leave.
-    """
     music_manager.cleanup(guild_id)
     try:
         db.clear_player_state(guild_id)
-    except Exception:                           # never let persistence break leaving voice
+    except Exception:       # boundary: persistence must not break leaving voice
         log.warning(f"Could not clear the saved queue for {guild_id}", exc_info=True)
-#----------------------------------------------
+
 
 #----Streaming Chat------
 STREAM_EDIT_INTERVAL: float = 1.5  # Seconds between Discord message edits during streaming

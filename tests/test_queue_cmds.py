@@ -289,6 +289,27 @@ try:
           list(amy.music_manager.player_for(4402).queue) == [],
           [t.title for t in amy.music_manager.player_for(4402).queue])
 
+    amy._queues_restored = False
+    _snapshot(4402, ["third"])
+    _real_restore, _started = amy.restore_player, []
+
+    async def _slow_restore(guild):
+        _started.append(guild.id)
+        await asyncio.sleep(0)
+        return True
+
+    async def _overlapping_ready():
+        await asyncio.gather(amy.restore_saved_queues(), amy.restore_saved_queues())
+
+    amy.restore_player = _slow_restore
+    try:
+        asyncio.run(_overlapping_ready())
+    finally:
+        amy.restore_player = _real_restore
+        _safe_db.clear_player_state(4402)
+    check("M2: a second READY during a restore starts no second pass",
+          _started.count(4402) == 1, _started)
+
     # M3: /join must pick up a queue that is waiting with nothing playing. The docs promised
     # this; the code only connected and went quiet.
     _join_guild = {}

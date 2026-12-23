@@ -110,7 +110,8 @@ for tok in re.findall(r"`([^`\n]+)`", arch):
         last = part.split(".")[-1]
         if "_" in last or re.match(r"^[A-Z][a-z]+[A-Z]", last):
             named.add(last)
-gone = sorted(n for n in named if not re.search(r"\b%s\b" % re.escape(n), all_src))
+gone = sorted(n for n in named
+              if not re.search(r"\b%s%s" % (re.escape(n), r"\w" if re.search(r"[^_]_$", n) else r"\b"), all_src))
 check("every code name it mentions exists (%d checked)" % len(named), not gone,
       "no longer in the source: %s" % gone)
 check("the scan found names at all", len(named) > 50, "found %d" % len(named))
