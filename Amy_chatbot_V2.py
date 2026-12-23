@@ -926,7 +926,7 @@ async def chat_streaming(
     loop = asyncio.get_running_loop()
     state = llm.StreamState()
 
-    db.store_message(server_id, channel_id, "user", user_message)
+    question_id = db.store_message(server_id, channel_id, "user", user_message)
     # Only the most recent turns are replayed; the full conversation stays in the database.
     history = db.get_messages(server_id, channel_id, limit=HISTORY_LIMIT)
     messages = llm.build_chat_messages(system_with_time(system_prompt, datetime.now()), history, people_note)
@@ -945,7 +945,7 @@ async def chat_streaming(
         await consume_stream(loop, state, live, messages, offer_tools=False)
 
     if state.occurred:
-        db.pop_last_message(server_id, channel_id)
+        db.delete_message(question_id)
         await live.show_error()
         return None
 

@@ -239,8 +239,8 @@ class ConversationDB:
     def set_bool_setting(self, key: str, value: bool) -> None:
         self.set_setting(key, "true" if value else "false")
 
-    def store_message(self, server: Union[int, str], channel: int, role: str, content: str) -> None:
-        self.conn.execute(
+    def store_message(self, server: Union[int, str], channel: int, role: str, content: str) -> int:
+        cursor = self.conn.execute(
             "INSERT INTO messages (server, channel, role, content) VALUES (?, ?, ?, ?)",
             (str(server), str(channel), role, content)
         )
@@ -254,16 +254,11 @@ class ConversationDB:
             )
         """, (str(server), str(channel), self.max_messages))
         self.conn.commit()
+        assert cursor.lastrowid is not None
+        return cursor.lastrowid
 
-    def pop_last_message(self, server: Union[int, str], channel: int) -> None:
-        self.conn.execute("""
-            DELETE FROM messages WHERE id = (
-                SELECT id FROM messages
-                WHERE server = ? AND channel = ?
-                ORDER BY id DESC
-                LIMIT 1
-            )
-        """, (str(server), str(channel)))
+    def delete_message(self, message_id: int) -> None:
+        self.conn.execute("DELETE FROM messages WHERE id = ?", (message_id,))
         self.conn.commit()
 
     def get_messages(self, server: Union[int, str], channel: int,

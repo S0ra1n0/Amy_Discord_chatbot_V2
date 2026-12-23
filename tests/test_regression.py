@@ -879,6 +879,50 @@ assert _out is None and _m.edits[-1] == amy.CHAT_ERROR_MESSAGE, "FAIL connect er
 assert all(x["content"] != "lost question" for x in amy.db.get_messages("srv", 4344, limit=50)), \
     "FAIL error path must pop the stored question"
 
+import threading
+
+
+def _overlap(second_fails):
+    second_done = threading.Event()
+
+    def fake_chat(**kw):
+        if kw["messages"][-1]["content"] == "first question":
+            assert second_done.wait(20), "the second reply never finished"
+            raise _httpx.ConnectError("down")
+        if second_fails:
+            raise _httpx.ConnectError("down")
+        return iter([_chunk("second answer", "stop")])
+
+    async def second():
+        try:
+            return await amy.chat_streaming("second question", "srv", 4346, _Msg2())
+        finally:
+            second_done.set()
+
+    async def both():
+        return await _asyncio.gather(amy.chat_streaming("first question", "srv", 4346, _Msg2()), second())
+
+    amy.db.clear_channel("srv", 4346)
+    amy.db.store_message("srv", 4346, "user", "earlier question")
+    amy.db.store_message("srv", 4346, "assistant", "earlier answer")
+    saved = (amy.ollama.chat, amy.WEB_SEARCH)
+    amy.ollama.chat, amy.WEB_SEARCH = fake_chat, False
+    try:
+        replies = _asyncio.run(both())
+    finally:
+        amy.ollama.chat, amy.WEB_SEARCH = saved
+    return replies, [x["content"] for x in amy.db.get_messages("srv", 4346, limit=50)]
+
+
+_replies, _kept = _overlap(second_fails=False)
+assert _replies == [None, "second answer"], "FAIL overlap: %r" % (_replies,)
+assert _kept == ["earlier question", "earlier answer", "second question", "second answer"], \
+    "FAIL a failed reply must remove its own question only: %r" % _kept
+_replies, _kept = _overlap(second_fails=True)
+assert _replies == [None, None] and _kept == ["earlier question", "earlier answer"], \
+    "FAIL two failed replies must remove their two questions: %r %r" % (_replies, _kept)
+print("overlapping replies: OK (a failed one removes its own question only)")
+
 # ---- Closed event loop mid-reply (live 2026-12-05) -----------------------------------------
 # Amy stopped mid-reply: the streaming thread hit "Event loop is closed",
 # logged it as "Streaming error" with a traceback at ERROR, and its finally raised again. Now
@@ -1478,7 +1522,6 @@ for _i in (0, 1):
         "FAIL pass %d put the people note in the system message" % (_i + 1)
 print("people note: OK (named with status, per turn, not stored, kept in the tool round)")
 
-import threading
 _db_threads = []
 amy.db.conn.set_trace_callback(lambda sql: _db_threads.append(threading.current_thread()))
 try:

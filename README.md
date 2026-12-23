@@ -569,7 +569,7 @@ If you just want Amy quieter, prefer Discord's own per-user volume slider (right
 1. The bot connects to your Discord server using your bot token
 2. Commands come in as Discord slash commands (`/help`, `/play`, ...), not as message text
    - A message that tags Amy, replies to her, or is a DM is passed to Amy, who responds using the Ollama model (if the bot is enabled); other messages are ignored
-3. All conversations are saved to a local SQLite database (`amy_memory.db`) — history persists across restarts
+3. All conversations are saved to a local SQLite database (`amy_memory.db`) — history persists across restarts. If Ollama fails while answering, that question is taken out again, so it isn't answered later
 4. A background task runs every 24 hours and deletes conversation history older than `DB_PRUNE_DAYS` (default 30 days)
 5. Non-admin users are rate-limited to 5 chat messages per hour; excess messages receive a cooldown reply
 6. Chat responses stream token-by-token: Amy sends a "Thinking..." placeholder then edits it live as the model generates output. If you stop Amy while a reply is still being written, that reply is dropped quietly (since 2026-12-05; it used to log a "Streaming error ... Event loop is closed" traceback)

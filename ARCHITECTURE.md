@@ -532,9 +532,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   prompt processing. About 30 is the practical ceiling before the window squeezes the reply; past
   about 35 the oldest turns fall out silently. `get_messages` returns oldest first (with a limit,
   the newest rows, reversed), because the model reads the conversation in order.
-- When the Ollama stream fails, `chat_streaming` calls `pop_last_message` so the unanswered
-  question isn't replayed later. It removes the channel's newest row, which is that question
-  unless another message in the channel was stored meanwhile.
+- When the Ollama stream fails, `chat_streaming` deletes the question it stored, by the row id
+  `store_message` returned, so the unanswered question isn't replayed later. Never "the channel's
+  newest row": replies in one channel can overlap, and that row may be someone else's.
 - `/toggle` and `/model` persist in the `settings` table. They used to reset on restart.
   `get_bool_setting` parses a stored flag with `config.parse_bool`, as for `.env`, so an
   unrecognised value gives the caller's default. Reading it as False once turned Amy off.
