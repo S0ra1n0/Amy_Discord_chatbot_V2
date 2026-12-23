@@ -2126,7 +2126,11 @@ async def look_up_and_queue(ctx: MusicContext, query: str) -> MusicResult:
             query, requested_by=author, requester_id=ctx.user_id)
     except Exception as e:      # command boundary: the user always gets an answer
         logs.log_failure("Could not resolve query", e, music.lookup_errors())
-        await status_msg.edit(content=DENY + " I couldn't find anything for `" + shown + "`.")
+        if music.is_link(query):
+            problem = " I couldn't open that link. Only public YouTube and SoundCloud links work."
+        else:
+            problem = " I couldn't find anything for `" + shown + "`."
+        await status_msg.edit(content=DENY + problem)
         return ""
 
     _, refusal = await queue_after_lookup(ctx, [track])
@@ -2952,7 +2956,7 @@ async def slash_create(interaction: discord.Interaction, name: str = "") -> None
 
 
 @tree.command(name="play", description="Play a song, URL, or playlist")
-@app_commands.describe(query="Song name, YouTube/audio URL, playlist URL, or local file")
+@app_commands.describe(query="Song name, YouTube/SoundCloud URL, playlist URL, or local file")
 @app_commands.guild_only()
 async def slash_play(interaction: discord.Interaction, query: str) -> None:
     if not await voice_gate(interaction):
