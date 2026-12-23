@@ -276,6 +276,59 @@ check("released, the music carries on from exactly where it was held",
       m.read() == next_packet and music.reads == reads_before + 1, music.reads - reads_before)
 
 print()
+print("=== hold_music after a mixing failure: a paused song stays paused ===")
+records.clear()
+calls = []
+sq = mixer.SpeechQueue()
+music = FakeMusic(opus_packets(400, headers=False))
+m = mixer.Mixer(music, sq, on_hold_done=lambda: calls.append("done"))
+m._decoder = Boom()
+sq.add(voice(20))
+m.read()
+check("the mixing failure happened, and the song goes on unmixed", m._failed and m.read() and m.is_opus())
+sq.clear()
+sq.add(voice(60))
+m.hold_music = True
+reads_before = music.reads
+held = [(m.read(), m.is_opus()) for _ in range(6)]
+check("the music isn't read while held", music.reads == reads_before, music.reads - reads_before)
+check("the voice plays, then silence", [d for d, _ in held] == voice(60) + [mixer.SILENCE] * 3)
+check("...as PCM, not marked as the song's opus", not any(o for _, o in held))
+check("and the bot is told once that it can pause again", calls == ["done"], calls)
+m.hold_music = False
+next_packet = music.packets[0]
+check("released, the song carries on unmixed from where it was held",
+      m.read() == next_packet and m.is_opus() and music.reads == reads_before + 1)
+
+
+def broken_callback():
+    raise RuntimeError("callback exploded")
+
+
+records.clear()
+music = FakeMusic(opus_packets(400, headers=False))
+m = mixer.Mixer(music, mixer.SpeechQueue(), on_hold_done=broken_callback)
+m.hold_music = True
+held = [(m.read(), m.is_opus()) for _ in range(4)]
+check("a failure while held sends silence, not the paused song",
+      held == [(mixer.SILENCE, False)] * 4 and music.reads == 0, (music.reads, [len(d) for d, _ in held]))
+
+
+class BrokenQueue(mixer.SpeechQueue):
+    def pop_frame(self):
+        raise RuntimeError("queue exploded")
+
+
+records.clear()
+music = FakeMusic(opus_packets(400, headers=False))
+m = mixer.Mixer(music, BrokenQueue())
+m.hold_music = True
+held = [(m.read(), m.is_opus()) for _ in range(4)]
+check("a failure on every held read stays silent and is logged once",
+      held == [(mixer.SILENCE, False)] * 4 and music.reads == 0
+      and sum("mixing failed" in r for r in records) == 1, records)
+
+print()
 print("=== helpers ===")
 
 

@@ -316,10 +316,12 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   repeating fault would otherwise lose the packet read in each failed attempt and play
   every other one. **It returns `b""` only when music and speech are both finished**, except
   after a failure: the unmixed song ends when its music does, and a music source that also fails
-  the fallback read ends the track there. Speech queued meanwhile is not played by that Mixer; it
-  stays on the player until another Mixer is built (a restart of this song by `/seek`, `/replay`
-  or `/filter`, the next song's, or a speech-only one started by a later utterance after this one
-  ends).
+  the fallback read ends the track there. Speech queued meanwhile is not played over that song; it
+  stays on the player until the song is paused and speech arrives (a hold, below) or another Mixer
+  is built (a restart of this song by `/seek`, `/replay` or `/filter`, the next song's, or a
+  speech-only one started by a later utterance after this one ends). **A hold outranks a failure**:
+  `hold_music` still means the music isn't read, or a `/pause` that is confirmed aloud would let
+  the song play on. A failure during a hold sends silence.
 - **The first two packets of every passed-through song are Ogg headers** (`OpusHead`,
   `OpusTags`); decoding them raises `OpusError`, and the Mixer skips them. A song starting
   while Amy is mid-sentence used to be the trigger: unhandled, one `/skip` while she talked
