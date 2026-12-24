@@ -2057,7 +2057,7 @@ async def music_lyrics(ctx: MusicContext, song: str = "") -> MusicResult:
         duration = current.duration
         asked = current.title
     try:
-        found = await lyrics.find_lyrics(terms, duration)
+        found = await lyrics.find_lyrics(terms, duration, typed=bool(song))
     except lyrics.LyricsError as e:
         log.warning("Lyrics lookup failed for %r: %s", terms.shown, e)
         return _error("I couldn't reach the lyrics service just now. Try again in a moment.")

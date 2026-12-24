@@ -215,7 +215,17 @@ async def search_lrclib(params: Dict[str, str],
         raise LyricsError("%s: %s" % (type(e).__name__, e)) from e
 
 
-async def find_lyrics(terms: Terms, duration: Optional[float] = None) -> Optional[Found]:
+def same_title(rec: Dict[str, Any], terms: Terms) -> bool:
+    ours, artist = _fold_name(terms.title), _fold_name(str(rec.get("artistName") or ""))
+    track = _BRACKETED.sub("", str(rec.get("trackName") or ""))
+    whole, *parts = [_fold_name(_tidy(name)) for name in (track, *_DASH.split(track))]
+    songs, words = set(parts) - {artist}, " %s " % ours
+    return ours == whole or ours in songs or (
+        not terms.artist and " %s " % artist in words and any(" %s " % song in words for song in songs))
+
+
+async def find_lyrics(terms: Terms, duration: Optional[float] = None,
+                      typed: bool = False) -> Optional[Found]:
     attempts: List[Dict[str, str]] = []
     if terms.artist:
         attempts.append({"track_name": terms.title, "artist_name": terms.artist})
@@ -223,17 +233,16 @@ async def find_lyrics(terms: Terms, duration: Optional[float] = None) -> Optiona
     fallback: Optional[Found] = None
     for params in attempts:
         results = await search_lrclib(params)
-        if not duration:
-            found = choose_result(results)
-            if found is not None:
-                return found
-            continue
         free_text = "q" in params
-        candidates = [r for r in results if names_match(r, terms)] if free_text else results
-        found = choose_result(candidates, duration, strict=True)
+        named = [r for r in results if names_match(r, terms)] if free_text else results
+        trusted = typed or not (duration or free_text)
+        found = choose_result(results) if trusted else choose_result(named, duration, strict=True)
         if found is not None:
             return found
-        if fallback is None:
-            named = choose_result(candidates) if free_text and candidates else None
-            fallback = named or choose_result(results, duration)
+        if fallback is None and not free_text:
+            fallback = choose_result(results)
+        elif fallback is None:
+            fallback = (choose_result(named if terms.artist else [])
+                        or choose_result([r for r in results if same_title(r, terms)], duration)
+                        or choose_result(results, duration, strict=True))
     return fallback
