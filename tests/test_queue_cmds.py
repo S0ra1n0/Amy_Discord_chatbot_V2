@@ -813,7 +813,14 @@ try:
     check("a full-volume song is rebuilt where it is, at the new volume",
           _vol_loads == [("Loud", 0.4, 50)] and isinstance(vc.source, _discord.PCMVolumeTransformer)
           and "Volume set to **40%**." in out, (_vol_loads, vc.source, out))
+    _cards, _real_card = [], amy.refresh_now_playing
+
+    async def _card(guild, stopped=False, paused=False):
+        _cards.append((round(p.volume * 100), stopped, paused))
+    amy.refresh_now_playing = _card
     out = slash("volume", Interaction(it.user, it.guild), 70)
+    amy.refresh_now_playing = _real_card
+    check("the now-playing card shows the new volume", _cards == [(70, False, False)], _cards)
     check("the next change needs no rebuild", len(_vol_loads) == 1 and vc.source.volume == 0.7, (_vol_loads, out))
     out = slash("volume", Interaction(it.user, it.guild), 100)
     check("back to 100% needs none either", len(_vol_loads) == 1 and vc.source.volume == 1.0, (_vol_loads, out))
@@ -931,6 +938,16 @@ try:
     p, it = setup(USER, "userA", [])
     check("/play with a refused link says which links work",
           "Only public YouTube and SoundCloud links work" in slash("play", it, "https://example.com/a.mp3"))
+
+    async def _dead_video(query, requested_by="?", requester_id=None):
+        raise ValueError("[youtube] aaaaaaaaaaa: This video is unavailable")
+
+    amy.music.resolve_metadata = _dead_video
+    p, it = setup(USER, "userA", [])
+    out = slash("play", it, "https://youtu.be/aaaaaaaaaaa")
+    check("/play with a YouTube link YouTube refuses doesn't blame the kind of link",
+          "it may be private or removed" in out and "Only public" not in out, out)
+    amy.music.resolve_metadata = _refuse
     p, it = setup(USER, "userA", [])
     check("/play with an unknown song says it found nothing",
           "couldn't find anything for `no such song`" in slash("play", it, "no such song"))

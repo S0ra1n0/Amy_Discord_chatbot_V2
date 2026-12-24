@@ -2280,7 +2280,10 @@ async def look_up_and_queue(ctx: MusicContext, query: str) -> MusicResult:
             query, requested_by=author, requester_id=ctx.user_id)
     except Exception as e:      # command boundary: the user always gets an answer
         logs.log_failure("Could not resolve query", e, music.lookup_errors())
-        if music.is_link(query):
+        if str(e).startswith(("[youtube", "[soundcloud")):
+            problem = (" I couldn't get that song: it may be private or removed, or the site is "
+                       "refusing me right now. Try again in a few minutes.")
+        elif music.is_link(query):
             problem = " I couldn't open that link. Only public YouTube and SoundCloud links work."
         else:
             problem = " I couldn't find anything for `" + shown + "`."
@@ -2704,7 +2707,11 @@ async def music_volume(ctx: MusicContext, level: Optional[int] = None) -> MusicR
         stopped=f"Playback was stopped. The next song starts at **{level}%**.",
         skipped=f"The song was skipped meanwhile. The next song starts at **{level}%**.",
         label="Volume change")
-    return done if stored_or_failed is None else stored_or_failed
+    if stored_or_failed is None:
+        return done
+    if player.current is not None:
+        await refresh_now_playing(guild, paused=music.music_paused(vc))
+    return stored_or_failed
 
 
 @needs_music_on

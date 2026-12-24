@@ -95,7 +95,7 @@ def now_playing_embed(
         embed.add_field(name="Duration",
                         value=music.format_duration(track.duration), inline=True)
     embed.add_field(name="Requested by", value=_requester(track), inline=True)
-    embed.add_field(name="Volume", value=f"{int(volume * 100)}%", inline=True)
+    embed.add_field(name="Volume", value=f"{round(volume * 100)}%", inline=True)
 
     if queue_len:
         embed.add_field(name="Up next", value=f"{queue_len} track(s)", inline=True)

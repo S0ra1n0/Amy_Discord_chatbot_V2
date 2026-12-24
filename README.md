@@ -560,11 +560,11 @@ reaches its end after 3:12 of real time, the progress bar and `Ends in` line fol
 
 Volume defaults to **100%**, and that's deliberate. At full volume Amy copies the opus stream from YouTube straight to Discord with no decoding or re-encoding — far less CPU, which is the main cause of stuttering.
 
-Setting volume **below 100%** forces her to decode audio to raw PCM so the level can be scaled. That works fine, but costs noticeably more CPU and is more likely to stutter on a busy machine. The change also applies from the **next track**, since a passthrough stream has no volume stage to adjust mid-song.
+Setting volume **below 100%** forces her to decode audio to raw PCM so the level can be scaled. That works fine, but costs noticeably more CPU and is more likely to stutter on a busy machine. Going below 100% during a song makes Amy load that song again at the same spot, since a passthrough stream has no volume stage to adjust.
 
 If you just want Amy quieter, prefer Discord's own per-user volume slider (right-click Amy → Volume). It's client-side, costs nothing, and is per-listener.
 
-**Amy disconnects on her own in two cases:** 60 seconds after the last person leaves her channel, and 5 minutes after the queue runs dry (with Autoplay on, a YouTube song that ends on its own is followed by a related one, so the 5 minutes start after a local file, a `/skip` of the last song, `/autoplay off`, or when YouTube offers nothing new). Either way the queue is cleared, so she never resumes stale music when re-summoned. She checks once more right before leaving, and stays if someone came back or a song was queued in the meantime.
+**Amy disconnects on her own in two cases:** 60 seconds after the last person leaves her channel, and 5 minutes after the queue runs dry (with Autoplay on, a YouTube song that ends on its own is followed by a related one, so the 5 minutes start after a local file, a `/skip` of the last song, `/autoplay off`, or when YouTube offers nothing new). Either way the queue is cleared, so she never resumes stale music when re-summoned. The exception: songs she kept because YouTube refused three in a row stay queued for the next `/join`. She checks once more right before leaving, and stays if someone came back or a song was queued in the meantime.
 
 > **A note on YouTube:** playback relies on `yt-dlp`. YouTube changes its internals regularly, so if `/play` suddenly stops finding tracks, update it — `pip install -U yt-dlp` — rather than assuming the bot broke. Be aware that streaming YouTube audio is contrary to YouTube's Terms of Service; that's the reason large public music bots have been shut down. Fine for a private personal bot, but worth knowing.
 

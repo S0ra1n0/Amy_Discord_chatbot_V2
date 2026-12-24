@@ -87,8 +87,10 @@ def interpreter() -> str:
 
 def failure_lines(output: str, most: int = 20) -> list:
     lines = output.splitlines()
-    return [line for i in [i for i, line in enumerate(lines) if "FAIL" in line][:most]
-            for line in lines[i:i + 2]]
+    failed = [i for i, line in enumerate(lines) if "FAIL" in line]
+    shown = sorted({j for i in failed[:most] for j in range(i, min(i + 3, len(lines)))})
+    more = [f"... and {len(failed) - most} more failed checks"] if len(failed) > most else []
+    return [lines[j] for j in shown] + more
 
 
 SKIPPED = 77                    # exit code a suite uses to say "could not run here"
