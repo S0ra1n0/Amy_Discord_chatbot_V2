@@ -58,6 +58,23 @@ if _ff:
             assert _frames > 0,                 "local .%s (%s) produced no audio - %d/10 frames" % (_ext, _label, _frames)
             print("  local .%-4s %-7s -> %d/10 frames" % (_ext, _label, _frames))
         os.remove(_path)
+    _late = os.path.join(_dir, "late.webm")
+    _sp.run([_ff, "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=12", "-af",
+             "volume=0:enable='lt(t,8)'", "-c:a", "libopus", "-cluster_time_limit", "10000", _late],
+            capture_output=True, check=True)
+    for _volume in (1.0, 0.5):
+        _src = asyncio.run(music.build_source(_late, _volume, _ff, 8.5))
+        _dec, _pcm = discord.opus.Decoder(), []
+        while len(_pcm) < 25:
+            _data = _src.read()
+            assert _data, "the seeked source ended early"
+            if not _data.startswith((b"OpusHead", b"OpusTags")):
+                _pcm.append(_dec.decode(_data, fec=False) if _src.is_opus() else _data)
+        _src.cleanup()
+        _loud = music.mixer.audioop.rms(b"".join(_pcm[5:]), 2)
+        print("  8.5 s into a file silent until 8 s, volume %.1f -> RMS %d" % (_volume, _loud))
+        assert _loud > 500, "the seek landed before 8 s"
+    os.remove(_late)
     # Audio filters: a filtered source decodes (no passthrough, even at full volume) and its
     # length is the track's divided by the preset's rate; -ss is in TRACK time. 6 s tone,
     # started 2 s in: 4 track seconds -> 4 / rate seconds of 20 ms frames.

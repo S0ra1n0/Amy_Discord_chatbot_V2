@@ -26,6 +26,7 @@ FFMPEG_RECONNECT_OPTIONS: str = (
     "-reconnect_delay_max 5"
 )
 FFMPEG_OPTIONS: str = "-vn"
+FFMPEG_COPY_SEEK_OPTIONS: str = "-copypriorss 0"
 
 IDLE_DISCONNECT_DELAY: int = 300
 MAX_HISTORY: int = 20
@@ -865,7 +866,7 @@ async def build_source(
                 bitrate=clamp_bitrate(bitrate),
                 executable=executable,
                 before_options=before,
-                options=options,
+                options=f"{options} {FFMPEG_COPY_SEEK_OPTIONS}" if start_at > 0 else options,
             )
         except Exception as e:  # boundary: not every probe failure is typed, and PCM still works
             log_failure("Opus probe failed, using PCM", e,

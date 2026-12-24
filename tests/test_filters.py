@@ -82,6 +82,11 @@ try:
     src = asyncio.run(music.build_source("https://x/y", 1.0, "ffmpeg", 0.0))
     check("full volume, no filter: opus passthrough", calls[-1][0] == "opus", calls)
     check("...with plain options", calls[-1][1]["options"] == "-vn", calls[-1])
+    asyncio.run(music.build_source("https://x/y", 1.0, "ffmpeg", 30.0))
+    check("...and from 30 s, the packets FFmpeg copies from before that point are dropped",
+          calls[-1][0] == "opus" and calls[-1][1]["options"] == "-vn -copypriorss 0", calls[-1])
+    asyncio.run(music.build_source("https://x/y", 0.5, "ffmpeg", 30.0))
+    check("...which a decoded source does not need", calls[-1][1]["options"] == "-vn", calls[-1])
     src = asyncio.run(music.build_source("https://x/y", 1.0, "ffmpeg", 30.0, "nightcore"))
     check("full volume WITH a filter: no passthrough (PCM)", calls[-1][0] == "pcm", calls)
     check("...carrying the -af chain", calls[-1][1]["options"].endswith("-af " + music.filter_chain("nightcore")),

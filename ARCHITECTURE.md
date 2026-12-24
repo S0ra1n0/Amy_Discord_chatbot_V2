@@ -712,6 +712,13 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   does not reach the `PATH` of processes already running.
 - **`discord.py[voice]` is required**, not plain `discord.py`. Without the extra the bot starts
   fine and voice fails at runtime: it pulls `PyNaCl` (held below 1.6 by discord.py) and `davey`.
+- **An Opus passthrough that starts mid-song needs `-copypriorss 0`.** When FFmpeg copies packets,
+  `-ss` lands on the container's previous cue (up to 10 s earlier on YouTube) and it sends
+  everything from there. `build_source` adds the flag only for that case: a decoded source is
+  already exact, and a start at 0 has nothing to drop.
+- **discord.py creates `VoiceClient.encoder` in `play`, only when the first frame is not Opus.** A
+  `Mixer` over an Opus song switches to PCM when Amy speaks, so `AmyVoiceClient.send_audio_packet`
+  creates the encoder when it is first needed.
 
 ## Queue restore after a restart
 
