@@ -304,7 +304,7 @@ async def fake_search(params, client=None):
 
 lyrics.search_lrclib = fake_search
 try:
-    fake_search.answers = [[], [rec(title="Via q")]]
+    fake_search.answers = [[], [rec(artist="Artist", title="Via q")]]
     f = asyncio.run(lyrics.find_lyrics(lyrics.Terms("Artist", "Song")))
     check("falls back to a free-text search", f is not None and f.title == "Via q", f)
     check("first attempt used the pair, second used q",
@@ -342,10 +342,11 @@ try:
     check("no duration: the first attempt's record is used, no second request",
           f.title == "Live cut" and len(calls) == 1, calls)
     calls.clear()
-    fake_search.answers = [[], [rec(title="Only via q", duration=100)]]
+    fake_search.answers = [[], [rec(artist="Foo", title="Bar", duration=100),
+                                rec(artist="アーティスト", title="Song (Album)", duration=100)]]
     f = asyncio.run(lyrics.find_lyrics(lyrics.Terms("Artist", "Song"), 320))
-    check("duration: a fallback from the q search is still returned",
-          f is not None and f.title == "Only via q", f)
+    check("duration: the same title by an artist written differently is still a guess",
+          f is not None and f.title == "Song (Album)", f)
     # Wrong-song guard: the free-text round only accepts a right-length record whose names
     # loosely match; otherwise the first search's guess stands.
     calls.clear()
@@ -394,6 +395,48 @@ try:
     f = asyncio.run(lyrics.find_lyrics(lyrics.Terms("Kenshi Yonezu", "Lemon"), 270))
     check("duration: nothing name-matches -> the right-length record still beats the first",
           f is not None and f.title == "Qux", f)
+    calls.clear()
+    fake_search.answers = [[rec(artist="The Mo", title="Bring Me a Spotlight", duration=175)]]
+    f = asyncio.run(lyrics.find_lyrics(lyrics.Terms(None, "Me at the zoo"), 19))
+    check("duration: neither the names nor the length match -> not found, not somebody else's song",
+          f is None and calls == [{"q": "Me at the zoo"}], (f, calls))
+    calls.clear()
+    fake_search.answers = [[rec(artist="The Mo", title="Bring Me a Spotlight", duration=175)]]
+    f = asyncio.run(lyrics.find_lyrics(lyrics.Terms(None, "Me at the zoo")))
+    check("no duration (a local file): unrelated names are not found either", f is None, f)
+    fake_search.answers = [[rec(artist="The Mo", title="Bring Me a Spotlight", duration=175)]]
+    f = asyncio.run(lyrics.find_lyrics(lyrics.Terms(None, "me at the zoo"), typed=True))
+    check("...but typed words take the service's best match", f is not None and f.artist == "The Mo", f)
+    fake_search.answers = [[], [rec(artist="ARTIST", title="Song", duration=230)]]
+    f = asyncio.run(lyrics.find_lyrics(lyrics.Terms("Artist", "Song")))
+    check("no duration: the same artist is enough", f is not None and f.artist == "ARTIST", f)
+
+    fake_search.answers = [[], [rec(artist="U2", title="Lemon", duration=418),
+                                rec(artist="米津玄師", title="Lemon", duration=256)]]
+    f = asyncio.run(lyrics.find_lyrics(lyrics.Terms("Kenshi Yonezu", "Lemon"), 256))
+    check("duration: of two songs with the same title, the right length wins",
+          f is not None and f.artist == "米津玄師", f)
+    fake_search.answers = [[rec(artist="HOME", title="All At Once", duration=100)]]
+    f = asyncio.run(lyrics.find_lyrics(lyrics.Terms(None, "Home"), 19))
+    check("duration: a title that only equals the artist's name is no match", f is None, f)
+
+    def same(title, track, artist="Q", ours=None):
+        return lyrics.same_title(rec(artist=artist, title=track), lyrics.Terms(ours, title))
+
+    check("same_title: a short title doesn't match by its letters or by the artist",
+          not same("Home", "All At Once", "HOME") and not same("Home", "HOME - All At Once", "HOME")
+          and same("Home", "Home", "HOME") and not same("A", "Work", "A.L.A")
+          and not same("Me at the zoo", "Zoo") and not same("Me at the zoo", "Me", "M")
+          and not same("Me at the zoo", ""))
+    check("same_title: noise, case and 'Artist - ' in the record's name don't matter",
+          same("Lemon", "Kenshi Yonezu - LEMON (Official Video)") and same("Song", "song")
+          and same("Yesterday", "Yesterday - Remastered 2009"))
+    check("same_title: a title without a dash may hold both artist and song",
+          same("Rick Astley Never Gonna Give You Up", "Never Gonna Give You Up", "Rick Astley")
+          and not same("Rick Astley Never Gonna Give You Up", "Together Forever", "Rick Astley")
+          and same("Rick Astley Never Gonna Give You Up", "Rick Astley - Never Gonna Give You Up", "Rick Astley")
+          and not same("Never Gonna Give You Up", "Give", "Never", ours="Rick Astley")
+          and not same("Home Videos", "Home", "Home") and not same("Home Videos", "Me", "Home"))
     check("names_match without an artist falls back to the title",
           lyrics.names_match(rec(artist="Zed", title="Song"), lyrics.Terms(None, "song")))
     check("names_match is crosswise and loose",
