@@ -842,9 +842,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   - Close code 4015 gets the same treatment. discord.py's own resume waits for a state it can't
     reach while it still counts as connected, then drops the client.
   - After a long outage Discord starts a new session and discord.py forgets every voice client.
-    `voice.gateway` remembers them and `register_again` puts them back at once (`on_connect`), again
-    when the servers are known (`on_ready`) and before every try. Until then "no voice client" means
-    "still reconnecting" (`voice.reconnect_settled`), not "left".
+    `voice.gateway` remembers them and `register_again` puts them back once the servers are known
+    (`on_ready`) and before every try. Until then "no voice client" means "still reconnecting"
+    (`voice.reconnect_settled`), not "left".
   - A client that was replaced by a newer one (`is_replaced`) gives up, and neither its leave nor its
     cleanup reaches Discord or discord.py's list: both work per server and would hit the new one.
   - A kick stops the retries and an admin's move changes the channel they join. Discord reports both

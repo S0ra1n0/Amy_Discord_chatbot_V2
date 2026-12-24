@@ -510,6 +510,20 @@ try:
             source._process = SimpleNamespace(wait=lambda _seconds: exit_code)
         got, lookups = _prepare(*ended)
         assert isinstance(got, ValueError) and lookups == expected, (exit_code, got, lookups)
+    for expected, position, changes in (
+            (True, 30, {}), (True, 189, {}), (False, 191, {}), (False, 200, {}), (False, 4, {}),
+            (False, 64, dict(seek_offset=60.0)), (True, 70, dict(seek_offset=60.0)),
+            (False, 30, dict(skip_requested=True)), (False, 30, dict(back_requested=True)),
+            (False, 30, dict(current=music.Track(title="t", query="t"))),
+            (False, 30, dict(current=music.Track(title="t", query="t", duration=200, is_local=True))),
+            (False, 30, dict(current=None))):
+        player = music.GuildPlayer(1)
+        player.current = music.Track(title="t", query="t", duration=200)
+        for name, value in changes.items():
+            setattr(player, name, value)
+        player.started_at = music.time.monotonic() - position + player.seek_offset
+        assert player.was_cut_off() is expected, (expected, position, changes)
+    print("was_cut_off: OK (well before the known length, unless skipped)")
     print("prepare_source: OK (a stream without sound is looked up again, and never starts)")
 
     def _hangs(args, **options):

@@ -3638,7 +3638,6 @@ async def on_ready() -> None:
 
 @bot.event
 async def on_connect() -> None:
-    voice.gateway.register_clients()
     log.info("Bot connected to Discord")
 
 @bot.event

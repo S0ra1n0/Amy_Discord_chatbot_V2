@@ -437,10 +437,13 @@ async def survives_a_network_drop(gateway):
     client = guild.voice_client
     begun = await hear("the song is heard before the network drops", SONG, since)
     await wait("...for six seconds", lambda: len(sent) - since > 6 * FRAMES, 10)
-    gateway.goes_down(client)
+    gateway.goes_silent()
+    client.ws.drop(1006)
     await wait("...then everything drops", lambda: not client.is_connected(), 5)
     dropped = len(sent)
     stopped_at = begun + (dropped - since) / FRAMES
+    await wait("...and what she asks Discord for gets no answer", lambda: gateway.vanished, 5)
+    gateway.goes_down()
     await asyncio.sleep(OUTAGE)
     check("nothing is sent during %d s without a network" % OUTAGE, len(sent) == dropped)
     gateway.comes_back()

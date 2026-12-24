@@ -923,14 +923,19 @@ async def _voice_drops(guild, vc, gateway):
     vc.ws.drop(4006)
 
 
+_failed_lookups = [0]
+
+
 def drops_while_playing(problems, meanwhile, songs, drop=_voice_drops, song=_EndlessSong):
     outcome = {}
+    _failed_lookups.append(0)
 
     async def happen(guild, vc, gateway):
         sent, starts = [], []
 
         async def prepare(track, volume, start_at, filter_name, wanted):
             if not gateway.network:
+                _failed_lookups[-1] += 1
                 raise OSError("getaddrinfo failed")
             starts.append((track.title, round(start_at, -1)))
             if track.title == "preview" and start_at:
@@ -1262,7 +1267,9 @@ async def _gateway_is_lost_twice_at_once(guild, vc, gateway):
     gateway.goes_silent()
     vc.ws.drop(1006)
     await _wait_for(lambda: 779 in gateway.vanished)
-    amy.voice.gateway.lost()
+    for _ in range(5):
+        amy.voice.gateway.lost()
+        await asyncio.sleep(0)
     gateway.goes_down()
     await asyncio.sleep(0.1)
     gateway.comes_back()
@@ -1594,6 +1601,8 @@ try:
         except Exception as e:
             got = repr(e)
         verify(label, got == dict(expect, one_client=True), got)
+    verify("a song that can't be looked up without a network is tried once, then waits",
+           max(_failed_lookups) == 1, _failed_lookups)
     verify("nothing tries to join while the gateway is down",
            _during_outage and all(779 not in refused for refused in _during_outage), _during_outage)
     verify("retries leave the channel first, and stop when she joined anew",
@@ -1614,6 +1623,8 @@ try:
         asyncio.open_connection, amy.voice.NETWORK_CHECK_TIMEOUT = open_connection, 0.1
         try:
             return await amy.voice.discord_answers.real(), asked
+        except Exception as e:
+            return repr(e), asked
         finally:
             asyncio.open_connection, amy.voice.NETWORK_CHECK_TIMEOUT = real, limit
 

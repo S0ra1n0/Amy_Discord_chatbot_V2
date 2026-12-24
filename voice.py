@@ -118,12 +118,9 @@ class GatewayLink:
         for client in self.clients:
             client.stop_waiting_for_an_answer()
 
-    def register_clients(self) -> None:
+    def back(self) -> None:
         for client in list(self.clients):
             client.register_again()
-
-    def back(self) -> None:
-        self.register_clients()
         self.up, self.back_at = True, time.monotonic()
 
 
