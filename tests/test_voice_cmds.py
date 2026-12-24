@@ -13,7 +13,7 @@ from _check import record
 import discord
 
 from _fakes import (HANGS, Guild, Interaction, Member, NoDelay, Perms, VoiceChannel, VoiceClient,
-                    fake_voice_socket, gateway_bot, load_bot, make_track, run_music, run_voice,
+                    VoiceGateway, fake_voice_socket, gateway_bot, load_bot, make_track, run_music, run_voice,
                     socket_problems, text_of)
 
 amy = load_bot()
@@ -1067,7 +1067,7 @@ async def _is_given_up_on_and_cannot_rejoin(guild, vc, gateway):
 
 
 def _she_is_kicked(guild, gateway):
-    gateway.tell(None)
+    VoiceGateway.tell(gateway, None)
 
 
 def _the_voice_server_moves(guild, gateway):
@@ -1083,8 +1083,12 @@ def joins_when(problems, meanwhile=None):
             gateway.tell = lambda channel_id: loop.call_later(0 if channel_id else 0.3, answer, channel_id)
             socket_problems[:] = problems
             begun = loop.time()
-            if meanwhile is not None:
-                loop.call_later(0.1, meanwhile, guild, gateway)
+
+            async def once_the_first_socket_hangs():
+                await _wait_for(lambda: not socket_problems, 5)
+                meanwhile(guild, gateway)
+
+            interrupting = meanwhile and asyncio.create_task(once_the_first_socket_hangs())
             try:
                 vc = await voice.connect_to(guild.get_channel(779))
                 outcome = "joined" if vc is guild.voice_client and vc.is_connected() else "stuck"
@@ -1099,6 +1103,8 @@ def joins_when(problems, meanwhile=None):
                 voice.FIRST_CONNECT_TIMEOUT, voice.CONNECT_TIMEOUT = limits
                 socket_problems.clear()
             seen = list(gateway.seen)
+            if interrupting:
+                await interrupting
             if guild.voice_client is not None:
                 await guild.voice_client.disconnect(force=True)
             return outcome, limit, seen, took

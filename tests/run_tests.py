@@ -84,6 +84,12 @@ def interpreter() -> str:
     return choose_interpreter(sys.executable, sys.prefix != sys.base_prefix)
 
 
+def failure_lines(output: str, most: int = 20) -> list:
+    lines = output.splitlines()
+    return [line for i in [i for i, line in enumerate(lines) if "FAIL" in line][:most]
+            for line in lines[i:i + 2]]
+
+
 SKIPPED = 77                    # exit code a suite uses to say "could not run here"
 RESULTS: dict = {}
 
@@ -117,6 +123,9 @@ def run(name: str, py: str) -> bool:
     print("  %s %-26s %6.1fs  %s" % (status, name, dt, summary if status == "SKIP" else summary[:70]))
     RESULTS[name] = status
     if status == "FAIL":
+        for line in failure_lines(proc.stdout or ""):
+            print("        " + line)
+        print("        ... the end of its output:")
         for line in (proc.stdout or "").splitlines()[-15:]:
             print("        " + line)
         for line in (proc.stderr or "").splitlines()[-15:]:
