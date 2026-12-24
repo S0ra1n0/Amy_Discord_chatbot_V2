@@ -94,20 +94,22 @@ Piper. Faked: Discord's gateway, voice socket and text channel (`_fakes.gateway_
 | Scenario | Checks |
 | -------- | ------ |
 | 1 chat | a tagged question gets the right answer, which grows on screen while it streams; question and reply are stored |
-| 2 music | `/join` greets; `/play` twice, `/queue`, `/skip`, `/previous`: the reply or card, and the right song is heard; the first song goes on after Amy talks over it when `/play` itself brought her in |
+| 2 music | `/join` greets; `/play` twice, `/queue`, `/skip`, `/previous`: the reply or card, and the right song is heard; Amy's voice is heard over the playing song and then the song alone again, also when `/play` itself brought her in |
 | 3 links | a YouTube and a SoundCloud link are heard; any other link is refused with the reason, queues nothing, and its site is never contacted |
 | 4 pause | `/pause` is silent, `/say` is audible over it, then silence again, and `/resume` goes on from the same spot |
 | 5 restart | a first process is killed mid-song; this one restores its queue from the same database and goes on from the saved position |
-| 6 voice drop | after a short drop the same song goes on from the same spot with the queue intact, and Amy's own position agrees with it; a drop past `voice.RECONNECT_LIMIT` gets a new connection with the same song, spot and queue |
+| 6 voice drop | after a short drop the same song goes on from the same spot with the queue intact, and Amy's own position agrees with it; a drop past `voice.RECONNECT_LIMIT` gets a new connection with the same song, spot and queue (at `/volume 50`, and with the drop right after a watch tick, the worst case for its timing) |
 
 "Heard" is measured, not read from a flag: the last 2 seconds sent are decoded and located in the
 song (`audioop.findfit` against a separate download), which gives both which song it is and the
-position in it. Silence and speech are judged by RMS.
+position in it, at the volume it should have (a song left ducked fails). Her voice over a song is what
+is left after the song is subtracted. Silence and other speech are judged by RMS.
 
 A song that YouTube or SoundCloud no longer serves is a FAIL. A missing service (Ollama, FFmpeg,
 the network, Piper) skips what needs it: the rest still runs, then the suite exits 77, so the
 runner reports `SKIP`, never `PASS`, with a line that names what was not tested. **As a merge gate,
-only `PASS` counts.** In a git worktree it reads the Piper voice from the main checkout. Name
+only this suite's `PASS` (its own exit code 0) counts**, not the runner's exit code, which is 0 after
+a partial skip too. In a git worktree it reads the Piper voice from the main checkout. Name
 lookups for ElevenLabs and Discord are refused, and the suite first proves that with a real request.
 
 It can't show: how it looks and sounds in a Discord client, permissions, rate limits, slash command

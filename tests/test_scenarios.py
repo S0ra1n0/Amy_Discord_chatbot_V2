@@ -146,21 +146,40 @@ def low_rate(*source, data=None):
          "-f", "s16le", "-"], input=data, capture_output=True, timeout=60, check=True).stdout
 
 
-def song_start(url, since):
+def low_rate_sent(start, end):
+    return low_rate("-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "pipe:0", data=pcm(start, end))
+
+
+def match(reference, clip):
+    offset, _ = audioop.findfit(reference, clip)
+    same = reference[2 * offset:2 * offset + len(clip)]
+    loudness = audioop.findfactor(clip, same)
+    rest = audioop.add(clip, audioop.mul(same, 2, -loudness), 2)
+    return offset / RATE, loudness, audioop.rms(rest, 2) / max(1, audioop.rms(clip, 2))
+
+
+def song_start(url, since, volume=1.0):
     end = len(sent)
     if end - since < 2 * FRAMES:
         return None
-    clip = low_rate("-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "pipe:0",
-                    data=pcm(end - 2 * FRAMES, end))
+    clip = low_rate_sent(end - 2 * FRAMES, end)
     if audioop.rms(clip, 2) < SILENT:
         return None
-    reference = references[url]
-    offset, factor = audioop.findfit(reference, clip)
-    same = reference[2 * offset:2 * offset + len(clip)]
-    rest = audioop.add(same, audioop.mul(clip, 2, -factor), 2)
-    if audioop.rms(rest, 2) > 0.5 * audioop.rms(same, 2):
+    position, loudness, rest = match(references[url], clip)
+    if rest > 0.5 or not near(loudness, volume, 0.15 * volume):
         return None
-    return offset / RATE - (end - 2 * FRAMES - since) / FRAMES
+    return position - (end - 2 * FRAMES - since) / FRAMES
+
+
+def voice_over_song(url, since, start):
+    heard, second = low_rate_sent(since, len(sent)), 2 * RATE
+    for at in range(0, len(heard) - second, second // 2):
+        around = 2 * int(RATE * max(0, start + at / second - 0.1))
+        clip = heard[at:at + second]
+        _, loudness, rest = match(references[url][around:around + second + second // 5], clip)
+        if rest > 0.5 and loudness > 0.3:
+            return True
+    return False
 
 
 def load_reference(url):
@@ -184,8 +203,13 @@ async def wait(label, happened, seconds):
         await asyncio.sleep(0.05)
 
 
-async def hear(label, url, since):
-    return await wait(label, lambda: song_start(url, since), 25)
+async def hear(label, url, since, volume=1.0):
+    return await wait(label, lambda: song_start(url, since, volume), 25)
+
+
+async def hear_her_over(url, since, start):
+    await wait("...then Amy's voice over it", lambda: voice_over_song(url, since, start), 15)
+    await hear("...then the song alone again, at full volume", url, since)
 
 
 async def use(command, *args):
@@ -260,7 +284,9 @@ async def plays_queues_skips_and_goes_back(can_speak):
     await use(amy.slash_play, "rick astley never gonna give you up")
     check("/play a search text posts the now-playing card",
           "Now playing" in card() and SONG_TITLE in card(), card())
-    await hear("...and that song is heard", SONG, since)
+    start = await hear("...and that song is heard", SONG, since)
+    if can_speak:
+        await hear_her_over(SONG, since, start)
     reply = await use(amy.slash_play, SECOND)
     check("/play while playing answers with the queue position",
           "Added to queue" in reply and SECOND_TITLE in reply and "Position\n1" in reply, reply)
@@ -318,11 +344,15 @@ async def pauses_speaks_and_resumes(can_speak):
     check("...from where it was paused", near(start, stopped_at, 1), (start, stopped_at))
 
 
-async def play_until_a_drop(problems):
+async def play_until_a_drop(problems, volume=1.0, right_after_a_tick=False):
     since = await start_song(SECOND)
     client = guild.voice_client
-    begun = await hear("the song is heard before voice drops", SONG, since)
+    begun = await hear("the song is heard before voice drops", SONG, since, volume)
     await wait("...for six seconds", lambda: len(sent) - since > 6 * FRAMES, 10)
+    if right_after_a_tick:
+        due = amy.voice_watch_task.next_iteration
+        await wait("...until the watch task has just looked",
+                   lambda: amy.voice_watch_task.next_iteration != due, 10)
     socket_problems[:] = problems
     client.ws.drop(4006)
     await wait("...then voice drops", lambda: not client.is_connected(), 5)
@@ -343,27 +373,29 @@ async def survives_a_short_drop():
 
 
 async def replaces_a_lost_connection():
-    amy.voice_watch_task.change_interval(seconds=0.5)
+    half = 0.5
+    await use(amy.slash_volume, int(100 * half))
     limit, voice.RECONNECT_LIMIT = voice.RECONNECT_LIMIT, 1
     try:
-        client, dropped, stopped_at = await play_until_a_drop([HANGS])
+        client, dropped, stopped_at = await play_until_a_drop([HANGS], half, right_after_a_tick=True)
         await wait("Amy replaces the lost connection", lambda: (
-            guild.voice_client not in (None, client) and guild.voice_client.is_connected()), 15)
+            guild.voice_client not in (None, client) and guild.voice_client.is_connected()), 20)
     finally:
         voice.RECONNECT_LIMIT = limit
-    start = await hear("the same song goes on", SONG, dropped)
+    start = await hear("the same song goes on", SONG, dropped, half)
     check("...from where it was", near(start, stopped_at, 1.5), (start, stopped_at))
     check("...only on the new connection",
           {sender for _, sender, _ in sent[dropped:]} == {guild.voice_client})
     check("...with the queue intact", queued_titles() == [SECOND_TITLE], queued_titles())
+    await use(amy.slash_volume, 100)
 
 
 async def first_song_survives_her_voice():
     await use(amy.slash_leave)
     since = len(sent)
     await use(amy.slash_play, SONG)
-    await wait("the song goes on after Amy talks over it, when /play brought her in",
-               lambda: len(sent) - since > 8 * FRAMES and song_start(SONG, since), 25)
+    start = await hear("the song is heard when /play itself brings Amy in", SONG, since)
+    await hear_her_over(SONG, since, start)
 
 
 async def answers_a_chat_message():
@@ -422,8 +454,9 @@ async def first_life():
         await use(amy.slash_play, SONG)
         await use(amy.slash_play, SECOND)
         await wait("the first process plays for nine seconds", lambda: len(sent) > 9 * FRAMES, 40)
-        print(FIRST_LIFE + json.dumps({"heard": len(sent) / FRAMES, "pids": [
-            os.getpid(), *(p.pid for p in processes)]}), flush=True)
+        print(FIRST_LIFE + json.dumps({
+            "heard": len(sent) / FRAMES, "forbidden": forbidden_lookups(),
+            "pids": [os.getpid(), *(p.pid for p in processes)]}), flush=True)
         await asyncio.sleep(60)
 
 
@@ -481,16 +514,18 @@ async def scenarios(can_play, can_speak, can_chat):
             loop.cancel()
     print("=== safety ===")
     check("speech used Piper", isinstance(amy.speaker.engine, speech.PiperEngine))
-    check("nothing tried to reach ElevenLabs or Discord", not forbidden_lookups(), forbidden_lookups())
+    life = life or {"pids": [], "forbidden": []}
+    tried = life["forbidden"] + forbidden_lookups()
+    check("nothing tried to reach ElevenLabs or Discord, in either process", not tried, tried)
     amy.speaker.close()
     deadline = time.monotonic() + 5
     while (any(p.poll() is None for p in processes)
-           or any(is_running(pid) for pid in (life or {"pids": []})["pids"])):
+           or any(is_running(pid) for pid in life["pids"])):
         if time.monotonic() > deadline:
             break
         await asyncio.sleep(0.2)
     left = [p.args for p in processes if p.poll() is None]
-    left += [pid for pid in (life or {"pids": []})["pids"] if is_running(pid)]
+    left += [pid for pid in life["pids"] if is_running(pid)]
     check("no FFmpeg, Piper or Python process is left behind", not left, left)
 
 
