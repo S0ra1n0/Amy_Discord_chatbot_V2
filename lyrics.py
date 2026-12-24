@@ -217,9 +217,11 @@ async def search_lrclib(params: Dict[str, str],
 
 def same_title(rec: Dict[str, Any], terms: Terms) -> bool:
     ours, artist = _fold_name(terms.title), _fold_name(str(rec.get("artistName") or ""))
-    theirs = _fold_name(search_terms(str(rec.get("trackName") or "")).title)
-    both_named = not terms.artist and all(name and " %s " % name in " %s " % ours for name in (artist, theirs))
-    return bool(theirs) and theirs == ours or both_named
+    track = _BRACKETED.sub("", str(rec.get("trackName") or ""))
+    whole, *parts = [_fold_name(_tidy(name)) for name in (track, *_DASH.split(track))]
+    songs, words = set(parts) - {artist}, " %s " % ours
+    return ours == whole or ours in songs or (
+        not terms.artist and " %s " % artist in words and any(" %s " % song in words for song in songs))
 
 
 async def find_lyrics(terms: Terms, duration: Optional[float] = None,
@@ -241,6 +243,6 @@ async def find_lyrics(terms: Terms, duration: Optional[float] = None,
             fallback = choose_result(results)
         elif fallback is None:
             fallback = (choose_result(named if terms.artist else [])
-                        or choose_result([r for r in results if same_title(r, terms)])
+                        or choose_result([r for r in results if same_title(r, terms)], duration)
                         or choose_result(results, duration, strict=True))
     return fallback

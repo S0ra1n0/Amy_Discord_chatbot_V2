@@ -411,6 +411,11 @@ try:
     f = asyncio.run(lyrics.find_lyrics(lyrics.Terms("Artist", "Song")))
     check("no duration: the same artist is enough", f is not None and f.artist == "ARTIST", f)
 
+    fake_search.answers = [[], [rec(artist="U2", title="Lemon", duration=418),
+                                rec(artist="米津玄師", title="Lemon", duration=256)]]
+    f = asyncio.run(lyrics.find_lyrics(lyrics.Terms("Kenshi Yonezu", "Lemon"), 256))
+    check("duration: of two songs with the same title, the right length wins",
+          f is not None and f.artist == "米津玄師", f)
     fake_search.answers = [[rec(artist="HOME", title="All At Once", duration=100)]]
     f = asyncio.run(lyrics.find_lyrics(lyrics.Terms(None, "Home"), 19))
     check("duration: a title that only equals the artist's name is no match", f is None, f)
@@ -419,15 +424,19 @@ try:
         return lyrics.same_title(rec(artist=artist, title=track), lyrics.Terms(ours, title))
 
     check("same_title: a short title doesn't match by its letters or by the artist",
-          not same("Home", "All At Once", "HOME") and not same("A", "Work", "A.L.A")
+          not same("Home", "All At Once", "HOME") and not same("Home", "HOME - All At Once", "HOME")
+          and same("Home", "Home", "HOME") and not same("A", "Work", "A.L.A")
           and not same("Me at the zoo", "Zoo") and not same("Me at the zoo", "Me", "M")
           and not same("Me at the zoo", ""))
     check("same_title: noise, case and 'Artist - ' in the record's name don't matter",
-          same("Lemon", "Kenshi Yonezu - LEMON (Official Video)") and same("Song", "song"))
+          same("Lemon", "Kenshi Yonezu - LEMON (Official Video)") and same("Song", "song")
+          and same("Yesterday", "Yesterday - Remastered 2009"))
     check("same_title: a title without a dash may hold both artist and song",
           same("Rick Astley Never Gonna Give You Up", "Never Gonna Give You Up", "Rick Astley")
           and not same("Rick Astley Never Gonna Give You Up", "Together Forever", "Rick Astley")
-          and not same("Never Gonna Give You Up", "Give", "Never", ours="Rick Astley"))
+          and same("Rick Astley Never Gonna Give You Up", "Rick Astley - Never Gonna Give You Up", "Rick Astley")
+          and not same("Never Gonna Give You Up", "Give", "Never", ours="Rick Astley")
+          and not same("Home Videos", "Home", "Home") and not same("Home Videos", "Me", "Home"))
     check("names_match without an artist falls back to the title",
           lyrics.names_match(rec(artist="Zed", title="Song"), lyrics.Terms(None, "song")))
     check("names_match is crosswise and loose",
