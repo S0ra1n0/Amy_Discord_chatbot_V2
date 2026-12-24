@@ -149,6 +149,9 @@ class _VC:
     def __init__(self):
         self.source = None
 
+    def is_connected(self):
+        return True
+
     def play(self, source, after=None):
         self.source = source
 

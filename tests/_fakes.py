@@ -13,6 +13,7 @@ import tempfile
 from collections import deque
 from contextlib import contextmanager
 
+import aiohttp
 import discord
 import dotenv
 
@@ -254,8 +255,22 @@ class VoiceGateway:
     def __init__(self, state):
         self.state, self.seen, self.answering = state, [], asyncio.Event()
         self.answering.set()
+        self.up, self.refused = True, []
+
+    def goes_down(self, *voice_clients):
+        self.up = False
+        self.state.dispatch("disconnect")
+        for client in voice_clients:
+            client.ws.drop(1006)
+
+    def comes_back(self):
+        self.up = True
+        self.state.dispatch("resumed")
 
     async def voice_state(self, guild_id, channel_id, self_mute=False, self_deaf=False):
+        if not self.up:
+            self.refused.append(channel_id)
+            raise aiohttp.ClientConnectionResetError("Cannot write to closing transport")
         if channel_id is not None:
             await self.answering.wait()
         asyncio.get_running_loop().call_soon(self.tell, channel_id)
@@ -263,9 +278,10 @@ class VoiceGateway:
     def tell(self, channel_id):
         if channel_id is None and self.seen[-1:] == [None]:
             return
+        already_there = self.seen[-1:] == [channel_id]
         self.seen.append(channel_id)
         self.moves(1, channel_id)
-        if channel_id is not None:
+        if channel_id is not None and not already_there:
             self.state.parse_voice_server_update(
                 {"guild_id": "500", "token": "t", "endpoint": "voice.test"})
 
@@ -294,6 +310,8 @@ def real_guild(state, owner_id=42, permissions=0):
                    "color": 0, "colors": {"primary_color": 0}, "hoist": False,
                    "managed": False, "mentionable": False, "flags": 0}],
         "channels": [{"id": "779", "type": 2, "name": "Made", "position": 0, "bitrate": 64000,
+                      "user_limit": 0, "permission_overwrites": []},
+                     {"id": "780", "type": 2, "name": "Other", "position": 1, "bitrate": 64000,
                       "user_limit": 0, "permission_overwrites": []},
                      {"id": "77", "type": 0, "name": "chat", "position": 0,
                       "permission_overwrites": []}],

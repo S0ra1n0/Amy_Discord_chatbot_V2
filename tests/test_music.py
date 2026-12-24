@@ -313,6 +313,9 @@ class _VC:
     def __init__(self, playing=None, paused=False):
         self.playing, self.paused, self.stops = playing, paused, 0
 
+    def is_connected(self):
+        return True
+
     def is_playing(self):
         return self.playing is not None and not self.paused
 

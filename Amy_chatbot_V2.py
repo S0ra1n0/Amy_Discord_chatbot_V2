@@ -438,7 +438,7 @@ def snapshot_player(guild_id: int) -> None:
         player = music_manager.player_for(guild_id)
         guild = bot.get_guild(guild_id)
         vc = voice.get_voice_client(guild) if guild else None
-        channel = voice.active_channel(vc)
+        channel = voice.joined_channel(vc)
 
         tracks = []
         if player.current is not None:
@@ -465,7 +465,8 @@ def snapshot_player(guild_id: int) -> None:
 @tasks.loop(seconds=SNAPSHOT_INTERVAL)
 async def snapshot_queues_task() -> None:
     for guild_id, player in list(music_manager.players.items()):
-        if player.lock.locked() or player.autoplay_lookup is not None:
+        if (player.lock.locked() or player.autoplay_lookup is not None
+                or voice_manager.lock_for(guild_id).locked()):
             continue
         snapshot_player(guild_id)
 
@@ -488,14 +489,9 @@ async def replace_lost_voice(vc: voice.AmyVoiceClient) -> None:
             await voice.leave_voice(guild, voice_manager, on_cleanup=cleanup_guild_music)
             return
         async with player.lock:
-            position = player.position()
             await vc.disconnect(force=True)
             player.supersede_autoplay_lookup()
-            if player.current is not None:
-                player.queue.appendleft(player.current)
-                player.current = None
-                player.resume_position = position
-                player.mark_stopped()
+            player.play_rest_of_current()
             if player.speech is not None:
                 player.speech.clear()
             player.speech_only = False
@@ -934,7 +930,7 @@ async def voice_create(interaction: discord.Interaction, guild: discord.Guild,
 async def voice_leave(interaction: discord.Interaction, guild: discord.Guild) -> Union[str, Reply]:
     """/leave."""
     vc = voice.get_voice_client(guild)
-    current = voice.active_channel(vc)
+    current = voice.joined_channel(vc)
     if current is None:
         return Reply(embed=ui.error_embed("I'm not in a voice channel."))
 
@@ -980,7 +976,7 @@ def may_control_playback(guild: Optional[discord.Guild], user_id: int) -> bool:
         return False
     if is_admin_member(guild, user_id):
         return True
-    return in_call_with_amy(guild, user_id)
+    return _in_channel(guild, user_id, voice.joined_channel(voice.get_voice_client(guild)))
 
 
 def _in_channel(guild: discord.Guild, user_id: int,
@@ -1511,6 +1507,7 @@ async def advance_playback(guild: discord.Guild,
     """
     if isinstance(ended_on, voice.AmyVoiceClient) and ended_on.given_up:
         return
+    voice_was_down = isinstance(ended_on, voice.AmyVoiceClient) and ended_on.lost_at is not None
     if not await voice.reconnect_settled(guild):
         return
     player = music_manager.player_for(guild.id)
@@ -1531,6 +1528,8 @@ async def advance_playback(guild: discord.Guild,
         # This advance takes over from an autoplay lookup still in flight, if any. What it
         # then plays was asked for by a command that speaks for itself, so no "Up next".
         took_over = player.supersede_autoplay_lookup()
+        if voice_was_down and player.was_cut_off():
+            player.play_rest_of_current()
 
         # A user-requested skip overrides TRACK loop for this one advance; a /previous has
         # already arranged the queue. Both are one-shot.
@@ -3512,6 +3511,7 @@ async def on_app_command_error(interaction: discord.Interaction,
 #----Event Handlers for Discord Bot------
 @bot.event
 async def on_ready() -> None:
+    voice.gateway.back()
     log.info(f"{bot.user} is online!")
     activity = discord.Activity(type=discord.ActivityType.watching, name="conversations")
     await bot.change_presence(activity=activity, status=discord.Status.online)
@@ -3593,7 +3593,15 @@ async def on_connect() -> None:
 
 @bot.event
 async def on_disconnect() -> None:
+    voice.gateway.lost()
     log.warning("Bot disconnected from Discord, attempting to reconnect...")
+
+
+@bot.event
+async def on_resumed() -> None:
+    voice.gateway.back()
+    log.info("Bot reconnected to Discord")
+
 
 last_processed_id: Union[int, None] = None
 

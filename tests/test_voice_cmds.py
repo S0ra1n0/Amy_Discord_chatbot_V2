@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import io
 import os
 import sys
@@ -918,7 +919,11 @@ async def _wait_for(happened, seconds=8):
         await asyncio.sleep(0.02)
 
 
-def drops_while_playing(problems, meanwhile, songs):
+async def _voice_drops(guild, vc, gateway):
+    vc.ws.drop(4006)
+
+
+def drops_while_playing(problems, meanwhile, songs, drop=_voice_drops, song=_EndlessSong):
     outcome = {}
 
     async def happen(guild, vc, gateway):
@@ -930,7 +935,11 @@ def drops_while_playing(problems, meanwhile, songs):
                 socket_problems[:] = [_refused()]
                 vc.ws.drop(4006)
                 await _wait_for(lambda: not vc.is_connected())
-            return _EndlessSong()
+            if len(starts) > 1 and _drops_while_loading:
+                _drops_while_loading.pop()
+                vc.ws.drop(4006)
+                await _wait_for(lambda: not vc.is_connected())
+            return song() if len(starts) == 1 else _EndlessSong()
 
         def send(self, data, *, encode=True):
             sent.append(self)
@@ -946,7 +955,7 @@ def drops_while_playing(problems, meanwhile, songs):
                 await amy.advance_playback(guild)
                 await _wait_for(lambda: sent)
             socket_problems[:] = problems
-            vc.ws.drop(4006)
+            await drop(guild, vc, gateway)
             await _wait_for(lambda: not vc.is_connected())
             if meanwhile is not None:
                 await meanwhile(guild, vc, gateway)
@@ -999,6 +1008,139 @@ async def _is_given_up_on(guild, vc, gateway):
         player.started_at = player.voice_lost_at - 60
     await amy.voice_watch_task.coro()
     await _wait_for(lambda: guild.voice_client is not vc)
+
+
+_during_outage, _drops_while_loading, _noted, _rejoins = [], [], [], []
+
+
+async def _network_goes_down(guild, vc, gateway):
+    gateway.goes_down(vc)
+
+
+async def _network_returns(guild, vc, gateway):
+    await asyncio.sleep(0.5)
+    _during_outage.append(list(gateway.refused))
+    gateway.comes_back()
+
+
+async def _network_returns_after_the_limit(guild, vc, gateway):
+    vc.lost_at -= 500
+    amy.voice.gateway.back_at = 0
+    await amy.voice_watch_task.coro()
+    gateway.comes_back()
+    await asyncio.sleep(0)
+    await amy.voice_watch_task.coro()
+
+
+async def _network_returns_with_a_new_session(guild, vc, gateway):
+    guild._state._voice_clients.clear()
+    gateway.comes_back()
+
+
+async def _joins_anew_in_a_new_session(guild, vc, gateway):
+    guild._state._voice_clients.clear()
+    gateway.up = True
+    gateway.seen.append(None)
+    await amy.voice.connect_to(guild.get_channel(779))
+    gateway.comes_back()
+    await asyncio.sleep(0.5)
+    _rejoins.append(list(gateway.seen))
+
+
+async def _is_kicked_while_the_network_is_down(guild, vc, gateway):
+    VoiceGateway.tell(gateway, None)
+    await asyncio.sleep(0.05)
+    gateway.comes_back()
+    await asyncio.sleep(1)
+
+
+async def _is_moved_while_the_network_is_down(guild, vc, gateway):
+    gateway.moves(1, 780)
+    await asyncio.sleep(0.05)
+    gateway.comes_back()
+    await _wait_for(vc.is_connected)
+    _noted.append((vc.channel.id, gateway.seen[-1]))
+
+
+async def _leaves_right_after_the_network_returns(guild, vc, gateway):
+    gateway.comes_back()
+    real, amy.say_goodbye = amy.say_goodbye, _silent_goodbye
+    try:
+        reply = await amy.voice_leave(Interaction(guild.get_member(USER), guild), guild)
+    finally:
+        amy.say_goodbye = real
+    _noted.append(text_of(reply))
+    await asyncio.sleep(1)
+
+
+async def _voice_server_crashes(guild, vc, gateway):
+    vc.ws.drop(4015)
+
+
+async def _leaves_and_joins_again(guild, vc, gateway):
+    await _wait_for(lambda: gateway.seen[1:] and vc.is_connected(), 3)
+    _rejoins.append(list(gateway.seen))
+
+
+async def _comes_back_on_the_second_try(guild, vc, gateway):
+    await _wait_for(lambda: not socket_problems)
+    await _leaves_and_joins_again(guild, vc, gateway)
+
+
+async def _gets_a_voice_server_she_cannot_reach(guild, vc, gateway):
+    _the_voice_server_moves(guild, gateway)
+
+
+async def _is_looked_at_once_discord_py_stopped(guild, vc, gateway):
+    await _wait_for(vc._connection._runner.done)
+    await amy.voice_watch_task.coro()
+
+
+async def _voice_drops_and_a_retry_times_out(guild, vc, gateway):
+    vc._connection.timeout = 0.5
+    vc.ws.drop(4006)
+
+
+async def _is_kicked_once_back(guild, vc, gateway):
+    await _wait_for(lambda: not socket_problems and vc.is_connected())
+    VoiceGateway.tell(gateway, None)
+    await _wait_for(lambda: guild.voice_client is None, 1)
+
+
+async def _voice_drops_while_a_seek_loads(guild, vc, gateway):
+    _drops_while_loading.append(True)
+    amy.music_manager.player_for(500).current.query = "https://youtu.be/first"
+    interaction = Interaction(guild.get_member(USER), guild)
+    reply = await amy.music_seek(amy.MusicContext.build(interaction, guild), "0:20")
+    _noted.append(text_of(reply))
+
+
+async def _queue_is_saved(guild, vc, gateway):
+    amy.snapshot_player(500)
+    _noted.append(amy.db.load_player_state(500)["voice_channel_id"])
+
+
+class _SongCutOff(_EndlessSong):
+    def __init__(self):
+        self.stalled, self.cut = threading.Event(), threading.Event()
+
+    def read(self):
+        if self.stalled.is_set():
+            self.cut.wait(5)
+            return b""
+        return super().read()
+
+
+def _song_is_cut_off_at(seconds):
+    async def drop(guild, vc, gateway):
+        amy.music_manager.player_for(500).started_at -= seconds
+        song = amy.mixer.music_source(vc)
+        song.stalled.set()
+        await asyncio.sleep(0.1)
+        gateway.goes_down(vc)
+        await _wait_for(lambda: not vc.is_connected())
+        song.cut.set()
+    return drop
 
 
 class _SpeechOverOpus(discord.AudioSource):
@@ -1112,6 +1254,8 @@ def joins_when(problems, meanwhile=None):
     return asyncio.run(join())
 
 
+_real_delay = getattr(amy.voice, "RECONNECT_DELAY", None)
+amy.voice.RECONNECT_DELAY = 0.05
 _reconnect_real = (discord.voice_state.ExponentialBackoff,
                    discord.voice_state.DiscordVoiceWebSocket.from_connection_state)
 discord.voice_state.ExponentialBackoff = NoDelay
@@ -1158,7 +1302,7 @@ try:
              ("first", "second"), dict(playing=True, starts=[("first", 0), ("second", 0)],
                                        current="second", queue=[], voice="connected")),
             ("voice that never comes back is dropped, joined again, and the song goes on from there",
-             [OSError("no network")], _is_given_up_on, ("first", "second"),
+             [HANGS], _is_given_up_on, ("first", "second"),
              dict(playing=True, starts=[("first", 0), ("first", 60)], current="first",
                   queue=["second"], voice="connected")),
             ("...also while discord.py is still trying, and its attempt is stopped", [HANGS],
@@ -1175,11 +1319,11 @@ try:
             ("a song still loading when voice drops is played once she is back", [_refused()], None,
              ("slow", "second"), dict(playing=True, starts=[("slow", 0), ("slow", 0)],
                                       current="slow", queue=["second"], voice="connected")),
-            ("if she cannot join again, the queue is kept", [OSError("no network")],
+            ("if she cannot join again, the queue is kept", [HANGS],
              _is_given_up_on_and_cannot_rejoin, ("first", "second"),
              dict(playing=False, starts=[("first", 0)], current=None, queue=["first", "second"],
                   voice="left")),
-            ("...and with nothing to play she just leaves", [OSError("no network")], _is_given_up_on,
+            ("...and with nothing to play she just leaves", [HANGS], _is_given_up_on,
              (), dict(playing=False, starts=[], current=None, queue=[], voice="left"))):
         amy.music_manager.cleanup(500)
         amy.voice_manager._locks.pop(500, None)
@@ -1189,6 +1333,98 @@ try:
         except Exception as e:
             got = repr(e)
         verify(label, got == dict(expect, one_client=True), got)
+
+    first_goes_on = dict(playing=True, starts=[("first", 0)], current="first", queue=["second"],
+                         voice="connected")
+    gone = dict(playing=False, starts=[("first", 0)], current=None, queue=[], voice="left")
+    no_network = OSError("getaddrinfo failed")
+    for label, problems, drop, meanwhile, song, expect in (
+            ("a full network drop: the song goes on once the gateway is back", [],
+             _network_goes_down, _network_returns, _EndlessSong, first_goes_on),
+            ("...also when the first voice sockets still fail", [no_network, no_network],
+             _network_goes_down, _network_returns, _EndlessSong, first_goes_on),
+            ("...and the limit doesn't run while the gateway is down", [], _network_goes_down,
+             _network_returns_after_the_limit, _EndlessSong, first_goes_on),
+            ("...and when Discord starts a new session", [], _network_goes_down,
+             _network_returns_with_a_new_session, _EndlessSong, first_goes_on),
+            ("...but not when she joined anew meanwhile", [], _network_goes_down,
+             _joins_anew_in_a_new_session, _EndlessSong, dict(first_goes_on, playing=False)),
+            ("a kick during a network drop is final", [], _network_goes_down,
+             _is_kicked_while_the_network_is_down, _EndlessSong, gone),
+            ("a move during a network drop is kept", [], _network_goes_down,
+             _is_moved_while_the_network_is_down, _EndlessSong, first_goes_on),
+            ("/leave right after a network drop is final", [], _network_goes_down,
+             _leaves_right_after_the_network_returns, _EndlessSong, gone),
+            ("a song that lost its stream in the drop goes on from there", [],
+             _song_is_cut_off_at(30), _network_returns, _SongCutOff,
+             dict(first_goes_on, starts=[("first", 0), ("first", 30)])),
+            ("...but one that was over is over", [], _song_is_cut_off_at(59), _network_returns,
+             _SongCutOff, dict(first_goes_on, starts=[("first", 0), ("second", 0)],
+                               current="second", queue=[])),
+            ("a voice socket that can't be opened is tried again", [no_network], _voice_drops,
+             _comes_back_on_the_second_try,
+             _EndlessSong, first_goes_on),
+            ("a voice server crash keeps the song", [],
+             _voice_server_crashes, _leaves_and_joins_again, _EndlessSong, first_goes_on),
+            ("a voice client discord.py gave up on is replaced at the next look", [no_network],
+             _gets_a_voice_server_she_cannot_reach, _is_looked_at_once_discord_py_stopped,
+             _EndlessSong, dict(first_goes_on, starts=[("first", 0), ("first", 0)])),
+            ("a kick after a retry is still a kick", [_refused()], _voice_drops_and_a_retry_times_out,
+             _is_kicked_once_back, _EndlessSong, gone),
+            ("a voice drop while a seek loads keeps the song", [_refused()],
+             _voice_drops_while_a_seek_loads, None, _EndlessSong,
+             dict(first_goes_on, starts=[("first", 0), ("first", 20)])),
+            ("the queue can be saved during a drop", [_refused()], _voice_drops, _queue_is_saved,
+             _EndlessSong, first_goes_on)):
+        amy.music_manager.cleanup(500)
+        amy.voice_manager._locks.pop(500, None)
+        happen, got = drops_while_playing(problems, meanwhile, ("first", "second"), drop, song)
+        try:
+            asyncio.run(_made_room_after(happen))
+        except Exception as e:
+            got = repr(e)
+        verify(label, got == dict(expect, one_client=True), got)
+    verify("nothing tries to join while the gateway is down",
+           _during_outage and all(779 not in refused for refused in _during_outage), _during_outage)
+    verify("retries leave the channel first, and stop when she joined anew",
+           _rejoins == [[779, None, 779], [779, None, 779, None, 779], [779, None, 779]], _rejoins)
+    verify("...the moved, left, sought and saved ones say so",
+           len(_noted) == 4 and _noted[0] == (780, 780) and "Left" in _noted[1]
+           and "still playing" in _noted[2] and _noted[3] == 779, _noted)
+
+    async def _started_up():
+        async def stop_here(**_kwargs):
+            raise InterruptedError
+        real, amy.bot.change_presence = amy.bot.change_presence, stop_here
+        try:
+            await amy.on_ready()
+        except InterruptedError:
+            pass
+        finally:
+            amy.bot.change_presence = real
+
+    amy.voice.gateway.lost()
+    asyncio.run(_started_up())
+    verify("a new session counts as the gateway being back", amy.voice.gateway.up)
+
+    async def _snapshot_tick(lock_held):
+        saved, real = [], amy.snapshot_player
+        amy.snapshot_player = saved.append
+        amy.music_manager.player_for(500)
+        lock = amy.voice_manager.lock_for(500)
+        try:
+            if lock_held:
+                await lock.acquire()
+            await amy.snapshot_queues_task.coro()
+        finally:
+            amy.snapshot_player = real
+            if lock_held:
+                lock.release()
+        return 500 in saved
+
+    got = asyncio.run(_snapshot_tick(True)), asyncio.run(_snapshot_tick(False))
+    verify("no snapshot is taken while she joins or leaves", got == (False, True), got)
+    amy.voice_manager._locks.pop(500, None)
 
     for label, problems, meanwhile, expect, longest in (
             ("a voice connection that hangs is tried once more", [HANGS], None,
@@ -1200,7 +1436,7 @@ try:
             ("...and a first try that works keeps the usual limit for reconnects", [], None,
              ("joined", 3, [779]), 2),
             ("...as does one that a new voice server interrupts", [HANGS], _the_voice_server_moves,
-             ("joined later", 3, [779, 779, 779]), 2)):
+             ("joined later", 3, [779, 779]), 2)):
         *got, took = joins_when(problems, meanwhile)
         verify(label, tuple(got) == expect and took < longest, (got, took))
 
@@ -1217,6 +1453,7 @@ try:
            _timers_waiting == [1, 0, 1, 1, 0, 0], _timers_waiting)
 finally:
     amy.music.IDLE_DISCONNECT_DELAY, amy.voice.EMPTY_DISCONNECT_DELAY = _delays
+    amy.voice.RECONNECT_DELAY = _real_delay
     amy.voice_manager._locks.pop(500, None)
     amy.music_manager.cleanup(500)
     (discord.voice_state.ExponentialBackoff,

@@ -764,6 +764,18 @@ class GuildPlayer:
         return elapsed_seconds(self.started_at, self.frozen_at, self.seek_offset,
                                time.monotonic() if now is None else now, self.rate)
 
+    def was_cut_off(self) -> bool:
+        return (self.current is not None and self.current.duration is not None
+                and not self.skip_requested and not self.back_requested
+                and self.position() < self.current.duration - SEEK_END_MARGIN)
+
+    def play_rest_of_current(self) -> None:
+        if self.current is not None:
+            self.queue.appendleft(self.current)
+            self.resume_position = self.position()
+            self.current = None
+            self.mark_stopped()
+
     def stop_all(self) -> None:
         if self.speech is not None:
             self.speech.clear()
@@ -1027,6 +1039,9 @@ async def restart_at(
         _discard(source)
         log.info(f"Not seeking {track.title}: it was skipped while the new source loaded")
         return False
+    if not voice_client.is_connected():
+        _discard(source)
+        raise discord.ClientException("voice dropped while the new source loaded")
     voice_client.stop()
     _start(voice_client, player, track, source, on_finished, position, filter_name)
     if was_paused:

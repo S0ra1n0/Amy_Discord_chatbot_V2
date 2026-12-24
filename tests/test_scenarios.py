@@ -33,6 +33,7 @@ SECOND, SECOND_TITLE = "https://youtu.be/jNQXAC9IVRw", "Me at the zoo"
 CLOUD, CLOUD_TITLE = "https://soundcloud.com/forss/flickermood", "Flickermood"
 GUILD, ROOM, CHAT, LISTENER = 500, 779, 77, 99
 FRAMES = 50
+OUTAGE = 15
 RATE = 2000
 AUDIBLE, SILENT = 300, 20
 FIRST_LIFE = "first-life"
@@ -431,6 +432,25 @@ async def survives_a_short_drop():
           near(shown_at, heard_at, 1.5), (shown_at, heard_at))
 
 
+async def survives_a_network_drop(gateway):
+    since = await start_song(SECOND)
+    client = guild.voice_client
+    begun = await hear("the song is heard before the network drops", SONG, since)
+    await wait("...for six seconds", lambda: len(sent) - since > 6 * FRAMES, 10)
+    gateway.goes_down(client)
+    await wait("...then everything drops", lambda: not client.is_connected(), 5)
+    dropped = len(sent)
+    stopped_at = begun + (dropped - since) / FRAMES
+    await asyncio.sleep(OUTAGE)
+    check("nothing is sent during %d s without a network" % OUTAGE, len(sent) == dropped)
+    gateway.comes_back()
+    await wait("voice is back within 5 seconds of the gateway", client.is_connected, 5)
+    start = await hear("...with the same song", SONG, dropped)
+    check("...from where it was", near(start, stopped_at, 1), (start, stopped_at))
+    check("...on the same connection", guild.voice_client is client)
+    check("...with the queue intact", queued_titles() == [SECOND_TITLE], queued_titles())
+
+
 async def replaces_a_lost_connection():
     half = 0.5
     await use(amy.slash_volume, int(100 * half))
@@ -564,6 +584,7 @@ async def scenarios(can_play, can_speak, can_chat):
                 await run("4 pause", pauses_speaks_and_resumes(can_speak))
                 await run("7 refused streams", looks_refused_streams_up_again())
                 await run("6a short voice drop", survives_a_short_drop())
+                await run("6c network drop", survives_a_network_drop(gateway))
                 await run("6b lost voice", replaces_a_lost_connection())
                 if can_speak:
                     await run("2 music, joining by /play", first_song_survives_her_voice())

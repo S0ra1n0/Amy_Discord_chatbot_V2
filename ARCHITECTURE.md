@@ -805,10 +805,32 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   song goes on where it was. `advance_playback` waits for a reconnect too
   (`voice.reconnect_settled`), before it takes the player lock: a `/skip` meanwhile must not reach
   its "not connected" reset, which empties the queue. A song still loading when voice drops goes
-  back to the front of the queue. Not covered: when discord.py itself drops the client (a kick, or
-  a resume that fails after close code 4015), the queue is still emptied.
+  back to the front of the queue. A kick still empties the queue.
+- **A network drop closes the main gateway too, and voice waits for it.** discord.py asks for voice
+  through the gateway; when that socket is closed, sending raises aiohttp's
+  `ClientConnectionResetError`, and any error but a timeout ends discord.py's retries for good. So
+  `AmyVoiceConnection._connect` runs those retries itself: it waits while `voice.gateway` is down
+  (`on_disconnect` until `on_resumed` or `on_ready`), then leaves and joins again, every
+  `RECONNECT_DELAY` until it works. The client, its player thread and the song stay the same.
+  - It always leaves first, because Discord may still have her in the channel and then sends no new
+    voice server. discord.py expects that leave to be confirmed; if she was already out, no
+    confirmation comes and it would take the next kick for it, so the flag is cleared once she is in.
+  - Close code 4015 gets the same treatment. discord.py's own resume waits for a state it can't
+    reach while it still counts as connected, then drops the client.
+  - After a long outage Discord starts a new session and discord.py forgets every voice client;
+    `register_again` puts this one back, or gives it up if she joined anew meanwhile.
+  - A kick stops the retries and an admin's move changes the channel they join. Discord reports both
+    before `on_resumed`. If Discord itself drops her from the channel in a long outage, that looks
+    like a kick.
+- **A song whose stream ends while voice is down was cut off, not finished** (`was_cut_off`): FFmpeg
+  gives up after a few seconds without a network. The rest is played once voice is back.
+- **A seek or filter whose source is ready while voice is down changes nothing** (`restart_at`):
+  stopping the old source then would lose the song, because the new one can't start.
+- **`/leave` works during a drop**, and a queue saved during one names the channel (both use
+  `joined_channel`). No snapshot is taken while she joins or leaves: she has no channel then.
 - **Voice still down after `voice.RECONNECT_LIMIT` seconds is given up** (`voice_watch_task`, then
-  `replace_lost_voice`). discord.py may never finish and never drops the client, and until then
+  `replace_lost_voice`), or at once when discord.py's runner has ended. The limit counts from when the
+  gateway came back. discord.py may never finish and never drops the client, and until then
   nothing can connect again. With someone listening and something to play, she joins the same
   channel once more and goes on from where voice dropped (`player.position()`, frozen since then); if
   joining fails, the queue is kept for the next `/join`. Otherwise she leaves as usual. Advances
@@ -826,8 +848,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   reaches it. A client that is already dropped only waits (up to `LEAVE_TIMEOUT`) until Discord shows
   Amy out of the channel, so that late news can't upset the next connection.
 - **At most one empty-channel timer waits per channel** (`voice_manager.empty_timers`). Every voice
-  event in the server can start one, and discord.py may never finish a reconnect (an `OSError`
-  while it opens the voice socket ends its poller for good), so they would pile up.
+  event in the server can start one, and a reconnect can take minutes, so they would pile up.
 - **`voice_gate` has its own short cooldown** (`check_voice_cooldown`), separate from the hourly
   chat limit, so `/join` can't be used to make Amy flap. The slash commands that call it (directly,
   or through `simple_music` unless `cooldown=False`) share that allowance with `/websearch`, and
