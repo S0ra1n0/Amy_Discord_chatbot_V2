@@ -732,7 +732,7 @@ class LiveReply:
                 await self.active_msg.channel.send(CHAT_ERROR_MESSAGE)
             else:
                 await self.active_msg.edit(content=CHAT_ERROR_MESSAGE)
-        except discord.HTTPException:
+        except DISCORD_ERRORS:
             pass
 
 
@@ -814,6 +814,7 @@ async def chat_streaming(
             await consume_stream(loop, state, live, messages, offer_tools=False)
 
         if state.occurred:
+            db.delete_message(question_id)
             await live.show_error()
             return None
 
@@ -2438,6 +2439,7 @@ async def _restart_playing(
     failed: str,
     stopped: str,
     label: str,
+    skipped: str = SKIPPED_MEANWHILE,
     filter_change: Optional[str] = None,
 ) -> Optional[MusicResult]:
     """
@@ -2468,7 +2470,7 @@ async def _restart_playing(
             # A skip landed during the rebuild. A /filter keeps its preset for the next song (as
             # when nothing is playing); /seek and /replay have nothing to keep.
             if filter_change is None:
-                return _info(SKIPPED_MEANWHILE)
+                return _info(skipped)
             player.filter_name = filter_change
             shown = f"**{filter_change}**" if music.filter_chain(filter_change) else "no filter"
             return _info(f"The song was skipped meanwhile; the next one will play with {shown}.")
@@ -2564,12 +2566,14 @@ async def music_volume(ctx: MusicContext, level: Optional[int] = None) -> MusicR
     player = ctx.player
     if level is None:
         return _info(f"Current volume: **{round(player.volume * 100)}%**\nUsage: `/volume 0-100`")
-    guild, vc = ctx.guild, ctx.connected()
+    guild = ctx.guild
     player.volume = level / 100
     db.set_guild_setting(guild.id, config.VOLUME_KEY, str(level))
     announce(guild, "volume", level=level)
     done = _info(f"Volume set to **{level}%**.")
-    if vc is None:
+    await voice.reconnect_settled(guild)
+    vc = voice.get_voice_client(guild)
+    if vc is None or not vc.is_connected():
         return done
 
     def decide() -> Union[Tuple[music.Track, float], MusicResult]:
@@ -2589,6 +2593,7 @@ async def music_volume(ctx: MusicContext, level: Optional[int] = None) -> MusicR
         guild, vc, player, decide,
         failed=f"change the volume of this song (the next song starts at {level}%)",
         stopped=f"Playback was stopped. The next song starts at **{level}%**.",
+        skipped=f"The song was skipped meanwhile. The next song starts at **{level}%**.",
         label="Volume change")
     return done if stored_or_failed is None else stored_or_failed
 

@@ -814,6 +814,38 @@ try:
     out = slash("volume", Interaction(it.user, it.guild), 100)
     check("back to 100% needs none either", len(_vol_loads) == 1 and vc.source.volume == 1.0, (_vol_loads, out))
 
+    vc.play(_Passthrough(1.0), after=None)
+    slash("volume", Interaction(it.user, it.guild), 100)
+    check("100% on a song already at full volume rebuilds nothing", len(_vol_loads) == 1, _vol_loads)
+    vc.stop()
+    slash("volume", Interaction(it.user, it.guild), 45)
+    check("nothing audible: nothing is rebuilt", len(_vol_loads) == 1, _vol_loads)
+    vc.stopped = False
+    vc.play(_Passthrough(1.0), after=None)
+
+    async def _voice_comes_back(guild):
+        vc.disconnected = False
+        return True
+    _real_settled, amy.voice.reconnect_settled = amy.voice.reconnect_settled, _voice_comes_back
+    vc.disconnected = True
+    p.mark_started(80.0)
+    out = slash("volume", Interaction(it.user, it.guild), 55)
+    amy.voice.reconnect_settled = _real_settled
+    check("during a voice drop it waits, then turns the playing song down",
+          _vol_loads[1:] == [("Loud", 0.55, 80)] and "Volume set to **55%**." in out, (_vol_loads, out))
+    del _vol_loads[1:]
+
+    async def _vol_skipped(track, volume, start_at=0.0, filter_name="off"):
+        p.skip_requested = True
+        return await _vol_prepare(track, volume, start_at, filter_name)
+    amy.music.prepare_source = _vol_skipped
+    vc.play(_Passthrough(1.0), after=None)
+    out = slash("volume", Interaction(it.user, it.guild), 65)
+    p.skip_requested = False
+    del _vol_loads[1:]
+    check("a skip meanwhile: the reply says the next song has the level",
+          "next song starts at **65%**" in out and p.volume == 0.65, out)
+
     async def _vol_refused(track, volume, start_at=0.0, filter_name="off"):
         raise ValueError("refused")
     amy.music.prepare_source = _vol_refused

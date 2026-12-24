@@ -1110,6 +1110,9 @@ print("chat_streaming P1-P3: OK (open think, second-pass window, unsendable page
 
 
 # ---- a reply cut short by anything but Ollama must not leave its question behind -------------
+import aiohttp as _aiohttp
+
+
 def _reply_with(edit, chan, question="q", replies=(("fine", "stop"),)):
     class _Msg(_FakeMsg):
         async def edit(self, content=None, **kw):
@@ -1121,7 +1124,7 @@ def _reply_with(edit, chan, question="q", replies=(("fine", "stop"),)):
     msg = _Msg()
     try:
         out = _asyncio.run(amy.chat_streaming(question, "srv", chan, msg))
-    except (RuntimeError, OSError, _asyncio.TimeoutError, _asyncio.CancelledError) as e:
+    except (RuntimeError, OSError, _aiohttp.ClientError, _asyncio.TimeoutError, _asyncio.CancelledError) as e:
         out = e
     finally:
         amy.ollama.chat, amy.WEB_SEARCH, amy.STREAM_EDIT_INTERVAL = saved
@@ -1134,7 +1137,7 @@ for _n, _exc in enumerate((RuntimeError("bug"), _asyncio.CancelledError())):
     _out, _kept = _reply_with(_breaks, 7360 + _n)
     assert _out is _exc and "q" not in _kept, "FAIL %r left its question in the history: %r" % (_exc, _kept)
 
-_blips = [OSError("network down"), _asyncio.TimeoutError()]
+_blips = [OSError("network down"), _asyncio.TimeoutError(), _aiohttp.ServerDisconnectedError()]
 
 
 async def _blip(content):
@@ -1154,6 +1157,33 @@ async def _forgets(content):
     _forgotten.append(content)
 _out, _kept = _reply_with(_forgets, 7364)
 assert _out == "fine" and _kept == [], "FAIL /forget during a reply must not leave its answer: %r" % _kept
+
+_seen_at_error = []
+
+
+async def _reads_history(content):
+    if content == amy.CHAT_ERROR_MESSAGE:
+        _seen_at_error.extend(amy.db.get_messages("srv", 7365))
+        raise _aiohttp.ServerDisconnectedError()
+
+
+def _dead_ollama(**kw):
+    raise _httpx.ConnectError("down")
+_saved_chat, amy.ollama.chat = amy.ollama.chat, _dead_ollama
+
+
+class _ErrMsg(_FakeMsg):
+    async def edit(self, content=None, **kw):
+        await _reads_history(content)
+_saved_ws, amy.WEB_SEARCH, _erred = amy.WEB_SEARCH, False, None
+try:
+    _out = _asyncio.run(amy.chat_streaming("q", "srv", 7365, _ErrMsg()))
+except _aiohttp.ClientError as e:
+    _out = e
+finally:
+    amy.ollama.chat, amy.WEB_SEARCH = _saved_chat, _saved_ws
+assert _seen_at_error == [], "FAIL another reply can read the failed question: %r" % _seen_at_error
+assert _out is None, "FAIL showing the error must survive a network blip: %r" % (_out,)
 print("chat_streaming: OK (question removed on any exception, blips survived, /forget respected)")
 
 # ---- the error after a finished page is a NEW message, never an overwrite (paging_broken) -----

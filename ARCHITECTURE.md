@@ -354,7 +354,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   validates and returns; `_speak_sentences` runs in the background via `music.spawn`.
 - **`/volume` reaches the volume stage through the Mixer** (`mixer.music_source`). A passthrough
   song has no volume stage, so `music_volume` rebuilds it in place with `_restart_playing`, like
-  `/filter`; it decides under the player lock, because a song may still be loading at the old level.
+  `/filter`; it decides under the player lock, because a song may still be loading at the old level,
+  and after `voice.reconnect_settled`, because a song goes on by itself after a voice drop.
 - **What Amy says lives in `voicelines.py`, pure.** Confirmations are plain text with
   several phrasings, never a model call (instant). Every phrasing of every event is checked
   by `test_voicelines.py` to format cleanly into speakable English. There are several so that a
