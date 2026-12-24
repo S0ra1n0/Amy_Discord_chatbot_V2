@@ -1422,15 +1422,30 @@ def autoplay_choice(player: music.GuildPlayer, last: music.Track,
     return picks, False
 
 
-async def tell_unplayable(player: music.GuildPlayer, track: music.Track) -> None:
-    channel = bot.get_channel(player.text_channel_id) if player.text_channel_id else None
+def unplayable_text(failed: music.FailedSongs) -> str:
+    count, title = len(failed.reasons), markup.escape_markdown(failed.last_title)
+    if failed.waiting is not None:
+        return (f"I couldn't play {count} songs in a row, so I stopped trying. YouTube may be refusing "
+                f"me right now. {failed.waiting} song(s) are still queued, from **{title}** on: "
+                "use `/join` in a few minutes to go on.")
+    if count == 1:
+        return f"I couldn't play **{title}**, so I skipped it."
+    return f"I couldn't play {count} songs in a row, so I skipped them. The last one was **{title}**."
+
+
+async def tell_unplayable(channel_id: Optional[int], failed: music.FailedSongs) -> None:
+    channel = bot.get_channel(channel_id) if channel_id else None
     if not isinstance(channel, discord.TextChannel):
         return
-    try:
-        await channel.send(embed=ui.error_embed(
-            f"I couldn't play **{markup.escape_markdown(track.title)}**, so I skipped it."))
-    except discord.HTTPException as e:
-        log.warning(f"Could not say that a song was skipped: {e}")
+    async with failed.telling:
+        embed = ui.error_embed(unplayable_text(failed))
+        try:
+            if failed.message is None:
+                failed.message = await channel.send(embed=embed)
+            else:
+                await failed.message.edit(embed=embed)
+        except DISCORD_ERRORS as e:
+            logs.log_failure("Could not say that a song can't be played", e, DISCORD_ERRORS, logging.WARNING)
 
 
 async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
@@ -1488,7 +1503,17 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
             # Skip the bad track rather than stalling the whole queue
             player.current = None
             if not started:
-                await tell_unplayable(player, next_track)
+                failed = player.failed
+                give_up = failed.add(next_track.title, str(e))
+                if give_up:
+                    player.queue.appendleft(next_track)
+                    player.resume_position = start_at
+                    player.failed = music.FailedSongs()
+                    failed.waiting = len(player.queue)
+                music.spawn(tell_unplayable(player.text_channel_id, failed))
+                if give_up:
+                    await finish_playback(guild, player)
+                    return
             music.spawn(advance_playback(guild))
             return
 

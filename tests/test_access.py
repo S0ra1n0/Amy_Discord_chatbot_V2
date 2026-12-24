@@ -937,7 +937,7 @@ class _Src:
 
 
 def _prepare_then(action):
-    async def _prep(track, volume, start_at=0.0, filter_name="off"):
+    async def _prep(track, volume, start_at=0.0, filter_name="off", wanted=None):
         r = action()
         if inspect.isawaitable(r):
             await r
@@ -1082,7 +1082,7 @@ song = make_track(amy, "Loopy")
 _real_prepare = amy.music.prepare_source
 
 
-async def _fake_prepare(track, volume, start_at=0.0, filter_name="off"):
+async def _fake_prepare(track, volume, start_at=0.0, filter_name="off", wanted=None):
     return object()
 
 

@@ -702,11 +702,25 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   played first. A small ranged request can't tell instead: a refused URL answers it with 206
   (measured), and only a request for 1 MiB or more, or an open-ended one like FFmpeg's, gets the 403.
   Only a refused stream is looked up again, never a failed lookup: YouTube answers many lookups in a
-  short time with "confirm you're not a bot".
+  short time with "confirm you're not a bot". FFmpeg exiting with 0 and no frame means the start is
+  past the end of the song, which another lookup can't change.
+- **A stream that hangs is given up after `FIRST_FRAME_TIMEOUT` (10 s), not looked up again.** At full
+  volume the codec probe comes first and has the same limit; only a stream that answers the probe and
+  then hangs takes both. The player lock is held meanwhile. The probe is ours (`probe_codec`):
+  discord.py's logs a timeout with the stream URL, which contains the owner's IP address, and leaves
+  its FFmpeg running.
+- **`/stop` ends the lookups** after the one in progress, and nothing is said (`wanted`).
 - **A song that can't play is skipped, and the channel is told which one** (`tell_unplayable`). It
   never became `current`, so it is not in the history, autoplay doesn't follow it and a loop drops it.
   Autoplay's own picks are skipped without a message: nobody asked for them. A command says "now
   playing" only if its song is `current` after the advance.
+- **Failures in a row share one message, and three for the same reason stop the attempts**
+  (`FailedSongs`, `FAILURES_IN_A_ROW`; the video id in yt-dlp's reason is ignored). YouTube is then
+  most likely refusing Amy, and going on would use up the queue. The queue is kept from the third song
+  on, and `/join` or `/play` goes on with it. The first two stay skipped: three private videos put
+  back would stop her at the same place for ever. A song that starts, or a stop, begins a new count.
+- **Telling the channel never holds up the queue**: it runs on its own, and Discord may be unreachable
+  for the same reason the song is.
 - **A lookup that finds nothing raises yt-dlp's reason.** `ignoreerrors` (which lets a list skip its
   broken entries) swallows it, so `_YtdlErrors` keeps the last one: one line, addresses removed.
 - **A `watch` or `youtu.be` share link queues one video, even with a playlist id in it.**

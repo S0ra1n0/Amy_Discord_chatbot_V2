@@ -929,7 +929,7 @@ def drops_while_playing(problems, meanwhile, songs, drop=_voice_drops, song=_End
     async def happen(guild, vc, gateway):
         sent, starts = [], []
 
-        async def prepare(track, volume, start_at, filter_name):
+        async def prepare(track, volume, start_at, filter_name, wanted):
             starts.append((track.title, round(start_at)))
             if starts == [("slow", 0)]:
                 socket_problems[:] = [_refused()]
