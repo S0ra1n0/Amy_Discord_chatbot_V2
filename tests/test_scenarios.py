@@ -15,7 +15,6 @@ sys.path.insert(0, PROJ)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import discord
-import ollama
 import yt_dlp
 
 import elevenlabs_tts
@@ -23,8 +22,9 @@ import music
 import speech
 import voice
 from _check import check, fails, finish
-from _fakes import (HANGS, Interaction, NoDelay, SentMessage, fake_voice_socket, gateway_bot,
-                    isolate_db, load_bot, socket_problems, text_of)
+from _fakes import (HANGS, Interaction, SentMessage, chat_model, fake_discord, forbidden_lookups,
+                    gateway_bot, hosts, isolate_db, load_bot, piper_voice, processes,
+                    set_environment, socket_problems, text_of)
 from mixer import audioop
 
 SONG, SONG_TITLE = "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "Never Gonna Give You Up"
@@ -35,34 +35,14 @@ FRAMES = 50
 RATE = 2000
 AUDIBLE, SILENT = 300, 20
 FIRST_LIFE = "first-life"
-FORBIDDEN = ("elevenlabs", "discord")
 VOICE_CAN = discord.Permissions(view_channel=True, connect=True, speak=True)
 
-hosts, sent, cards, references, not_tested, processes = [], [], [], {}, [], []
-_getaddrinfo, _Popen = socket.getaddrinfo, subprocess.Popen
+sent, cards, references, not_tested = [], [], {}, []
 amy = guild = None
 
 
 class GaveUp(Exception):
     pass
-
-
-class TrackedPopen(_Popen):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        processes.append(self)
-
-
-def guarded_getaddrinfo(host, *args, **kwargs):
-    name = (host.decode() if isinstance(host, bytes) else str(host)).lower()
-    hosts.append(name)
-    if any(word in name for word in FORBIDDEN):
-        raise OSError("this suite never contacts " + name)
-    return _getaddrinfo(host, *args, **kwargs)
-
-
-def forbidden_lookups():
-    return [name for name in hosts if any(word in name for word in FORBIDDEN)]
 
 
 def capture_packet(client, opus):
@@ -75,53 +55,12 @@ async def post_card(channel, content=None, *, embed=None, view=None):
     return cards[-1]
 
 
-def fake_discord():
-    socket.getaddrinfo, subprocess.Popen = guarded_getaddrinfo, TrackedPopen
-    discord.voice_state.ExponentialBackoff = NoDelay
-    discord.voice_state.DiscordVoiceWebSocket.from_connection_state = fake_voice_socket
-    discord.VoiceClient._get_voice_packet = capture_packet
-    discord.TextChannel.send = post_card
-
-
-def main_checkout():
-    common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                            cwd=PROJ, capture_output=True, text=True).stdout.strip()
-    return os.path.dirname(common) if common else PROJ
-
-
-def piper_voice():
-    beside_main = os.path.join(main_checkout(), os.path.relpath(speech.PIPER_MODEL, PROJ))
-    for path in (os.getenv("PIPER_VOICE"), speech.PIPER_MODEL, beside_main):
-        if path and speech.piper_install_problem(path) is None:
-            return path
-    return None
-
-
-def chat_model():
-    try:
-        loaded = [m.model for m in ollama.ps().models]
-        installed = [m.model for m in ollama.list().models]
-    except (ConnectionError, OSError, ollama.ResponseError):
-        return None, False
-    wanted = os.getenv("OLLAMA_MODEL") or "qwen3.5:2b"
-    if loaded:
-        return loaded[0], True
-    return (wanted if wanted in installed else next(iter(installed), None)), False
-
-
 def reachable(host):
     try:
         socket.create_connection((host, 443), 5).close()
         return True
     except OSError:
         return False
-
-
-def set_environment(**settings):
-    for name in list(os.environ):
-        if name.startswith("ELEVENLABS_") or name in ("GUILD_ID", "MUSIC_DIR", "WEB_SEARCH"):
-            del os.environ[name]
-    os.environ.update(DISCORD_TOKEN="dummy-not-a-real-token", TTS_ENGINE="piper", **settings)
 
 
 def pcm(start, end=None):
@@ -568,7 +507,7 @@ def main():
     finish("ALL 6 SCENARIOS PASSED")
 
 
-fake_discord()
+fake_discord(capture_packet, post_card)
 if sys.argv[1:] == [FIRST_LIFE]:
     asyncio.run(first_life())
 else:

@@ -8,6 +8,8 @@ touch (`guild`, `user`, `channel_id`, `followup`), which keeps the command tests
 import asyncio
 import importlib.util
 import os
+import socket
+import subprocess
 import sys
 import tempfile
 from collections import deque
@@ -328,6 +330,72 @@ async def fake_voice_socket(connection, **options):
             await asyncio.sleep(60)
         raise problem
     return VoiceSocket(connection)
+
+
+FORBIDDEN = ("elevenlabs", "discord")
+hosts, processes = [], []
+_getaddrinfo, _Popen = socket.getaddrinfo, subprocess.Popen
+
+
+class TrackedPopen(_Popen):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        processes.append(self)
+
+
+def guarded_getaddrinfo(host, *args, **kwargs):
+    name = (host.decode() if isinstance(host, bytes) else str(host)).lower()
+    hosts.append(name)
+    if any(word in name for word in FORBIDDEN):
+        raise OSError("this suite never contacts " + name)
+    return _getaddrinfo(host, *args, **kwargs)
+
+
+def forbidden_lookups():
+    return [name for name in hosts if any(word in name for word in FORBIDDEN)]
+
+
+def fake_discord(capture_packet, post_card):
+    socket.getaddrinfo, subprocess.Popen = guarded_getaddrinfo, TrackedPopen
+    discord.voice_state.ExponentialBackoff = NoDelay
+    discord.voice_state.DiscordVoiceWebSocket.from_connection_state = fake_voice_socket
+    discord.VoiceClient._get_voice_packet = capture_packet
+    discord.TextChannel.send = post_card
+
+
+def main_checkout():
+    common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            cwd=PROJ, capture_output=True, text=True).stdout.strip()
+    return os.path.dirname(common) if common else PROJ
+
+
+def piper_voice():
+    import speech
+    beside_main = os.path.join(main_checkout(), os.path.relpath(speech.PIPER_MODEL, PROJ))
+    for path in (os.getenv("PIPER_VOICE"), speech.PIPER_MODEL, beside_main):
+        if path and speech.piper_install_problem(path) is None:
+            return path
+    return None
+
+
+def chat_model():
+    import ollama
+    try:
+        loaded = [m.model for m in ollama.ps().models]
+        installed = [m.model for m in ollama.list().models]
+    except (ConnectionError, OSError, ollama.ResponseError):
+        return None, False
+    wanted = os.getenv("OLLAMA_MODEL") or "qwen3.5:2b"
+    if loaded:
+        return loaded[0], True
+    return (wanted if wanted in installed else next(iter(installed), None)), False
+
+
+def set_environment(**settings):
+    for name in list(os.environ):
+        if name.startswith("ELEVENLABS_") or name in ("GUILD_ID", "MUSIC_DIR", "WEB_SEARCH"):
+            del os.environ[name]
+    os.environ.update(DISCORD_TOKEN="dummy-not-a-real-token", TTS_ENGINE="piper", **settings)
 
 
 class SentMessage:
