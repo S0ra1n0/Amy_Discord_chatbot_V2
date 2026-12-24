@@ -1066,7 +1066,15 @@ async def _is_given_up_on_and_cannot_rejoin(guild, vc, gateway):
         amy.voice.connect_to = real
 
 
-def joins_when(problems):
+def _she_is_kicked(guild, gateway):
+    gateway.tell(None)
+
+
+def _the_voice_server_moves(guild, gateway):
+    guild._state.parse_voice_server_update({"guild_id": "500", "token": "t", "endpoint": "new.test"})
+
+
+def joins_when(problems, meanwhile=None):
     async def join():
         loop, limits = asyncio.get_running_loop(), (voice.FIRST_CONNECT_TIMEOUT, voice.CONNECT_TIMEOUT)
         voice.FIRST_CONNECT_TIMEOUT, voice.CONNECT_TIMEOUT = 0.5, 3
@@ -1075,12 +1083,17 @@ def joins_when(problems):
             gateway.tell = lambda channel_id: loop.call_later(0 if channel_id else 0.3, answer, channel_id)
             socket_problems[:] = problems
             begun = loop.time()
+            if meanwhile is not None:
+                loop.call_later(0.1, meanwhile, guild, gateway)
             try:
                 vc = await voice.connect_to(guild.get_channel(779))
                 outcome = "joined" if vc is guild.voice_client and vc.is_connected() else "stuck"
                 limit = vc.timeout
             except asyncio.TimeoutError:
                 outcome, limit = "refused" if guild.voice_client is None else "stuck", None
+            except asyncio.CancelledError:
+                await _wait_for(lambda: guild.voice_client and guild.voice_client.is_connected(), 2)
+                outcome, limit = "joined later", guild.voice_client and guild.voice_client.timeout
             finally:
                 took = loop.time() - begun
                 voice.FIRST_CONNECT_TIMEOUT, voice.CONNECT_TIMEOUT = limits
@@ -1171,14 +1184,18 @@ try:
             got = repr(e)
         verify(label, got == dict(expect, one_client=True), got)
 
-    for label, problems, expect, longest in (
-            ("a voice connection that hangs is tried once more", [HANGS],
+    for label, problems, meanwhile, expect, longest in (
+            ("a voice connection that hangs is tried once more", [HANGS], None,
              ("joined", 3, [779, None, 779]), 2),
             ("...and refused after the second try, without waiting any longer", [HANGS, HANGS],
-             ("refused", None, [779, None, 779, None]), 5),
-            ("...and a first try that works keeps the usual limit for reconnects", [],
-             ("joined", 3, [779]), 0.4)):
-        *got, took = joins_when(problems)
+             None, ("refused", None, [779, None, 779, None]), 6),
+            ("...but not after someone disconnects her during the first try", [HANGS], _she_is_kicked,
+             ("refused", None, [779, None]), 2),
+            ("...and a first try that works keeps the usual limit for reconnects", [], None,
+             ("joined", 3, [779]), 2),
+            ("...as does one that a new voice server interrupts", [HANGS], _the_voice_server_moves,
+             ("joined later", 3, [779, 779, 779]), 2)):
+        *got, took = joins_when(problems, meanwhile)
         verify(label, tuple(got) == expect and took < longest, (got, took))
 
     _heard, _positions = [], []

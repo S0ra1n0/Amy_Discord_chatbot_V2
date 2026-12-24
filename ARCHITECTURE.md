@@ -802,7 +802,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   disconnects the client that replaced this one.
 - **A voice connection that times out is tried once more** (`voice.connect_to`): 10 s, then 30 s. A
   working connection takes about a second, and after a hang the next try has worked. discord.py
-  keeps using the connect timeout for its own reconnects, so it goes back to 30 s afterwards.
+  keeps using the connect timeout for its own reconnects, so it goes back to 30 s afterwards,
+  also when a new voice server interrupts the first try. Someone who disconnects Amy during that try
+  (`kicked`) means it: there is no second one.
 - **`AmyVoiceClient.disconnect` doesn't leave twice.** After a timeout discord.py leaves and drops
   the client, then disconnects it again and waits a full timeout for a confirmation that no longer
   reaches it. A client that is already dropped only waits (up to `LEAVE_TIMEOUT`) until Discord shows

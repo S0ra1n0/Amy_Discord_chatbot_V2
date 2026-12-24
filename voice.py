@@ -2,7 +2,7 @@ import asyncio
 import logging
 import time
 from enum import Enum
-from typing import Any, Callable, Dict, Optional, Set, Union
+from typing import Any, Callable, Dict, List, Optional, Set, Union
 
 import discord
 from discord.voice_state import ConnectionFlowState, VoiceConnectionState
@@ -117,6 +117,7 @@ class AmyVoiceConnection(VoiceConnectionState):
 class AmyVoiceClient(discord.VoiceClient):
     lost_at: Optional[float] = None
     given_up: bool = False
+    kicked: bool = False
 
     def create_connection_state(self) -> VoiceConnectionState:
         return AmyVoiceConnection(self)
@@ -155,7 +156,8 @@ class AmyVoiceClient(discord.VoiceClient):
             await super().disconnect(force=True)
             return
         deadline = time.monotonic() + LEAVE_TIMEOUT
-        while self.guild.me.voice is not None and time.monotonic() < deadline:
+        while (self.guild.voice_client is None and self.guild.me.voice is not None
+               and time.monotonic() < deadline):
             await asyncio.sleep(RECONNECT_POLL)
 
     async def on_voice_state_update(self, data: Any) -> None:
@@ -164,6 +166,7 @@ class AmyVoiceClient(discord.VoiceClient):
         self._connection._disconnected.clear()
         await super().on_voice_state_update(data)
         if guild.voice_client is not self:
+            self.kicked = True
             self.client.dispatch("voice_kicked", channel)
 
 
@@ -176,13 +179,22 @@ async def reconnect_settled(guild: discord.Guild) -> bool:
 
 
 async def connect_to(channel: VocalChannel) -> discord.VoiceClient:
+    tried: List[AmyVoiceClient] = []
+
+    def first_try(client: discord.Client, target: Any) -> AmyVoiceClient:
+        tried.append(AmyVoiceClient(client, target))
+        return tried[0]
+
     try:
-        client = await channel.connect(cls=AmyVoiceClient, timeout=FIRST_CONNECT_TIMEOUT, self_deaf=True)
+        return await channel.connect(cls=first_try, timeout=FIRST_CONNECT_TIMEOUT, self_deaf=True)
     except asyncio.TimeoutError:
-        log.warning("Voice connection timed out, trying once more")
-        return await channel.connect(cls=AmyVoiceClient, timeout=CONNECT_TIMEOUT, self_deaf=True)
-    client._connection.timeout = CONNECT_TIMEOUT
-    return client
+        if tried[0].kicked:
+            raise
+    finally:
+        for client in tried:
+            client._connection.timeout = CONNECT_TIMEOUT
+    log.warning("Voice connection timed out, trying once more")
+    return await channel.connect(cls=AmyVoiceClient, timeout=CONNECT_TIMEOUT, self_deaf=True)
 
 
 async def connect_unless_connected(guild: discord.Guild, channel: VocalChannel) -> bool:
