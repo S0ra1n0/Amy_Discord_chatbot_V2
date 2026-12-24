@@ -319,7 +319,8 @@ song (you don't need to be in a voice channel for that). They come from
 every lyrics card says so. The card is titled with the song that was matched, so you can see at a
 glance when it's wrong - and it sometimes is, especially for covers, remixes and fan versions
 (a "Heat Abnormal (English Cover)" finds the original's lyrics). If it picks the wrong song,
-give it the artist and title yourself.
+give it the artist and title yourself. For the playing track, a result that shares neither the
+artist, the title nor the length is not shown at all.
 
 Track titles are tidied before searching: brackets such as `(Official Video)` or `【...】`, a
 `feat.` credit and anything after `|` are dropped, and `Artist - Song` is split into artist and

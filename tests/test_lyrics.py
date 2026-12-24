@@ -342,10 +342,11 @@ try:
     check("no duration: the first attempt's record is used, no second request",
           f.title == "Live cut" and len(calls) == 1, calls)
     calls.clear()
-    fake_search.answers = [[], [rec(title="Only via q", duration=100)]]
+    fake_search.answers = [[], [rec(artist="Foo", title="Bar", duration=100),
+                                rec(artist="アーティスト", title="Song (Album)", duration=100)]]
     f = asyncio.run(lyrics.find_lyrics(lyrics.Terms("Artist", "Song"), 320))
-    check("duration: a fallback from the q search is still returned",
-          f is not None and f.title == "Only via q", f)
+    check("duration: the same title by an artist written differently is still a guess",
+          f is not None and f.title == "Song (Album)", f)
     # Wrong-song guard: the free-text round only accepts a right-length record whose names
     # loosely match; otherwise the first search's guess stands.
     calls.clear()
@@ -394,6 +395,11 @@ try:
     f = asyncio.run(lyrics.find_lyrics(lyrics.Terms("Kenshi Yonezu", "Lemon"), 270))
     check("duration: nothing name-matches -> the right-length record still beats the first",
           f is not None and f.title == "Qux", f)
+    calls.clear()
+    fake_search.answers = [[rec(artist="The Mo", title="Bring Me a Spotlight", duration=175)]]
+    f = asyncio.run(lyrics.find_lyrics(lyrics.Terms(None, "Me at the zoo"), 19))
+    check("duration: neither the names nor the length match -> not found, not somebody else's song",
+          f is None and calls == [{"q": "Me at the zoo"}], (f, calls))
     check("names_match without an artist falls back to the title",
           lyrics.names_match(rec(artist="Zed", title="Song"), lyrics.Terms(None, "song")))
     check("names_match is crosswise and loose",

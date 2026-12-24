@@ -233,7 +233,10 @@ async def find_lyrics(terms: Terms, duration: Optional[float] = None) -> Optiona
         found = choose_result(candidates, duration, strict=True)
         if found is not None:
             return found
-        if fallback is None:
-            named = choose_result(candidates) if free_text and candidates else None
-            fallback = named or choose_result(results, duration)
+        if fallback is None and not free_text:
+            fallback = choose_result(results, duration)
+        elif fallback is None:
+            same_title = [r for r in results if names_match(r, Terms(None, terms.title))]
+            fallback = (choose_result(candidates) or choose_result(results, duration, strict=True)
+                        or choose_result(same_title))
     return fallback
