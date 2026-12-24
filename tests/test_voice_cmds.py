@@ -11,8 +11,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _check import record
 import discord
 
-from _fakes import (Guild, Interaction, Member, Perms, VoiceChannel, VoiceClient,
-                    load_bot, make_track, run_music, run_voice, text_of)
+from _fakes import (HANGS, Guild, Interaction, Member, NoDelay, Perms, VoiceChannel, VoiceClient,
+                    fake_voice_socket, gateway_bot, load_bot, make_track, run_music, run_voice,
+                    socket_problems, text_of)
 
 amy = load_bot()
 
@@ -789,62 +790,6 @@ finally:
     amy.music_manager.cleanup(500)
 
 
-class _VoiceSocket:
-    seq_ack = -1
-
-    def __init__(self, connection):
-        self.connection, self.secret_key = connection, None
-        self.dropped = asyncio.get_running_loop().create_future()
-
-    async def poll_event(self):
-        if self.secret_key is None:
-            self.connection.ip, self.secret_key = "127.0.0.1", [0] * 32
-            return
-        raise discord.ConnectionClosed(None, shard_id=None, code=await self.dropped)
-
-    def drop(self, code):
-        if not self.dropped.done():
-            self.dropped.set_result(code)
-
-    async def close(self, code=1000):
-        self.drop(code)
-
-    async def speak(self, state):
-        return None
-
-
-class _Gateway:
-    def __init__(self, state):
-        self.state, self.seen, self.answering = state, [], asyncio.Event()
-        self.answering.set()
-
-    async def voice_state(self, guild_id, channel_id, self_mute=False, self_deaf=False):
-        if channel_id is not None:
-            await self.answering.wait()
-        asyncio.get_running_loop().call_soon(self.tell, channel_id)
-
-    def tell(self, channel_id):
-        if channel_id is None and self.seen[-1:] == [None]:
-            return
-        self.seen.append(channel_id)
-        self.moves(1, channel_id)
-        if channel_id is not None:
-            self.state.parse_voice_server_update(
-                {"guild_id": "500", "token": "t", "endpoint": "voice.test"})
-
-    def moves(self, user_id, channel_id):
-        self.state.parse_voice_state_update({
-            "guild_id": "500", "user_id": str(user_id), "session_id": "s", "suppress": False,
-            "channel_id": channel_id and str(channel_id), "deaf": False, "mute": False,
-            "self_deaf": True, "self_mute": False, "self_video": False,
-            "request_to_speak_timestamp": None})
-
-
-class _NoDelay:
-    def delay(self):
-        return 0
-
-
 async def _until(happened):
     async def spin():
         while not happened():
@@ -854,50 +799,30 @@ async def _until(happened):
         await asyncio.sleep(0)
 
 
-def _real_guild(state):
-    def member(user_id, name, bot):
-        return {"user": {"id": user_id, "username": name, "discriminator": "0", "avatar": None,
-                         "bot": bot},
-                "roles": [], "joined_at": "2026-01-01T00:00:00+00:00", "deaf": False,
-                "mute": False, "flags": 0}
-    return discord.Guild(state=state, data={
-        "id": "500", "name": "Server", "owner_id": "42", "member_count": 2,
-        "roles": [{"id": "500", "name": "@everyone", "permissions": "0", "position": 0,
-                   "color": 0, "colors": {"primary_color": 0}, "hoist": False,
-                   "managed": False, "mentionable": False, "flags": 0}],
-        "channels": [{"id": "779", "type": 2, "name": "Made", "position": 0, "bitrate": 64000,
-                      "user_limit": 0, "permission_overwrites": []}],
-        "members": [member("1", "Amy", True), member("99", "Listener", False)]})
-
-
 async def _made_room_after(happen):
-    bot, state, deleted = amy.bot, amy.bot._connection, []
+    bot, deleted = amy.bot, []
 
     async def delete_channel(channel_id, reason=None):
         deleted.append(channel_id)
 
-    real = bot.loop, state.loop, state.user, state._get_websocket, bot.http.delete_channel
-    gateway = _Gateway(state)
-    bot.loop = state.loop = asyncio.get_running_loop()
-    state.user = Member(1, is_bot=True)
-    state._get_websocket, bot.http.delete_channel = lambda guild_id: gateway, delete_channel
-    guild = _real_guild(state)
-    state._add_guild(guild)
-    room = guild.get_channel(779)
+    real, bot.http.delete_channel = bot.http.delete_channel, delete_channel
     try:
-        vc = await amy.voice.connect_to(room)
-        amy.voice_manager.mark_created(room.id, guild.id)
-        await happen(guild, vc, gateway)
-        remembered = (amy.voice_manager.is_bot_created(room.id),
-                      (room.id, guild.id) in amy.db.get_bot_voice_channels())
-        await amy.voice.leave_voice(guild, amy.voice_manager)
-        return gateway.seen, remembered, deleted
+        with gateway_bot(amy) as (guild, gateway):
+            room = guild.get_channel(779)
+            try:
+                vc = await amy.voice.connect_to(room)
+                amy.voice_manager.mark_created(room.id, guild.id)
+                await happen(guild, vc, gateway)
+                remembered = (amy.voice_manager.is_bot_created(room.id),
+                              (room.id, guild.id) in amy.db.get_bot_voice_channels())
+                await amy.voice.leave_voice(guild, amy.voice_manager)
+                return gateway.seen, remembered, deleted
+            finally:
+                amy.voice_manager.unmark_created(room.id)
+                if guild.voice_client is not None:
+                    await guild.voice_client.disconnect(force=True)
     finally:
-        amy.voice_manager.unmark_created(room.id)
-        if guild.voice_client is not None:
-            await guild.voice_client.disconnect(force=True)
-        state._remove_guild(guild)
-        (bot.loop, state.loop, state.user, state._get_websocket, bot.http.delete_channel) = real
+        bot.http.delete_channel = real
 
 
 async def _drops_and_reconnects(guild, vc, gateway):
@@ -974,19 +899,6 @@ def _song_is_queued(gateway):
     amy.music_manager.player_for(500).queue.append(make_track(amy, "song"))
 
 
-_socket_problems, _HANGS = [], object()
-
-
-async def _fake_voice_socket(connection, **options):
-    if _socket_problems:
-        await asyncio.sleep(0.1)
-        problem = _socket_problems.pop(0)
-        if problem is _HANGS:
-            await asyncio.sleep(60)
-        raise problem
-    return _VoiceSocket(connection)
-
-
 class _EndlessSong(discord.AudioSource):
     def read(self):
         return b"frame"
@@ -1014,7 +926,7 @@ def drops_while_playing(problems, meanwhile, songs):
         async def prepare(track, volume, start_at, filter_name):
             starts.append((track.title, round(start_at)))
             if starts == [("slow", 0)]:
-                _socket_problems[:] = [_refused()]
+                socket_problems[:] = [_refused()]
                 vc.ws.drop(4006)
                 await _wait_for(lambda: not vc.is_connected())
             return _EndlessSong()
@@ -1032,13 +944,13 @@ def drops_while_playing(problems, meanwhile, songs):
             if songs:
                 await amy.advance_playback(guild)
                 await _wait_for(lambda: sent)
-            _socket_problems[:] = problems
+            socket_problems[:] = problems
             vc.ws.drop(4006)
             await _wait_for(lambda: not vc.is_connected())
             if meanwhile is not None:
                 await meanwhile(guild, vc, gateway)
             await _wait_for(lambda: guild.voice_client is None or (
-                not _socket_problems and guild.voice_client.is_connected()), 4)
+                not socket_problems and guild.voice_client.is_connected()), 4)
             sent.clear()
             await _wait_for(lambda: sent, 2)
             now = guild.voice_client
@@ -1048,7 +960,7 @@ def drops_while_playing(problems, meanwhile, songs):
                 queue=[t.title for t in player.queue], voice="left" if now is None else "connected" if now.is_connected() else "stuck",
                 one_client=now is vc or _stopped_trying(vc._connection))
         finally:
-            _socket_problems.clear()
+            socket_problems.clear()
             for client in {vc, guild.voice_client} - {None}:
                 client.stop()
             await asyncio.sleep(0.05)
@@ -1061,14 +973,14 @@ def _stopped_trying(connection):
 
 
 async def _is_told_to_leave(guild, vc, gateway):
-    await _wait_for(lambda: not _socket_problems)
+    await _wait_for(lambda: not socket_problems)
     await amy.voice.leave_voice(guild, amy.voice_manager, on_cleanup=amy.cleanup_guild_music)
     await asyncio.sleep(0.05)
 
 
 async def _gets_a_new_server_and_is_given_up_on(guild, vc, gateway):
-    await _wait_for(lambda: not _socket_problems)
-    _socket_problems.append(_HANGS)
+    await _wait_for(lambda: not socket_problems)
+    socket_problems.append(HANGS)
     guild._state.parse_voice_server_update({"guild_id": "500", "token": "t", "endpoint": "new.test"})
     await _is_given_up_on(guild, vc, gateway)
 
@@ -1079,7 +991,7 @@ async def _skips(guild, vc, gateway):
 
 
 async def _is_given_up_on(guild, vc, gateway):
-    await _wait_for(lambda: not _socket_problems)
+    await _wait_for(lambda: not socket_problems)
     vc.lost_at = amy.time.monotonic() - 500
     amy.music_manager.player_for(500).started_at = vc.lost_at - 60
     await amy.voice_watch_task.coro()
@@ -1100,8 +1012,8 @@ async def _is_given_up_on_and_cannot_rejoin(guild, vc, gateway):
 
 _reconnect_real = (discord.voice_state.ExponentialBackoff,
                    discord.voice_state.DiscordVoiceWebSocket.from_connection_state)
-discord.voice_state.ExponentialBackoff = _NoDelay
-discord.voice_state.DiscordVoiceWebSocket.from_connection_state = _fake_voice_socket
+discord.voice_state.ExponentialBackoff = NoDelay
+discord.voice_state.DiscordVoiceWebSocket.from_connection_state = fake_voice_socket
 try:
     for label, happen, expect in (
             ("a channel Amy made is remembered through a voice reconnect, then deleted when she leaves",
@@ -1147,15 +1059,15 @@ try:
              [OSError("no network")], _is_given_up_on, ("first", "second"),
              dict(playing=True, starts=[("first", 0), ("first", 60)], current="first",
                   queue=["second"], voice="connected")),
-            ("...also while discord.py is still trying, and its attempt is stopped", [_HANGS],
+            ("...also while discord.py is still trying, and its attempt is stopped", [HANGS],
              _is_given_up_on, ("first", "second"),
              dict(playing=True, starts=[("first", 0), ("first", 60)], current="first",
                   queue=["second"], voice="connected")),
-            ("...also when that attempt had moved to a new voice server", [_HANGS],
+            ("...also when that attempt had moved to a new voice server", [HANGS],
              _gets_a_new_server_and_is_given_up_on, ("first", "second"),
              dict(playing=True, starts=[("first", 0), ("first", 60)], current="first",
                   queue=["second"], voice="connected")),
-            ("leaving while voice is down stops discord.py from coming back", [_HANGS],
+            ("leaving while voice is down stops discord.py from coming back", [HANGS],
              _is_told_to_leave, ("first", "second"),
              dict(playing=False, starts=[("first", 0)], current=None, queue=[], voice="left")),
             ("a song still loading when voice drops is played once she is back", [_refused()], None,
