@@ -58,6 +58,7 @@ NETWORK = [
     "test_resolve.py",       # yt-dlp against YouTube
     "test_search.py",        # yt-dlp search
     "test_audio_path.py",    # yt-dlp + FFmpeg decoding
+    "test_scenarios.py",     # whole flows: YouTube, SoundCloud, FFmpeg, Ollama, Piper
 ]
 LIVE = [
     "smoke_start.py",        # connects to Discord with the real token
@@ -113,7 +114,7 @@ def run(name: str, py: str) -> bool:
     # Show the suite's own last line - each one ends with its summary
     tail = [l for l in (proc.stdout or "").strip().splitlines() if l.strip()]
     summary = tail[-1].strip() if tail else "(no output)"
-    print("  %s %-26s %6.1fs  %s" % (status, name, dt, summary[:70]))
+    print("  %s %-26s %6.1fs  %s" % (status, name, dt, summary if status == "SKIP" else summary[:70]))
     RESULTS[name] = status
     if status == "FAIL":
         for line in (proc.stdout or "").splitlines()[-15:]:

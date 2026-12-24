@@ -83,6 +83,36 @@ a thin shim that re-runs `test_websearch.py` with `--network` so the runner pick
 DuckDuckGo section (recency filtering, region pinning, page fetching). The runner invokes each
 suite with no arguments, which is why that shim exists rather than a flag.
 
+### `test_scenarios.py`
+
+Whole flows, end to end, in about 3 minutes. It is the gate for small fixes that would otherwise
+need a manual check in Discord. Real: the slash command callbacks, `on_ready`, `on_message`, the
+players, mixer, database, discord.py's voice client and audio thread, yt-dlp, FFmpeg, Ollama and
+Piper. Faked: Discord's gateway, voice socket and text channel (`_fakes.gateway_bot`,
+`fake_voice_socket`), and the network send, where the suite keeps every Opus packet instead.
+
+| Scenario | Checks |
+| -------- | ------ |
+| 1 chat | a tagged question gets the right answer, which grows on screen while it streams; question and reply are stored |
+| 2 music | `/join` greets; `/play` twice, `/queue`, `/skip`, `/previous`: the reply or card, and the right song is heard; the first song goes on after Amy talks over it when `/play` itself brought her in |
+| 3 links | a YouTube and a SoundCloud link are heard; any other link is refused with the reason, queues nothing, and its site is never contacted |
+| 4 pause | `/pause` is silent, `/say` is audible over it, then silence again, and `/resume` goes on from the same spot |
+| 5 restart | a first process is killed mid-song; this one restores its queue from the same database and goes on from the saved position |
+| 6 voice drop | after a short drop the same song goes on from the same spot with the queue intact, and Amy's own position agrees with it; a drop past `voice.RECONNECT_LIMIT` gets a new connection with the same song, spot and queue |
+
+"Heard" is measured, not read from a flag: the last 2 seconds sent are decoded and located in the
+song (`audioop.findfit` against a separate download), which gives both which song it is and the
+position in it. Silence and speech are judged by RMS.
+
+A song that YouTube or SoundCloud no longer serves is a FAIL. A missing service (Ollama, FFmpeg,
+the network, Piper) skips what needs it: the rest still runs, then the suite exits 77, so the
+runner reports `SKIP`, never `PASS`, with a line that names what was not tested. **As a merge gate,
+only `PASS` counts.** In a git worktree it reads the Piper voice from the main checkout. Name
+lookups for ElevenLabs and Discord are refused, and the suite first proves that with a real request.
+
+It can't show: how it looks and sounds in a Discord client, permissions, rate limits, slash command
+registration, real voice encryption and packet loss, or ElevenLabs voices.
+
 **Live** — needs a valid `DISCORD_TOKEN`; briefly brings the bot online.
 
 `smoke_start.py`
