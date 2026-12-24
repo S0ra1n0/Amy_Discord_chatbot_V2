@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 from collections import deque
+from contextlib import contextmanager
 
 import discord
 import dotenv
@@ -73,7 +74,7 @@ def assert_isolated_db(amy):
         "importing the bot" % path)
 
 
-def load_bot(use_dotenv=False):
+def load_bot(use_dotenv=False, real_voice=False):
     """Import Amy_chatbot_V2 as a module, with duck-typed voice helpers for the fakes."""
     sys.path.insert(0, PROJ)
     os.chdir(PROJ)
@@ -83,6 +84,8 @@ def load_bot(use_dotenv=False):
     sys.modules["amy"] = amy
     spec.loader.exec_module(amy)
     assert_isolated_db(amy)
+    if real_voice:
+        return amy
 
     # The real helpers isinstance-check against discord.VoiceClient / VoiceChannel, which
     # these fakes are not. The narrowing itself is exercised against real types elsewhere;
@@ -221,6 +224,110 @@ class Guild:
         self._channels = getattr(self, "_channels", {})
         self._channels[channel.id] = channel
         return channel
+
+
+class VoiceSocket:
+    seq_ack = -1
+
+    def __init__(self, connection):
+        self.connection, self.secret_key = connection, None
+        self.dropped = asyncio.get_running_loop().create_future()
+
+    async def poll_event(self):
+        if self.secret_key is None:
+            self.connection.ip, self.secret_key = "127.0.0.1", [0] * 32
+            return
+        raise discord.ConnectionClosed(None, shard_id=None, code=await self.dropped)
+
+    def drop(self, code):
+        if not self.dropped.done():
+            self.dropped.set_result(code)
+
+    async def close(self, code=1000):
+        self.drop(code)
+
+    async def speak(self, state):
+        return None
+
+
+class VoiceGateway:
+    def __init__(self, state):
+        self.state, self.seen, self.answering = state, [], asyncio.Event()
+        self.answering.set()
+
+    async def voice_state(self, guild_id, channel_id, self_mute=False, self_deaf=False):
+        if channel_id is not None:
+            await self.answering.wait()
+        asyncio.get_running_loop().call_soon(self.tell, channel_id)
+
+    def tell(self, channel_id):
+        if channel_id is None and self.seen[-1:] == [None]:
+            return
+        self.seen.append(channel_id)
+        self.moves(1, channel_id)
+        if channel_id is not None:
+            self.state.parse_voice_server_update(
+                {"guild_id": "500", "token": "t", "endpoint": "voice.test"})
+
+    def moves(self, user_id, channel_id):
+        self.state.parse_voice_state_update({
+            "guild_id": "500", "user_id": str(user_id), "session_id": "s", "suppress": False,
+            "channel_id": channel_id and str(channel_id), "deaf": False, "mute": False,
+            "self_deaf": True, "self_mute": False, "self_video": False,
+            "request_to_speak_timestamp": None})
+
+
+class NoDelay:
+    def delay(self):
+        return 0
+
+
+def real_guild(state, owner_id=42, permissions=0):
+    def member(user_id, name, bot):
+        return {"user": {"id": user_id, "username": name, "discriminator": "0", "avatar": None,
+                         "bot": bot},
+                "roles": [], "joined_at": "2026-01-01T00:00:00+00:00", "deaf": False,
+                "mute": False, "flags": 0}
+    return discord.Guild(state=state, data={
+        "id": "500", "name": "Server", "owner_id": str(owner_id), "member_count": 2,
+        "roles": [{"id": "500", "name": "@everyone", "permissions": str(permissions), "position": 0,
+                   "color": 0, "colors": {"primary_color": 0}, "hoist": False,
+                   "managed": False, "mentionable": False, "flags": 0}],
+        "channels": [{"id": "779", "type": 2, "name": "Made", "position": 0, "bitrate": 64000,
+                      "user_limit": 0, "permission_overwrites": []},
+                     {"id": "77", "type": 0, "name": "chat", "position": 0,
+                      "permission_overwrites": []}],
+        "members": [member("1", "Amy", True), member("99", "Listener", False)]})
+
+
+@contextmanager
+def gateway_bot(amy, **guild_options):
+    bot, state = amy.bot, amy.bot._connection
+    real = bot.loop, state.loop, state.user, state._get_websocket
+    gateway = VoiceGateway(state)
+    bot.loop = state.loop = asyncio.get_running_loop()
+    state.user = Member(1, is_bot=True)
+    state._get_websocket = lambda guild_id: gateway
+    guild = real_guild(state, **guild_options)
+    state._add_guild(guild)
+    try:
+        yield guild, gateway
+    finally:
+        state._remove_guild(guild)
+        bot.loop, state.loop, state.user, state._get_websocket = real
+
+
+socket_problems, HANGS = [], object()
+
+
+async def fake_voice_socket(connection, **options):
+    if socket_problems:
+        await asyncio.sleep(0.1)
+        problem = socket_problems.pop(0)
+        if problem is HANGS:
+            await asyncio.sleep(60)
+        raise problem
+    return VoiceSocket(connection)
 
 
 class SentMessage:

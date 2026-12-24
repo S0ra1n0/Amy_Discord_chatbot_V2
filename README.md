@@ -884,13 +884,15 @@ python tests/run_tests.py             # offline suites only (~27s)
 python tests/run_tests.py --all       # + network and live-Discord checks
 ```
 
-34 suites (26 offline, 7 network, 1 live) covering queue logic, speech text handling, voice mixing, spoken lines, voice permissions, embed limits, the `MUSIC_DIR` sandbox, database migrations,
+35 suites (26 offline, 8 network, 1 live) covering queue logic, speech text handling, voice mixing, spoken lines, voice permissions, embed limits, the `MUSIC_DIR` sandbox, database migrations,
 and a docs audit that fails if a command is missing from the help text or this README, or if the suite counts stated here drift from `tests/run_tests.py`.
 Line endings: the repo is LF everywhere (`.gitattributes`: `* text=auto eol=lf`), so commits carry no "LF will be replaced by CRLF" warnings; editors on Windows should keep LF.
 Offline suites need no network, no Discord token and no `.env` — they run on a fresh clone,
 which is exactly what CI does: every push and pull request runs the offline suites and
 `pyright` on Windows (`.github/workflows/checks.yml`). The network and live tiers stay local,
 since they need YouTube, Ollama and a real bot token. A suite whose dependency is missing — Ollama not running, say — is reported as **SKIPPED**, never as passed. See [tests/README.md](tests/README.md).
+
+`python tests/test_scenarios.py` (about 3 minutes) plays through what used to be a manual check in Discord: chat, `/play`, `/skip`, `/previous`, links, `/pause` with `/say`, a restart mid-song and voice drops. It runs Amy's real code with real YouTube, FFmpeg, Ollama and Piper against a stand-in for Discord, and listens to the audio she sends. It never contacts Discord or ElevenLabs.
 
 Changes go through a branch and a pull request, with a review and green CI before the owner
 merges. [CONTRIBUTING.md](CONTRIBUTING.md) has the branch, commit, PR and review rules and the
