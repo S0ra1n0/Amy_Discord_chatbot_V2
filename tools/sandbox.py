@@ -39,7 +39,9 @@ def supervise(port):
             life.stdin.write(key + "\n")
             life.stdin.flush()
             try:
-                code = life.wait()
+                # Windows: Ctrl+C doesn't interrupt Popen.wait()
+                while (code := life.poll()) is None:
+                    time.sleep(0.2)
             except KeyboardInterrupt:
                 life.stdin.close()
                 code = life.wait()
