@@ -584,12 +584,12 @@ async def restore_saved_queues() -> int:
 
 async def start_waiting_queue(guild: discord.Guild) -> int:
     player = music_manager.player_for(guild.id)
-    vc = voice.get_voice_client(guild)
-    if player.current is not None or not player.queue:
-        return 0
-    if music.music_active(vc, player):
-        return 0
-    waiting = len(player.queue)
+    async with player.lock:
+        vc = voice.get_voice_client(guild)
+        if player.current is not None or not player.queue or music.music_active(vc, player):
+            return 0
+        waiting = len(player.queue)
+        player.cancel_idle()
     await advance_playback(guild)
     return waiting
 
@@ -836,8 +836,6 @@ async def voice_join(interaction: discord.Interaction, guild: discord.Guild) -> 
 
         action = voice.decide_join_action(current_id, has_humans, target.id, is_admin_member(interaction.guild, interaction.user.id))
 
-        if action is voice.JoinAction.ALREADY_THERE:
-            return Reply(embed=ui.info_embed(f"I'm already in **{target.name}**."))
         if action is voice.JoinAction.BLOCKED_OCCUPIED:
             where = current.name if current else "another channel"
             return Reply(embed=ui.error_embed(
@@ -845,7 +843,9 @@ async def voice_join(interaction: discord.Interaction, guild: discord.Guild) -> 
                 "Join that channel, or ask an admin to move me."
             ))
         try:
-            if action is voice.JoinAction.MOVE and vc is not None:
+            if action is voice.JoinAction.ALREADY_THERE:
+                verb = "I'm already in"
+            elif action is voice.JoinAction.MOVE and vc is not None:
                 await voice.move_to(vc, guild, target)
                 verb = "Moved to"
             else:
@@ -863,14 +863,16 @@ async def voice_join(interaction: discord.Interaction, guild: discord.Guild) -> 
             log.error(f"Voice connect failed: {e}")
             return Reply(embed=ui.error_embed(f"I couldn't connect to **{target.name}**. Please try again."))
 
-    # A queue may be waiting with nothing playing - typically one restored quietly after
-    # a restart. Joining is the moment to start it. Outside the voice lock, since
+    # A queue may be waiting with nothing playing: one restored quietly after a restart, or
+    # kept after songs that couldn't play. Joining is the moment to start it. Outside the voice lock, since
     # advance_playback can take seconds to resolve the first track.
     player = music_manager.player_for(guild.id)
     if player.text_channel_id is None:
         player.text_channel_id = interaction.channel_id
     waiting = await start_waiting_queue(guild)
     note = f" Picking up {waiting} queued track(s)." if waiting else ""
+    if action is voice.JoinAction.ALREADY_THERE:
+        return Reply(embed=ui.info_embed(f"{verb} **{target.name}**.{note}"))
     announce(guild, "join")
     return Reply(embed=ui.voice_embed(f"{verb} **{target.name}**.{note}"))
 
@@ -1371,6 +1373,7 @@ async def finish_playback(guild: discord.Guild, player: music.GuildPlayer) -> No
     if player.current is not None:
         player.last_played = player.current
     player.current = None
+    player.failed = music.FailedSongs()
     player.mark_stopped()      # nothing playing, so the position clock resets
     snapshot_player(guild.id)  # nothing left to restore; drops the saved snapshot
     await refresh_now_playing(guild, stopped=True)
@@ -1423,14 +1426,16 @@ def autoplay_choice(player: music.GuildPlayer, last: music.Track,
 
 
 def unplayable_text(failed: music.FailedSongs) -> str:
-    count, title = len(failed.reasons), markup.escape_markdown(failed.last_title)
-    if failed.waiting is not None:
-        return (f"I couldn't play {count} songs in a row, so I stopped trying. YouTube may be refusing "
-                f"me right now. {failed.waiting} song(s) are still queued, from **{title}** on: "
-                "use `/join` in a few minutes to go on.")
+    count = len(failed.titles)
+    shown = [f"**{markup.escape_markdown(t)}**" for t in failed.titles[-music.FAILED_TITLES_SHOWN:]]
     if count == 1:
-        return f"I couldn't play **{title}**, so I skipped it."
-    return f"I couldn't play {count} songs in a row, so I skipped them. The last one was **{title}**."
+        return f"I couldn't play {shown[0]}, so I skipped it."
+    names = ("..., " if count > len(shown) else "") + ", ".join(shown)
+    if failed.waiting is not None:
+        return (f"I couldn't play {count} songs in a row ({names}), so I stopped trying. YouTube may be "
+                f"refusing me right now. {failed.waiting} song(s) are still queued, from {shown[-1]} on: "
+                "use `/join` in a few minutes to go on.")
+    return f"I couldn't play {count} songs in a row, so I skipped them: {names}."
 
 
 async def tell_unplayable(channel_id: Optional[int], failed: music.FailedSongs) -> None:
@@ -1440,7 +1445,7 @@ async def tell_unplayable(channel_id: Optional[int], failed: music.FailedSongs) 
     async with failed.telling:
         embed = ui.error_embed(unplayable_text(failed))
         try:
-            if failed.message is None:
+            if failed.message is None or failed.message.channel.id != channel.id:
                 failed.message = await channel.send(embed=embed)
             else:
                 await failed.message.edit(embed=embed)
@@ -1508,7 +1513,6 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
                 if give_up:
                     player.queue.appendleft(next_track)
                     player.resume_position = start_at
-                    player.failed = music.FailedSongs()
                     failed.waiting = len(player.queue)
                 music.spawn(tell_unplayable(player.text_channel_id, failed))
                 if give_up:
@@ -1625,7 +1629,8 @@ async def advance_playback(guild: discord.Guild,
 
 
 async def idle_disconnect(guild: discord.Guild) -> None:
-    """Leave after IDLE_DISCONNECT_DELAY if the queue is still empty."""
+    """Leave after IDLE_DISCONNECT_DELAY if nothing was queued. A queue kept after failures stays."""
+    waiting = len(music_manager.player_for(guild.id).queue)
     try:
         await asyncio.sleep(music.IDLE_DISCONNECT_DELAY)
     except asyncio.CancelledError:
@@ -1633,7 +1638,7 @@ async def idle_disconnect(guild: discord.Guild) -> None:
 
     async with voice_manager.lock_for(guild.id):
         player = music_manager.player_for(guild.id)
-        if player.current is not None or player.queue:
+        if player.current is not None or len(player.queue) > waiting:
             return
         vc = voice.get_voice_client(guild)
         if player.pending_requests or voice.is_reconnecting(vc):
@@ -1642,7 +1647,8 @@ async def idle_disconnect(guild: discord.Guild) -> None:
         if vc is None or vc.is_playing():
             return
         player.idle_task = None
-        left = await voice.leave_voice(guild, voice_manager, on_cleanup=cleanup_guild_music)
+        left = await voice.leave_voice(
+            guild, voice_manager, on_cleanup=cleanup_guild_music if not player.queue else snapshot_player)
     if left:
         log.info(f"Left {left} after being idle")
 #--------------------------------------
@@ -2364,6 +2370,13 @@ async def recheck_skip_vote(guild: discord.Guild) -> bool:
     return True
 
 
+def nothing_playing(player: music.GuildPlayer) -> Reply:
+    if player.queue and not player.lock.locked():
+        return _error(f"Nothing is playing, but {len(player.queue)} song(s) are waiting: "
+                      "use `/join` to start them.")
+    return _error("Nothing is playing.")
+
+
 async def music_skip(ctx: MusicContext) -> MusicResult:
     vc = ctx.connected()
     if vc is None:
@@ -2375,7 +2388,7 @@ async def music_skip(ctx: MusicContext) -> MusicResult:
     # (it sees skip_requested and abandons its new source); while the next track is still loading
     # nothing is active, so this answers "Nothing is playing."
     if not music.music_active(vc, ctx.player):
-        return _error("Nothing is playing.")
+        return nothing_playing(ctx.player)
     if verdict is access.SkipDecision.VOTE:
         return vote_to_skip(ctx, vc)
     skipped = skip_now(ctx.guild, vc, ctx.player)
@@ -2775,7 +2788,7 @@ async def music_skipto(ctx: MusicContext, position: int) -> MusicResult:
         # Nothing to stop: while the next track loads, vc.stop() does nothing and play_track's
         # new_play() would clear the flag, so the queue would be cut and the song still play.
         # Refused before the queue is touched.
-        return _refusal(BUSY_LOADING) if player.lock.locked() else _error("Nothing is playing.")
+        return _refusal(BUSY_LOADING) if player.lock.locked() else nothing_playing(player)
     target = music.peek_at(player.queue, position)
     if target is None:
         return _error("There's no track at position " + str(position) + ".")

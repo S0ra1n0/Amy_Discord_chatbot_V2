@@ -936,8 +936,8 @@ print("=== a song without any sound ===")
 
 
 class _Channel(discord.TextChannel):
-    def __init__(self):
-        self.sent = []
+    def __init__(self, channel_id):
+        self.id, self.sent = channel_id, []
 
     async def send(self, content=None, *, embed=None, view=None):
         await _discord_answers()
@@ -946,7 +946,7 @@ class _Channel(discord.TextChannel):
 
         async def edit(*, embed):
             self.sent[at] = embed.description
-        return SimpleNamespace(edit=edit)
+        return SimpleNamespace(edit=edit, channel=self)
 
 
 async def _at_once():
@@ -964,11 +964,15 @@ class _Audio(discord.AudioSource):
         return self.frame
 
 
+_elsewhere = _Channel(88)
+
+
 def _play_through(songs, silent, loop=amy.music.LoopMode.OFF, act=None, ended=None, fails=lambda title: None):
     p, it = setup(USER, "userA", songs)
     p.current, p.loop_mode, p.text_channel_id = ended, loop, 77
     it.guild.voice_client.stopped = True
-    looked_up, told, applied = [], _Channel(), []
+    looked_up, told, applied = [], _Channel(77), []
+    _elsewhere.sent.clear()
     real = (amy.music.resolve_stream_url, amy.music.build_source, amy.bot.get_channel,
             amy.refresh_now_playing, amy.autoplay_applies)
 
@@ -983,7 +987,7 @@ def _play_through(songs, silent, loop=amy.music.LoopMode.OFF, act=None, ended=No
         return _Audio(b"" if url in silent else b"sound")
 
     amy.music.resolve_stream_url, amy.music.build_source = resolve, build
-    amy.bot.get_channel, amy.refresh_now_playing = lambda _id: told, _quiet
+    amy.bot.get_channel, amy.refresh_now_playing = {77: told, 88: _elsewhere}.get, _quiet
     amy.autoplay_applies = lambda *a, **kw: applied.append(a) or False
     try:
         _drive(lambda: (act or (lambda _p, i: amy.advance_playback(i.guild)))(p, it))
@@ -1033,22 +1037,152 @@ check("...also when every stream is refused", looked_up == [t for t in _tens[:3]
 p, looked_up, told, _ = _play_through(list(_tens), set(), fails=lambda t: t + " is private" if t < "s4" else None)
 check("songs failing for different reasons are skipped, in one message",
       looked_up == _tens[:5] and p.current.title == "s4" and len(told) == 1
-      and "4 songs in a row" in told[0] and "s3" in told[0], (looked_up, told))
+      and "4 songs in a row" in told[0], (looked_up, told))
+check("...that names every one", all("**%s**" % t in told[0] for t in _tens[:4]), told)
+p, looked_up, told, _ = _play_through(["x%d" % i for i in range(40)], set(), fails=lambda t: t + " is private")
+check("...or the last ones, when there are many", len(told) == 1 and len(told[0]) < 300
+      and "40 songs" in told[0] and "**x39**" in told[0] and "**x1**" not in told[0], told)
 p, looked_up, told, _ = _play_through(["a", "good", "b"], {"a", "b"},
                                       act=lambda p, it: _then_skips(p, it))
 check("a song that plays starts the count again", len(told) == 2 and "**b**" in told[1], told)
 
 
-async def _asks_again(p, it):
-    await amy.advance_playback(it.guild)
-    await asyncio.sleep(0.1)
-    await amy.start_waiting_queue(it.guild)
+def _asks_again(ask):
+    async def act(p, it):
+        _tried.clear()
+        await amy.advance_playback(it.guild)
+        await asyncio.sleep(0.1)
+        _answers.append(text_of(await amy.music_skip(amy.MusicContext.build(it, it.guild)), it))
+        _answers.append(text_of(await ask(it), it))
+    return act
 
 
-p, looked_up, told, _ = _play_through(["a", "b", "c", "d"], set(), act=_asks_again,
-                                      fails=lambda t: "refused" if len(_tried) < 4 and not _tried.append(t) else None)
-check("asked again, she goes on where she stopped, and past a song that still fails",
-      looked_up == ["a", "b", "c", "c", "d"] and p.current.title == "d", looked_up)
+async def _plays_another(it):
+    async def found(query, requested_by, requester_id=None):
+        return amy.music.Track(title=query, query=query, requested_by=requested_by)
+    real, amy.music.resolve_metadata = amy.music.resolve_metadata, found
+    real_ffmpeg, amy.music.find_ffmpeg = amy.music.find_ffmpeg, lambda: "ffmpeg"
+    try:
+        return await amy.music_play(amy.MusicContext.build(it, it.guild), "e")
+    finally:
+        amy.music.resolve_metadata, amy.music.find_ffmpeg = real, real_ffmpeg
+
+
+_answers = []
+_refused_four_times = lambda t: "refused" if len(_tried) < 4 and not _tried.append(t) else None
+for _command, _ask, _after in (
+        ("/join", lambda it: amy.voice_join(it, it.guild), []),
+        ("/play", _plays_another, ["e"])):
+    _answers.clear()
+    p, looked_up, told, _ = _play_through(["a", "b", "c", "d"], set(), act=_asks_again(_ask),
+                                          fails=_refused_four_times)
+    check(_command + " goes on where she stopped, and past a song that still fails",
+          looked_up == ["a", "b", "c", "c", "d"] and p.current and p.current.title == "d"
+          and [t.title for t in p.queue] == _after, (looked_up, _answers))
+    check("...and /skip before it says that songs are waiting", "Nothing is playing" in _answers[0]
+          and "2 " in _answers[0] and "`/join`" in _answers[0], _answers)
+    if _command == "/join":
+        check("...and the answer says so", "already in" in _answers[1] and "2 queued" in _answers[1], _answers)
+
+
+async def _joins_while_a_song_loads(p, it):
+    loading = asyncio.ensure_future(amy.advance_playback(it.guild))
+    await asyncio.sleep(0)
+    _answers.append(text_of(await amy.voice_join(it, it.guild), it))
+    await loading
+
+
+_answers.clear()
+_play_through(["a", "b"], set(), act=_joins_while_a_song_loads)
+check("/join while a song loads does not claim to start the queue",
+      len(_answers) == 1 and "queued" not in _answers[0], _answers)
+
+
+async def _asks_for_one_at_a_time(p, it):
+    for title, channel_id in (("x", 77), ("y", 88), ("z", 88)):
+        p.text_channel_id = channel_id
+        p.queue.append(make_track(amy, title))
+        await amy.advance_playback(it.guild)
+        await asyncio.sleep(0.05)
+
+
+p, looked_up, told, _ = _play_through([], set(), act=_asks_for_one_at_a_time, fails=lambda t: "refused")
+check("songs asked for one by one are not failures in a row", not p.queue and len(told) == 1
+      and [("**%s**" % t in m, "in a row" in m) for t, m in zip("yz", _elsewhere.sent)] == [(True, False)] * 2,
+      (told, _elsewhere.sent))
+
+
+
+
+def _asked_from_elsewhere(title):
+    if title == "b":
+        amy.music_manager.player_for(GUILD).text_channel_id = 88
+    return title
+
+
+_, _, told, _ = _play_through(["a", "b"], set(), fails=_asked_from_elsewhere)
+check("a run that goes on in another channel is told there", len(told) == 1 and "**b**" not in told[0]
+      and len(_elsewhere.sent) == 1 and "**b**" in _elsewhere.sent[0], (told, _elsewhere.sent))
+
+
+def _idles(then):
+    async def act(p, it):
+        vc = it.guild.voice_client
+        real, amy.music.IDLE_DISCONNECT_DELAY = amy.music.IDLE_DISCONNECT_DELAY, 0.3
+        try:
+            await amy.advance_playback(it.guild)
+            await asyncio.sleep(0.1)
+            before = vc.disconnected
+            await then(p, it)
+            await asyncio.sleep(0.6)
+            _left.append((before, vc.disconnected))
+        finally:
+            amy.music.IDLE_DISCONNECT_DELAY = real
+    return act
+
+
+async def _nothing(p, it):
+    pass
+
+
+async def _clears(p, it):
+    p.queue.clear()
+
+
+
+_left, _real_db = [], amy.db
+amy.db = _DB(_tf.mktemp(suffix=".db"))
+try:
+    p, _, _, _ = _play_through(["a", "b", "c", "d"], set(), act=_idles(_nothing), fails=lambda t: "refused")
+    check("after giving up she still leaves when idle", _left == [(False, True)], _left)
+    _saved = amy.db.load_player_state(GUILD)
+    check("...and a restart would not bring her back by itself",
+          _saved is not None and _saved["voice_channel_id"] is None, _saved)
+    check("...and the queue waits for the next /join, saved", amy.music_manager.player_for(GUILD) is p
+          and [t.title for t in p.queue] == ["c", "d"]
+          and _saved and [t["title"] for t in _saved["tracks"]] == ["c", "d"], (p.queue, _saved))
+    _left.clear()
+    _play_through(["a", "b", "c"], set(), act=_idles(_clears), fails=lambda t: "refused")
+    check("...also when the queue was cleared meanwhile", _left == [(False, True)], _left)
+    check("...and then nothing is kept", not amy.db.load_player_state(GUILD))
+    _left.clear()
+    _tried.clear()
+
+    async def _slowly(_url, *_args):
+        await asyncio.sleep(0.5)
+        return _Audio(b"sound")
+
+    async def _joins_a_slow_one(p, it):
+        amy.music.build_source = _slowly
+        await amy.voice_join(it, it.guild)
+
+    p, _, _, _ = _play_through(["a", "b", "c"], set(), act=_idles(_joins_a_slow_one),
+                               fails=lambda t: "refused" if len(_tried) < 3 and not _tried.append(t) else None)
+    check("...but not while the song /join asked for loads", _left == [(False, False)]
+          and p.current and p.current.title == "c", _left)
+finally:
+    amy.db.conn.close()
+    amy.db = _real_db
 
 
 async def _never():
