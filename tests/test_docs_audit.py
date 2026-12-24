@@ -175,6 +175,9 @@ n_all = n_off + n_net + n_live
 _other = os.path.join("C:", os.sep, "elsewhere", "Scripts", "python.exe")
 check("runner keeps a venv Python it was started with",
       run_tests.choose_interpreter(_other, in_venv=True) == _other)
+check("the runner shows each failed check with the line after it, at most 20 of them",
+      run_tests.failure_lines("ok\n  FAIL a\n  got 1\nok\n" + "x\n" * 30) == ["  FAIL a", "  got 1"]
+      and len(run_tests.failure_lines("FAIL b\nwhy\n" * 30)) == 40)
 _proj_venv = os.path.join(run_tests.PROJ, ".venv", "Scripts", "python.exe")
 if os.path.isfile(_proj_venv):
     check("runner hands a bare system Python over to the project .venv",
