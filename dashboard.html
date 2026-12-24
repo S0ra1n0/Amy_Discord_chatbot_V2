@@ -43,7 +43,7 @@ ol { margin: .5rem 0 0; padding-left: 1.6rem; }
 .row > .grow { flex: 1; min-width: 0; }
 .setting { display: flex; justify-content: space-between; align-items: center; gap: 1rem; min-height: 2.75rem; }
 .stack > * + * { margin-top: .75rem; }
-label.block { display: block; }
+label { display: block; }
 .title { font-weight: 600; overflow-wrap: anywhere; }
 .dot { display: inline-block; width: .7rem; height: .7rem; border-radius: 50%; background: var(--error); border: 1px solid var(--quiet); }
 .dot.on { background: var(--ok); }
@@ -85,7 +85,7 @@ label.block { display: block; }
         <button id="skip" type="button">Skip</button>
         <button id="stop" type="button">Stop</button>
       </div>
-      <label class="block">Volume <output id="level"></output>
+      <label>Volume <output id="level"></output>
         <input id="volume" type="range" min="0" max="100" step="5"></label>
       <div><h2 id="queue-name">Queue</h2><p id="queue-empty" class="quiet">The queue is empty.</p><ol id="queue"></ol></div>
     </section>
