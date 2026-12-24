@@ -293,7 +293,10 @@ print("starts_immediately: OK (only alone-and-idle plays straight away)")
 
 # ---- Playback engine: seeking and stopping (review M6, L1, L2) -------------------------
 import asyncio as _aio
+import logging
+import subprocess
 import threading
+from types import SimpleNamespace
 
 
 class _Src:
@@ -497,7 +500,33 @@ try:
     finally:
         music.FIRST_FRAME_TIMEOUT = real_timeout
     assert isinstance(got, _aio.TimeoutError) and hanging.cleaned, got
+
+    for exit_code, expected in ((0, 1), (3436169992, music.STREAM_LOOKUPS)):
+        ended = [_Frames() for _ in range(20)]
+        for source in ended:
+            source._process = SimpleNamespace(wait=lambda _seconds: exit_code)
+        got, lookups = _prepare(*ended)
+        assert isinstance(got, ValueError) and lookups == expected, (exit_code, got, lookups)
     print("prepare_source: OK (a stream without sound is looked up again, and never starts)")
+
+    def _hangs(args, **options):
+        raise subprocess.TimeoutExpired(args, options["timeout"])
+
+    logged = []
+    listener = logging.Handler()
+    listener.emit = lambda record: logged.append(logging.Formatter().format(record))
+    logging.getLogger().addHandler(listener)
+    real_run, subprocess.run = subprocess.run, _hangs
+    try:
+        _aio.run(_real_build("https://stream/SECRET", 1.0, "ffmpeg"))
+        raise AssertionError("a stream that hangs must not be opened a second time")
+    except _aio.TimeoutError:
+        pass
+    finally:
+        subprocess.run = real_run
+        logging.getLogger().removeHandler(listener)
+    assert not any("SECRET" in line for line in logged), logged
+    print("build_source: OK (a stream that hangs ends there, and its address is not logged)")
 finally:
     music.resolve_stream_url, music.build_source = _real_resolve, _real_build
 

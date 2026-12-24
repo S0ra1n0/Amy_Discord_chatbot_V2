@@ -379,10 +379,10 @@ async def pauses_speaks_and_resumes(can_speak):
 
 async def looks_refused_streams_up_again():
     await stop_song()
-    since, refusals[:] = len(sent), [SONG] * 2
+    since, refusals[:] = len(sent), [SONG] * 3
     await use(amy.slash_play, SONG)
     await hear("a song is heard although its first two streams are refused", SONG, since)
-    check("...both were asked for", not refusals, refusals)
+    check("...after its own lookup and two more", not refusals, refusals)
     refusals[:] = [SONG]
     reply, since = await use(amy.slash_seek, "0:30"), len(sent)
     check("/seek answers", "Jumped" in reply, reply)

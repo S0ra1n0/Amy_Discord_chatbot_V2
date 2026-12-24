@@ -5,6 +5,7 @@ import random
 import re
 import time
 import shutil
+import subprocess
 import urllib.parse
 from collections import deque
 from contextlib import contextmanager
@@ -43,7 +44,8 @@ DEFAULT_VOLUME: float = 1.0
 OPUS_PASSTHROUGH_THRESHOLD: float = 0.99
 SEEK_END_MARGIN: int = 2
 STREAM_LOOKUPS: int = 4
-FIRST_FRAME_TIMEOUT: float = 20.0
+FIRST_FRAME_TIMEOUT: float = 10.0
+FAILURES_IN_A_ROW: int = 3
 OPUS_HEADERS = (b"OpusHead", b"OpusTags")
 MAX_OPUS_BITRATE: int = 512
 
@@ -650,6 +652,21 @@ def normalise_filter(name: Optional[str]) -> Optional[str]:
     return key if key in FILTER_PRESETS else None
 
 
+class FailedSongs:
+    def __init__(self) -> None:
+        self.reasons: List[str] = []
+        self.last_title: str = ""
+        self.waiting: Optional[int] = None
+        self.message: Optional[discord.Message] = None
+        self.telling: asyncio.Lock = asyncio.Lock()
+
+    def add(self, title: str, reason: str) -> bool:
+        self.last_title = title
+        self.reasons.append(re.sub(r"^\[[^]]+\] \S+: ", "", reason))
+        latest = self.reasons[-FAILURES_IN_A_ROW:]
+        return len(latest) == FAILURES_IN_A_ROW and len(set(latest)) == 1
+
+
 class GuildPlayer:
     def __init__(self, guild_id: int) -> None:
         self.guild_id = guild_id
@@ -683,9 +700,11 @@ class GuildPlayer:
         self.play_id: int = 0
         self.pending_requests: int = 0
         self.leaving: bool = False
+        self.failed: FailedSongs = FailedSongs()
 
     def new_play(self) -> None:
         self.play_id += 1
+        self.failed = FailedSongs()
         self.skip_votes.clear()
         self.skip_requested = False
 
@@ -893,6 +912,19 @@ def source_options(filter_name: str = FILTER_OFF) -> str:
     return f"{FFMPEG_OPTIONS} -af {chain}" if chain else FFMPEG_OPTIONS
 
 
+def probe_codec(source: str, executable: str) -> Tuple[Optional[str], Optional[int]]:
+    try:
+        said = subprocess.run(
+            [executable, "-nostdin", "-hide_banner", "-i", source], stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, timeout=FIRST_FRAME_TIMEOUT,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        raise asyncio.TimeoutError("the stream sent nothing") from None
+    codec = re.search(r"Stream #0.*?Audio: (\w+)", said)
+    bitrate = re.search(r"(\d+) kb/s", said, re.IGNORECASE)
+    return codec and codec[1], bitrate and max(int(bitrate[1]), MAX_OPUS_BITRATE)
+
+
 async def build_source(
     stream_url: str, volume: float, ffmpeg: Optional[str], start_at: float = 0.0,
     filter_name: str = FILTER_OFF,
@@ -903,8 +935,8 @@ async def build_source(
 
     if volume >= OPUS_PASSTHROUGH_THRESHOLD and not filter_chain(filter_name):
         try:
-            codec, bitrate = await discord.FFmpegOpusAudio.probe(
-                stream_url, method="fallback", executable=executable)
+            codec, bitrate = await asyncio.get_running_loop().run_in_executor(
+                None, probe_codec, stream_url, executable)
             return discord.FFmpegOpusAudio(
                 stream_url,
                 codec=codec,
@@ -913,6 +945,8 @@ async def build_source(
                 before_options=before,
                 options=f"{options} {FFMPEG_COPY_SEEK_OPTIONS}" if start_at > 0 else options,
             )
+        except asyncio.TimeoutError:
+            raise
         except Exception as e:  # boundary: not every probe failure is typed, and PCM still works
             log_failure("Opus probe failed, using PCM", e,
                         lookup_errors() + (discord.ClientException,), level=logging.WARNING, logger=log)
@@ -941,27 +975,59 @@ def _put_back(source: discord.AudioSource, frame: bytes) -> None:
     source.read = read_again
 
 
-async def prepare_source(track: Track, volume: float, start_at: float = 0.0,
-                         filter_name: str = FILTER_OFF) -> discord.AudioSource:
-    loop = asyncio.get_running_loop()
+def _reached_the_end(source: discord.AudioSource) -> bool:
+    process = getattr(getattr(source, "original", source), "_process", None)
+    try:
+        return process is not None and process.wait(1) == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def _starts_with_sound(source: discord.AudioSource) -> bool:
+    frame = _read_past_headers(source)
+    if frame:
+        _put_back(source, frame)
+    elif _reached_the_end(source):
+        raise ValueError("there is no sound from that position on")
+    return bool(frame)
+
+
+async def _source_with_sound(track: Track, volume: float, start_at: float,
+                             filter_name: str) -> Optional[discord.AudioSource]:
+    stream_url = await resolve_stream_url(track)
+    source = await build_source(stream_url, volume, find_ffmpeg(), start_at, filter_name)
+    sound = False
+    try:
+        sound = await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(
+            None, _starts_with_sound, source), FIRST_FRAME_TIMEOUT)
+    finally:
+        if not sound:
+            _discard(source)
+    return source if sound else None
+
+
+async def prepare_source(
+    track: Track, volume: float, start_at: float = 0.0, filter_name: str = FILTER_OFF,
+    wanted: Callable[[], bool] = lambda: True,
+) -> Optional[discord.AudioSource]:
     for _ in range(1 if track.is_local else STREAM_LOOKUPS):
-        stream_url = await resolve_stream_url(track)
-        source = await build_source(stream_url, volume, find_ffmpeg(), start_at, filter_name)
-        frame = b""
         try:
-            frame = await asyncio.wait_for(
-                loop.run_in_executor(None, _read_past_headers, source), FIRST_FRAME_TIMEOUT)
-        finally:
-            if not frame:
-                _discard(source)
-        if frame:
-            _put_back(source, frame)
+            source = await _source_with_sound(track, volume, start_at, filter_name)
+        except Exception:       # boundary: a failure only matters while the song is wanted
+            if wanted():
+                raise
+            return None
+        if source is not None:
             return source
+        if not wanted():
+            return None
         log.warning(f"FFmpeg got no sound for {track.title}")
     raise ValueError("no sound came out of it")
 
 
-def _discard(source: discord.AudioSource) -> None:
+def _discard(source: Optional[discord.AudioSource]) -> None:
+    if source is None:
+        return
     try:
         source.cleanup()
     except Exception:       # boundary: releasing a source that never played is best effort
@@ -995,8 +1061,9 @@ async def play_track(
 ) -> bool:
     generation = player.generation
     filter_name = player.filter_name
-    source = await prepare_source(track, player.volume, start_at, filter_name)
-    if player.generation != generation:
+    source = await prepare_source(track, player.volume, start_at, filter_name,
+                                  lambda: player.generation == generation)
+    if source is None or player.generation != generation:
         _discard(source)
         log.info(f"Not starting {track.title}: playback was stopped while it loaded")
         return False
@@ -1018,12 +1085,14 @@ async def restart_at(
     if player.skip_requested:
         log.info(f"Not seeking {track.title}: it was already skipped")
         return False
-    source = await prepare_source(track, player.volume, position, filter_name)
+    source = await prepare_source(
+        track, player.volume, position, filter_name,
+        lambda: player.generation == generation and not player.skip_requested)
     if player.generation != generation:
         _discard(source)
         log.info(f"Not seeking {track.title}: playback was stopped while it loaded")
         return False
-    if player.skip_requested:
+    if source is None or player.skip_requested:
         _discard(source)
         log.info(f"Not seeking {track.title}: it was skipped while the new source loaded")
         return False

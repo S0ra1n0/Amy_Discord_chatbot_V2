@@ -1,5 +1,5 @@
 """Verify the opus-passthrough path engages on a real YouTube stream."""
-import asyncio, io, os, sys
+import asyncio, io, os, socket, sys, time
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
 # Resolve the project root from this file, so the suite runs from any checkout
 PROJ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -98,6 +98,40 @@ if _ff:
         assert abs(_n - _expect) <= 12, "filter %s: %d frames, expected ~%d" % (_name, _n, _expect)
         if _chain:
             assert isinstance(_src, discord.PCMVolumeTransformer), "a filter must not pass opus through"
+    _builds, _real_build = [], music.build_source
+    _real_resolve, _real_timeout = music.resolve_stream_url, music.FIRST_FRAME_TIMEOUT
+
+    async def _counted(*args):
+        _builds.append(args)
+        return await _real_build(*args)
+
+    async def _address(_track):
+        return _wav
+
+    music.build_source, music.resolve_stream_url = _counted, _address
+    for _volume in (1.0, 0.5):
+        _builds.clear()
+        try:
+            asyncio.run(music.prepare_source(music.Track(title="t", query="t"), _volume, 60.0))
+            raise AssertionError("there is no sound a minute into 6 seconds")
+        except ValueError as _e:
+            assert len(_builds) == 1 and "from that position" in str(_e), (_builds, _e)
+    print("  a start past the end is not looked up again")
+
+    _silent = socket.create_server(("127.0.0.1", 0))
+    async def _address(_track):
+        return "http://127.0.0.1:%d/x" % _silent.getsockname()[1]
+    music.resolve_stream_url, music.FIRST_FRAME_TIMEOUT = _address, 1.0
+    for _volume in (1.0, 0.5):
+        _began = time.monotonic()
+        try:
+            asyncio.run(music.prepare_source(music.Track(title="t", query="t"), _volume))
+            raise AssertionError("a server that says nothing has no sound")
+        except asyncio.TimeoutError:
+            print("  a stream that hangs is given up after %.1f s (limit 1 s)" % (time.monotonic() - _began))
+    _silent.close()
+    music.build_source, music.resolve_stream_url, music.FIRST_FRAME_TIMEOUT = (
+        _real_build, _real_resolve, _real_timeout)
     os.remove(_wav)
     os.rmdir(_dir)
 else:

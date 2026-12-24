@@ -1,7 +1,9 @@
 import asyncio
 import io
+import logging
 import os
 import sys
+from types import SimpleNamespace
 
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
 # Resolve the project root from this file, so the suite runs from any checkout
@@ -938,7 +940,20 @@ class _Channel(discord.TextChannel):
         self.sent = []
 
     async def send(self, content=None, *, embed=None, view=None):
+        await _discord_answers()
+        at = len(self.sent)
         self.sent.append(embed.description)
+
+        async def edit(*, embed):
+            self.sent[at] = embed.description
+        return SimpleNamespace(edit=edit)
+
+
+async def _at_once():
+    return None
+
+
+_discord_answers = _at_once
 
 
 class _Audio(discord.AudioSource):
@@ -949,7 +964,7 @@ class _Audio(discord.AudioSource):
         return self.frame
 
 
-def _play_through(songs, silent, loop=amy.music.LoopMode.OFF, act=None, ended=None):
+def _play_through(songs, silent, loop=amy.music.LoopMode.OFF, act=None, ended=None, fails=lambda title: None):
     p, it = setup(USER, "userA", songs)
     p.current, p.loop_mode, p.text_channel_id = ended, loop, 77
     it.guild.voice_client.stopped = True
@@ -959,6 +974,9 @@ def _play_through(songs, silent, loop=amy.music.LoopMode.OFF, act=None, ended=No
 
     async def resolve(track):
         looked_up.append(track.title)
+        reason = fails(track.title)
+        if reason is not None:
+            raise ValueError(reason)
         return track.title
 
     async def build(url, *_args):
@@ -993,7 +1011,96 @@ for _mode in (amy.music.LoopMode.TRACK, amy.music.LoopMode.QUEUE):
 p, looked_up, _, _ = _play_through(["mute", "good"], {"mute"}, ended=make_track(amy, "ended"))
 check("the song before it is recorded once", [t.title for t in p.history] == ["ended"]
       and p.current.title == "good", [t.title for t in p.history])
+
+async def _then_skips(p, it):
+    await amy.advance_playback(it.guild)
+    await asyncio.sleep(0.1)
+    amy.skip_now(it.guild, it.guild.voice_client, p)
+    await amy.advance_playback(it.guild)
+
+
+_tried = []
+_tens = ["s%d" % i for i in range(10)]
+p, looked_up, told, _ = _play_through(list(_tens), set(_tens), fails=lambda t: "[youtube] %s: not a bot" % t)
+check("three songs failing for the same reason end the attempts", looked_up == _tens[:3], looked_up)
+check("...the queue is kept, from the third on", [t.title for t in p.queue] == _tens[2:]
+      and p.current is None, [t.title for t in p.queue])
+check("...in one message that says how to go on", len(told) == 1 and "3 songs in a row" in told[0]
+      and "`/join`" in told[0] and "8 " in told[0], told)
+_, looked_up, told, _ = _play_through(list(_tens), set(_tens))
+check("...also when every stream is refused", looked_up == [t for t in _tens[:3] for _ in range(_tries)]
+      and len(told) == 1, (looked_up, told))
+p, looked_up, told, _ = _play_through(list(_tens), set(), fails=lambda t: t + " is private" if t < "s4" else None)
+check("songs failing for different reasons are skipped, in one message",
+      looked_up == _tens[:5] and p.current.title == "s4" and len(told) == 1
+      and "4 songs in a row" in told[0] and "s3" in told[0], (looked_up, told))
+p, looked_up, told, _ = _play_through(["a", "good", "b"], {"a", "b"},
+                                      act=lambda p, it: _then_skips(p, it))
+check("a song that plays starts the count again", len(told) == 2 and "**b**" in told[1], told)
+
+
+async def _asks_again(p, it):
+    await amy.advance_playback(it.guild)
+    await asyncio.sleep(0.1)
+    await amy.start_waiting_queue(it.guild)
+
+
+p, looked_up, told, _ = _play_through(["a", "b", "c", "d"], set(), act=_asks_again,
+                                      fails=lambda t: "refused" if len(_tried) < 4 and not _tried.append(t) else None)
+check("asked again, she goes on where she stopped, and past a song that still fails",
+      looked_up == ["a", "b", "c", "c", "d"] and p.current.title == "d", looked_up)
+
+
+async def _never():
+    await asyncio.sleep(60)
+
+
+async def _unreachable():
+    raise OSError("Cannot connect to host discord.com:443")
+
+
+_warned = []
+_listener = logging.Handler()
+_listener.emit = lambda record: _warned.append((record.levelname, record.getMessage(), record.exc_info))
+logging.getLogger("amy").addHandler(_listener)
+for _name, _discord_answers in (("can't be reached", _unreachable), ("doesn't answer", _never)):
+    p, looked_up, told, _ = _play_through(["mute", "good"], {"mute"}, act=lambda _p, it: asyncio.wait(
+        {asyncio.ensure_future(amy.advance_playback(it.guild))}, timeout=2))
+    check("the queue goes on when Discord " + _name, p.current is not None and p.current.title == "good", looked_up)
+_discord_answers = _at_once
+logging.getLogger("amy").removeHandler(_listener)
+_warned = [w for w in _warned if "Could not say" in w[1]]
+check("...and the log says in one line that the channel wasn't told",
+      len(_warned) == 1 and _warned[0][0] == "WARNING" and not _warned[0][2], _warned)
+
+
+def _stops_during_the_lookup(title):
+    amy.music_manager.player_for(GUILD).stop_all()
+
+
+for _reason in (None, "refused"):
+    p, looked_up, told, _ = _play_through(
+        ["mute", "next"], {"mute"}, fails=lambda t: _stops_during_the_lookup(t) or _reason)
+    check("/stop during a lookup ends it at once, silently (%s)" % (_reason or "no sound"),
+          looked_up == ["mute"] and not told and p.current is None, (looked_up, told))
 _said, _real_said = [], amy.announce
+
+
+async def _picks_a_song(p, it):
+    view = amy.SearchResults([make_track(amy, "mute")], USER, it.guild, query="q")
+    view.picker._values = ["0"]
+    amy.announce = lambda guild, event, **values: _said.append(event)
+    try:
+        await view.picker.callback(it)
+    finally:
+        amy.announce = _real_said
+
+
+_play_through([], {"mute"}, act=_picks_a_song)
+check("a song picked from /search is not announced without sound", not _said, _said)
+_play_through([], set(), act=_picks_a_song)
+check("...and is announced with it", _said == ["play_now"], _said)
+_said.clear()
 
 
 async def _asks_for_a_mute_song(p, it):
