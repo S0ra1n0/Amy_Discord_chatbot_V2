@@ -1066,6 +1066,33 @@ async def _is_given_up_on_and_cannot_rejoin(guild, vc, gateway):
         amy.voice.connect_to = real
 
 
+def joins_when(problems):
+    async def join():
+        loop, limits = asyncio.get_running_loop(), (voice.FIRST_CONNECT_TIMEOUT, voice.CONNECT_TIMEOUT)
+        voice.FIRST_CONNECT_TIMEOUT, voice.CONNECT_TIMEOUT = 0.5, 3
+        with gateway_bot(amy) as (guild, gateway):
+            answer = gateway.tell
+            gateway.tell = lambda channel_id: loop.call_later(0 if channel_id else 0.3, answer, channel_id)
+            socket_problems[:] = problems
+            begun = loop.time()
+            try:
+                vc = await voice.connect_to(guild.get_channel(779))
+                outcome = "joined" if vc is guild.voice_client and vc.is_connected() else "stuck"
+                limit = vc.timeout
+            except asyncio.TimeoutError:
+                outcome, limit = "refused" if guild.voice_client is None else "stuck", None
+            finally:
+                took = loop.time() - begun
+                voice.FIRST_CONNECT_TIMEOUT, voice.CONNECT_TIMEOUT = limits
+                socket_problems.clear()
+            seen = list(gateway.seen)
+            if guild.voice_client is not None:
+                await guild.voice_client.disconnect(force=True)
+            return outcome, limit, seen, took
+    voice = amy.voice
+    return asyncio.run(join())
+
+
 _reconnect_real = (discord.voice_state.ExponentialBackoff,
                    discord.voice_state.DiscordVoiceWebSocket.from_connection_state)
 discord.voice_state.ExponentialBackoff = NoDelay
@@ -1143,6 +1170,16 @@ try:
         except Exception as e:
             got = repr(e)
         verify(label, got == dict(expect, one_client=True), got)
+
+    for label, problems, expect, longest in (
+            ("a voice connection that hangs is tried once more", [HANGS],
+             ("joined", 3, [779, None, 779]), 2),
+            ("...and refused after the second try, without waiting any longer", [HANGS, HANGS],
+             ("refused", None, [779, None, 779, None]), 5),
+            ("...and a first try that works keeps the usual limit for reconnects", [],
+             ("joined", 3, [779]), 0.4)):
+        *got, took = joins_when(problems)
+        verify(label, tuple(got) == expect and took < longest, (got, took))
 
     _heard, _positions = [], []
     asyncio.run(_made_room_after(_speaks_over_a_song))

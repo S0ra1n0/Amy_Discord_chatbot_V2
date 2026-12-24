@@ -18,6 +18,9 @@ DEFAULT_CHANNEL_NAME: str = "Amy's Room"
 # Discord's channel name limit
 MAX_CHANNEL_NAME_LEN: int = 100
 EMPTY_DISCONNECT_DELAY: int = 60
+FIRST_CONNECT_TIMEOUT: float = 10.0
+CONNECT_TIMEOUT: float = 30.0
+LEAVE_TIMEOUT: float = 3.0
 RECONNECT_LIMIT: int = 120
 RECONNECT_POLL: float = 0.2
 
@@ -148,7 +151,12 @@ class AmyVoiceClient(discord.VoiceClient):
 
     async def disconnect(self, *, force: bool = False) -> None:
         self.give_up()
-        await super().disconnect(force=True)
+        if self.guild.voice_client is self:
+            await super().disconnect(force=True)
+            return
+        deadline = time.monotonic() + LEAVE_TIMEOUT
+        while self.guild.me.voice is not None and time.monotonic() < deadline:
+            await asyncio.sleep(RECONNECT_POLL)
 
     async def on_voice_state_update(self, data: Any) -> None:
         guild, channel = self.guild, self.channel
@@ -168,7 +176,13 @@ async def reconnect_settled(guild: discord.Guild) -> bool:
 
 
 async def connect_to(channel: VocalChannel) -> discord.VoiceClient:
-    return await channel.connect(cls=AmyVoiceClient, self_deaf=True)
+    try:
+        client = await channel.connect(cls=AmyVoiceClient, timeout=FIRST_CONNECT_TIMEOUT, self_deaf=True)
+    except asyncio.TimeoutError:
+        log.warning("Voice connection timed out, trying once more")
+        return await channel.connect(cls=AmyVoiceClient, timeout=CONNECT_TIMEOUT, self_deaf=True)
+    client._connection.timeout = CONNECT_TIMEOUT
+    return client
 
 
 async def connect_unless_connected(guild: discord.Guild, channel: VocalChannel) -> bool:
