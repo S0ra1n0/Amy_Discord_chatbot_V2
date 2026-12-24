@@ -232,5 +232,7 @@ Several were written *after* a bug reached the running bot, and now stop it recu
 - `test_mixer.py`, `test_queue_cmds.py` - `/shush` before the first frame of speech over a paused song left the bot sending silence, because the end of the previous hold was still marked as reported.
 - `test_regression.py` - a chat reply that ended in an exception or a cancelled task left its question in the history; a network error during a message edit ended the whole reply; `/forget` during a reply left the answer stored alone.
 - `test_ui.py` - very long `/queue` and `/websearch` replies were cut in the middle of a line, which could break a link.
+- `test_lyrics.py` - found in the browser sandbox 2026-12-25: `/lyrics` for a video without lyrics showed somebody else's song, because LRCLIB's free-text search returns songs that only share a few words. With neither names nor length matching, nothing is found; the same title by an artist written differently still counts.
+- `test_voice_cmds.py`, `test_docs_audit.py` - CI 2026-12-25: a check interrupted the hanging voice socket after a fixed 0.1 s, too early on a slow machine; it now waits until the socket hangs. The runner shows every failed check, not only the end of a suite's output.
 
 When fixing a bug, add the check that would have caught it.

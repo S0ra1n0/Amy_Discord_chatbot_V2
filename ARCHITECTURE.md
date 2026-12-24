@@ -1033,9 +1033,13 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   artist (or its track name, for "Song - Artist" order) must contain it or be contained by it
   after `_fold_name` (accents on Latin letters dropped, casefolded, "&" = "and"; marks on
   other scripts stay, so Japanese dakuten and Hangul are not folded); with no artist, the title. If
-  some pass but none is the right length, the first passing record is the guess. If NONE pass
-  (a romanized name vs a native one cannot be matched), the length is the only evidence, so the
-  duration preference over all results applies. Local files go through `local_title` before
+  some match the artist but none is the right length, the first of them is the guess. Without one
+  (a romanized name vs a native one cannot be matched), a record with the same title is the guess
+  (`same_title`: equal after tidying, as a whole or as the part around a dash that isn't the artist;
+  or a title without a dash that holds both the artist and the song), the closest in length first;
+  then one of the right length; with neither, nothing was found (LRCLIB's free-text search
+  returns songs that only share a few words). A local file has no known length, so only names count.
+  Words typed after `/lyrics` take the first record (`typed`). Local files go through `local_title` before
   `search_terms`: the extension is dropped, and so is a leading one- or two-digit number followed
   by a dot. Such a number followed by a hyphen, spaced or not, goes only when zero-padded ("01")
   or when the rest still has a spaced dash (`-`, `–` or `—`), so "21 - Adele" keeps its artist.
