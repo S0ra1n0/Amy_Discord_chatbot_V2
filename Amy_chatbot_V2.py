@@ -1330,7 +1330,8 @@ class SearchResults(discord.ui.View):
         await interaction.edit_original_response(
             embed=ui.info_embed(f"Loading **{markup.escape_markdown(track.title)}**..."), view=None)
         await advance_playback(guild)   # posts the now-playing card
-        announce(guild, "play_now", title=track.title)
+        if player.current is track:
+            announce(guild, "play_now", title=track.title)
 
 
 async def refresh_now_playing(guild: discord.Guild, stopped: bool = False,
@@ -1425,6 +1426,17 @@ def autoplay_choice(player: music.GuildPlayer, last: music.Track,
     return picks, False
 
 
+async def tell_unplayable(player: music.GuildPlayer, track: music.Track) -> None:
+    channel = bot.get_channel(player.text_channel_id) if player.text_channel_id else None
+    if not isinstance(channel, discord.TextChannel):
+        return
+    try:
+        await channel.send(embed=ui.error_embed(
+            f"I couldn't play **{markup.escape_markdown(track.title)}**, so I skipped it."))
+    except discord.HTTPException as e:
+        log.warning(f"Could not say that a song was skipped: {e}")
+
+
 async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
                         player: music.GuildPlayer, attempts: List[music.Track], *,
                         previous: Optional[music.Track], force_next: bool, going_back: bool,
@@ -1479,6 +1491,8 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
                 return
             # Skip the bad track rather than stalling the whole queue
             player.current = None
+            if not started:
+                await tell_unplayable(player, next_track)
             music.spawn(advance_playback(guild))
             return
 
@@ -2202,7 +2216,8 @@ async def look_up_and_queue(ctx: MusicContext, query: str) -> MusicResult:
 
     await status_msg.edit(content=HOURGLASS + " Loading **" + markup.escape_markdown(track.title) + "**...")
     await advance_playback(guild)   # posts the now-playing card with controls
-    announce(guild, "play_now", title=track.title)
+    if player.current is track:
+        announce(guild, "play_now", title=track.title)
     try:
         await status_msg.delete()   # the card replaces this status line
     except discord.HTTPException:

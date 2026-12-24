@@ -142,7 +142,7 @@ print("-- starting a source sets the clock rate of the filter it was built with 
 
 class _Src(discord.AudioSource):
     def read(self):
-        return b""
+        return b"sound"
 
 
 class _VC:

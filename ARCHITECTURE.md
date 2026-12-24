@@ -693,6 +693,22 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   stream URL only when it plays. `resolve_metadata` keeps yt-dlp's `webpage_url` when there is one, so
   that later lookup gets the video a search term picked. Never resolve a whole queue up front. Playlists, `/search` and
   autoplay's Mix use yt-dlp's flat extraction, which does not resolve each video.
+- **A song starts only once FFmpeg has given its first frame of sound** (`music.prepare_source`).
+  YouTube refuses 12-25% of the stream URLs yt-dlp returns (HTTP 403, at random; the same URL stays
+  refused, a new lookup usually works). FFmpeg then exits without a frame, which looks exactly like a
+  song that ended. So the first frame is read before the old source is touched, and without one the
+  song is looked up again, up to `STREAM_LOOKUPS` times. Every start goes through here: new song,
+  seek, filter, restore, rejoin. Opus headers don't count as sound; the frame that was read is
+  played first. A small ranged request can't tell instead: a refused URL answers it with 206
+  (measured), and only a request for 1 MiB or more, or an open-ended one like FFmpeg's, gets the 403.
+  Only a refused stream is looked up again, never a failed lookup: YouTube answers many lookups in a
+  short time with "confirm you're not a bot".
+- **A song that can't play is skipped, and the channel is told which one** (`tell_unplayable`). It
+  never became `current`, so it is not in the history, autoplay doesn't follow it and a loop drops it.
+  Autoplay's own picks are skipped without a message: nobody asked for them. A command says "now
+  playing" only if its song is `current` after the advance.
+- **A lookup that finds nothing raises yt-dlp's reason.** `ignoreerrors` (which lets a list skip its
+  broken entries) swallows it, so `_YtdlErrors` keeps the last one: one line, addresses removed.
 - **A `watch` or `youtu.be` share link queues one video, even with a playlist id in it.**
   `music.is_playlist_url` is False for `watch?v=...&list=...` and `youtu.be/ID?list=...`, so
   pasting one doesn't queue the whole list.

@@ -9,7 +9,13 @@ FFMPEG = music.find_ffmpeg()
 
 async def main():
     track = await music.resolve_metadata("rick astley never gonna give you up", "tester")
-    url = await music.resolve_stream_url(track)
+    for _ in range(music.STREAM_LOOKUPS):
+        url = await music.resolve_stream_url(track)
+        src = await music.build_source(url, 1.0, FFMPEG)
+        playable = music._read_past_headers(src)
+        src.cleanup()
+        if playable:
+            break
     print("resolved:", track.title[:60])
 
     src = await music.build_source(url, 1.0, FFMPEG)

@@ -17,6 +17,8 @@ OWNER, USER = 42, 99
 GUILD = 500
 CH = VoiceChannel(10, "Chung")
 
+import discord
+
 from _check import check, finish
 from discord import app_commands
 
@@ -927,6 +929,91 @@ try:
 finally:
     amy.music.play_track, amy.refresh_now_playing = _real_play, _real_refresh
 
+print()
+print("=== a song without any sound ===")
+
+
+class _Channel(discord.TextChannel):
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, content=None, *, embed=None, view=None):
+        self.sent.append(embed.description)
+
+
+class _Audio(discord.AudioSource):
+    def __init__(self, frame):
+        self.frame = frame
+
+    def read(self):
+        return self.frame
+
+
+def _play_through(songs, silent, loop=amy.music.LoopMode.OFF, act=None, ended=None):
+    p, it = setup(USER, "userA", songs)
+    p.current, p.loop_mode, p.text_channel_id = ended, loop, 77
+    it.guild.voice_client.stopped = True
+    looked_up, told, applied = [], _Channel(), []
+    real = (amy.music.resolve_stream_url, amy.music.build_source, amy.bot.get_channel,
+            amy.refresh_now_playing, amy.autoplay_applies)
+
+    async def resolve(track):
+        looked_up.append(track.title)
+        return track.title
+
+    async def build(url, *_args):
+        return _Audio(b"" if url in silent else b"sound")
+
+    amy.music.resolve_stream_url, amy.music.build_source = resolve, build
+    amy.bot.get_channel, amy.refresh_now_playing = lambda _id: told, _quiet
+    amy.autoplay_applies = lambda *a, **kw: applied.append(a) or False
+    try:
+        _drive(lambda: (act or (lambda _p, i: amy.advance_playback(i.guild)))(p, it))
+    finally:
+        (amy.music.resolve_stream_url, amy.music.build_source, amy.bot.get_channel,
+         amy.refresh_now_playing, amy.autoplay_applies) = real
+        if p.idle_task is not None:
+            p.cancel_idle()
+    return p, looked_up, told.sent, applied
+
+
+_tries = amy.music.STREAM_LOOKUPS
+p, looked_up, told, _ = _play_through(["mute *1*", "good"], {"mute *1*"})
+check("a song without sound is looked up a few times, then the next one plays",
+      looked_up == ["mute *1*"] * _tries + ["good"] and p.current and p.current.title == "good", looked_up)
+check("...the channel is told which one, once", len(told) == 1 and "mute \\*1\\*" in told[0]
+      and "couldn't play" in told[0], told)
+check("...and it doesn't count as played", not p.history and p.last_played.title == "good",
+      ([t.title for t in p.history], p.last_played))
+for _mode in (amy.music.LoopMode.TRACK, amy.music.LoopMode.QUEUE):
+    p, looked_up, told, applied = _play_through(["mute"], {"mute"}, _mode)
+    check("loop %s doesn't spin on it, and autoplay doesn't follow it" % _mode.value,
+          len(looked_up) == _tries and p.current is None and not p.queue and not p.history
+          and not applied and len(told) == 1, (looked_up, told, applied))
+p, looked_up, _, _ = _play_through(["mute", "good"], {"mute"}, ended=make_track(amy, "ended"))
+check("the song before it is recorded once", [t.title for t in p.history] == ["ended"]
+      and p.current.title == "good", [t.title for t in p.history])
+_said, _real_said = [], amy.announce
+
+
+async def _asks_for_a_mute_song(p, it):
+    async def found(query, requested_by, requester_id=None):
+        return amy.music.Track(title=query, query=query, requested_by=requested_by)
+    real, amy.music.resolve_metadata = amy.music.resolve_metadata, found
+    real_ffmpeg, amy.music.find_ffmpeg = amy.music.find_ffmpeg, lambda: "ffmpeg"
+    amy.announce = lambda guild, event, **values: _said.append(event)
+    try:
+        await amy.music_play(amy.MusicContext.build(it, it.guild), "mute")
+    finally:
+        amy.music.resolve_metadata, amy.announce = real, _real_said
+        amy.music.find_ffmpeg = real_ffmpeg
+
+
+_, _, told, _ = _play_through([], {"mute"}, act=_asks_for_a_mute_song)
+check("/play never says it is playing a song without sound", len(told) == 1 and not _said, (told, _said))
+_play_through([], set(), act=_asks_for_a_mute_song)
+check("...and says so when it is", _said == ["play_now"], _said)
+
 # ---- Phase 1B: speaking in the call ---------------------------------------------------
 print()
 print("=== speaking in the call (TTS wiring) ===")
@@ -1381,10 +1468,11 @@ try:
         return amy.music.Track(title="New Song [Lyrics]", query="https://youtu.be/n", duration=100,
                                requested_by=requested_by)
 
-    async def _no_adv(guild):
-        return None
+    async def _starts_when_idle(guild):
+        if p.current is None:
+            p.current = p.queue.popleft()
 
-    amy.music.resolve_metadata, amy.advance_playback = _resolve, _no_adv
+    amy.music.resolve_metadata, amy.advance_playback = _resolve, _starts_when_idle
     amy.music.find_ffmpeg = lambda: "ffmpeg"
     try:
         p, it = setup(USER, "userA", [])

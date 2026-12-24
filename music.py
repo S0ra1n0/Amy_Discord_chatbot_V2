@@ -42,6 +42,9 @@ LOOP_PREFIX: str = "🔁"
 DEFAULT_VOLUME: float = 1.0
 OPUS_PASSTHROUGH_THRESHOLD: float = 0.99
 SEEK_END_MARGIN: int = 2
+STREAM_LOOKUPS: int = 4
+FIRST_FRAME_TIMEOUT: float = 20.0
+OPUS_HEADERS = (b"OpusHead", b"OpusTags")
 MAX_OPUS_BITRATE: int = 512
 
 
@@ -299,29 +302,49 @@ def is_playlist_url(query: str) -> bool:
     return True
 
 
+class _YtdlErrors:
+    def __init__(self) -> None:
+        self.reason = "no result"
+
+    def debug(self, message: str) -> None:
+        pass
+
+    def warning(self, message: str) -> None:
+        pass
+
+    def error(self, message: str) -> None:
+        line = re.sub(r"\x1b\[[0-9;]*m", "", message).removeprefix("ERROR: ").split("\n")[0]
+        self.reason = re.sub(r"https?://\S+", "<link>", line)
+
+
 def _ytdl_extract_flat(url: str, first: Optional[int] = None) -> Dict[str, Any]:
     import yt_dlp
 
-    options: Any = YTDL_FLAT_OPTIONS if first is None else dict(YTDL_FLAT_OPTIONS, playlistend=first)
+    errors = _YtdlErrors()
+    options: Any = dict(YTDL_FLAT_OPTIONS, logger=errors)
+    if first is not None:
+        options["playlistend"] = first
     with yt_dlp.YoutubeDL(options) as ydl:
         raw = ydl.extract_info(url, download=False)
     if raw is None:
-        raise ValueError("no result")
+        raise ValueError(errors.reason)
     return dict(raw)
 
 
 def _ytdl_extract(query: str) -> Dict[str, Any]:
     import yt_dlp
 
-    with yt_dlp.YoutubeDL(YTDL_OPTIONS) as ydl:
+    errors = _YtdlErrors()
+    options: Any = dict(YTDL_OPTIONS, logger=errors)
+    with yt_dlp.YoutubeDL(options) as ydl:
         raw = ydl.extract_info(lookup_text(query), download=False)
     if raw is None:
-        raise ValueError("no result")
+        raise ValueError(errors.reason)
     info: Dict[str, Any] = dict(raw)
     if "entries" in info:
         entries = [e for e in info["entries"] if e]
         if not entries:
-            raise ValueError("no result")
+            raise ValueError(errors.reason)
         info = dict(entries[0])
     return info
 
@@ -903,10 +926,39 @@ async def build_source(
     return discord.PCMVolumeTransformer(source, volume=volume)
 
 
+def _read_past_headers(source: discord.AudioSource) -> bytes:
+    while True:
+        frame = source.read()
+        if not frame.startswith(OPUS_HEADERS):
+            return frame
+
+
+def _put_back(source: discord.AudioSource, frame: bytes) -> None:
+    def read_again() -> bytes:
+        del source.read
+        return frame
+
+    source.read = read_again
+
+
 async def prepare_source(track: Track, volume: float, start_at: float = 0.0,
                          filter_name: str = FILTER_OFF) -> discord.AudioSource:
-    stream_url = await resolve_stream_url(track)
-    return await build_source(stream_url, volume, find_ffmpeg(), start_at, filter_name)
+    loop = asyncio.get_running_loop()
+    for _ in range(1 if track.is_local else STREAM_LOOKUPS):
+        stream_url = await resolve_stream_url(track)
+        source = await build_source(stream_url, volume, find_ffmpeg(), start_at, filter_name)
+        frame = b""
+        try:
+            frame = await asyncio.wait_for(
+                loop.run_in_executor(None, _read_past_headers, source), FIRST_FRAME_TIMEOUT)
+        finally:
+            if not frame:
+                _discard(source)
+        if frame:
+            _put_back(source, frame)
+            return source
+        log.warning(f"FFmpeg got no sound for {track.title}")
+    raise ValueError("no sound came out of it")
 
 
 def _discard(source: discord.AudioSource) -> None:

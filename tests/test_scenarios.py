@@ -1,4 +1,5 @@
 import asyncio
+import http.server
 import io
 import json
 import os
@@ -39,6 +40,7 @@ FORBIDDEN = ("elevenlabs", "discord")
 VOICE_CAN = discord.Permissions(view_channel=True, connect=True, speak=True)
 
 hosts, sent, cards, references, not_tested, processes = [], [], [], {}, [], []
+refusals = []
 _getaddrinfo, _Popen = socket.getaddrinfo, subprocess.Popen
 amy = guild = None
 
@@ -63,6 +65,29 @@ def guarded_getaddrinfo(host, *args, **kwargs):
 
 def forbidden_lookups():
     return [name for name in hosts if any(word in name for word in FORBIDDEN)]
+
+
+class Refuses(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_error(403)
+
+    def log_message(self, *args):
+        pass
+
+
+def refuse_streams():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Refuses)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    look_up = music._ytdl_extract
+
+    def sometimes_refused(query):
+        info = look_up(query)
+        if refusals:
+            refusals.pop()
+            info["url"] = "http://127.0.0.1:%d/videoplayback" % server.server_port
+        return info
+
+    music._ytdl_extract = sometimes_refused
 
 
 def capture_packet(client, opus):
@@ -183,11 +208,19 @@ def voice_over_song(url, since, start):
 
 
 def load_reference(url):
-    try:
-        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "format": "bestaudio"}) as ydl:
-            references[url] = low_rate("-i", ydl.extract_info(url, download=False)["url"], "-t", "90")
-    except (yt_dlp.utils.YoutubeDLError, subprocess.SubprocessError) as e:
-        check("%s can be fetched to compare with" % url, False, repr(e))
+    problem = None
+    for _ in range(6):
+        try:
+            with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "format": "bestaudio"}) as ydl:
+                stream = ydl.extract_info(url, download=False)["url"]
+            references[url] = low_rate("-i", stream, "-t", "90")
+            return
+        except subprocess.SubprocessError as e:
+            problem = e
+        except yt_dlp.utils.YoutubeDLError as e:
+            problem = e
+            break
+    check("%s can be fetched to compare with" % url, False, repr(problem))
 
 
 async def wait(label, happened, seconds):
@@ -344,6 +377,30 @@ async def pauses_speaks_and_resumes(can_speak):
     check("...from where it was paused", near(start, stopped_at, 1), (start, stopped_at))
 
 
+async def looks_refused_streams_up_again():
+    await stop_song()
+    since, refusals[:] = len(sent), [SONG] * 2
+    await use(amy.slash_play, SONG)
+    await hear("a song is heard although its first two streams are refused", SONG, since)
+    check("...both were asked for", not refusals, refusals)
+    refusals[:] = [SONG]
+    reply, since = await use(amy.slash_seek, "0:30"), len(sent)
+    check("/seek answers", "Jumped" in reply, reply)
+    start = await hear("...and /seek works although the first stream is refused", SONG, since)
+    check("...at the right spot", near(start, 30, 1.5), start)
+    await use(amy.slash_play, SECOND)
+    await use(amy.slash_loop, amy.app_commands.Choice(name="track", value="track"))
+    refusals[:] = [SECOND] * music.STREAM_LOOKUPS
+    shown = len(cards)
+    await use(amy.slash_skip)
+    await wait("a song whose streams are all refused ends the music", lambda: (
+        not refusals and player().current is None and not player().lock.locked()), 25)
+    told = text_of(None, SimpleNamespace(sent=cards[shown:]))
+    check("...and the channel is told which one",
+          told.count("I couldn't play **%s**, so I skipped it." % SECOND_TITLE) == 1, told)
+    await use(amy.slash_loop, amy.app_commands.Choice(name="off", value="off"))
+
+
 async def play_until_a_drop(problems, volume=1.0, right_after_a_tick=False):
     since = await start_song(SECOND)
     client = guild.voice_client
@@ -496,6 +553,7 @@ async def scenarios(can_play, can_speak, can_chat):
         life, *_ = await asyncio.gather(asyncio.to_thread(live_and_get_killed),
                                         *(asyncio.to_thread(load_reference, url) for url in can_play))
     await start_bot()
+    refuse_streams()
     with gateway_bot(amy, owner_id=LISTENER, permissions=VOICE_CAN.value) as (guild, gateway):
         gateway.moves(LISTENER, ROOM)
         try:
@@ -504,6 +562,7 @@ async def scenarios(can_play, can_speak, can_chat):
                 await run("2 music", plays_queues_skips_and_goes_back(can_speak))
                 await run("3 links", opens_only_known_links(CLOUD in can_play))
                 await run("4 pause", pauses_speaks_and_resumes(can_speak))
+                await run("7 refused streams", looks_refused_streams_up_again())
                 await run("6a short voice drop", survives_a_short_drop())
                 await run("6b lost voice", replaces_a_lost_connection())
                 if can_speak:
@@ -545,7 +604,7 @@ def main():
     play = music.find_ffmpeg() is not None and youtube
     for ready, what in (
             (model, "1 chat (no Ollama model)"),
-            (play, "2-6 music (no FFmpeg)" if youtube else "2-6 music (YouTube unreachable)"),
+            (play, "2-7 music (no FFmpeg)" if youtube else "2-7 music (YouTube unreachable)"),
             (cloud or not play, "3 SoundCloud link (unreachable)"),
             (voice_file or not play, "2 and 4 with Amy speaking (no Piper voice)")):
         if not ready:
@@ -565,7 +624,7 @@ def main():
     if not_tested and not fails:
         print("SKIP, not tested: " + "; ".join(not_tested))
         sys.exit(77)
-    finish("ALL 6 SCENARIOS PASSED")
+    finish("ALL 7 SCENARIOS PASSED")
 
 
 fake_discord()

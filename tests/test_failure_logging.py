@@ -17,6 +17,7 @@ from _fakes import Guild, Interaction, Member, VoiceChannel, VoiceClient, load_b
 
 amy = load_bot()
 import logs
+import yt_dlp
 from yt_dlp.utils import DownloadError
 
 
@@ -57,6 +58,31 @@ logs.log_failure("Autoplay", asyncio.TimeoutError(), amy.music.lookup_errors(), 
 r = last()
 check("a TimeoutError (empty str) still names its type",
       r is not None and "TimeoutError" in r.getMessage() and r.exc_info is None, r and r.getMessage())
+
+print()
+print("=== a lookup that finds nothing says why ===")
+real_extract = yt_dlp.YoutubeDL.extract_info
+YT_DLP_SAID = ("[youtube] abc: This video is private. See https://r1.googlevideo.com/videoplayback?sig=SECRET "
+               "for more\nsecond line")
+
+
+def finds_nothing(ydl, *_args, **_kwargs):
+    ydl.report_error(YT_DLP_SAID)
+
+
+yt_dlp.YoutubeDL.extract_info = finds_nothing
+try:
+    for lookup in (amy.music._ytdl_extract, amy.music._ytdl_extract_flat):
+        cap.records.clear()
+        try:
+            lookup("some song")
+        except ValueError as e:
+            logs.log_failure("Lookup", e, amy.music.lookup_errors())
+        shown = last().getMessage() if last() else ""
+        check("%s: yt-dlp's reason, one line, no address" % lookup.__name__,
+              shown == "Lookup: ValueError: [youtube] abc: This video is private. See <link> for more", shown)
+finally:
+    yt_dlp.YoutubeDL.extract_info = real_extract
 
 print()
 print("=== the type tuples ===")

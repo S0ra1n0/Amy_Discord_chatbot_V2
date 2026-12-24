@@ -892,7 +892,7 @@ which is exactly what CI does: every push and pull request runs the offline suit
 `pyright` on Windows (`.github/workflows/checks.yml`). The network and live tiers stay local,
 since they need YouTube, Ollama and a real bot token. A suite whose dependency is missing — Ollama not running, say — is reported as **SKIPPED**, never as passed. See [tests/README.md](tests/README.md).
 
-`python tests/test_scenarios.py` (about 3 minutes) plays through what used to be a manual check in Discord: chat, `/play`, `/skip`, `/previous`, links, `/pause` with `/say`, a restart mid-song and voice drops. It runs Amy's real code with real YouTube, FFmpeg, Ollama and Piper against a stand-in for Discord, and listens to the audio she sends. It never contacts Discord or ElevenLabs.
+`python tests/test_scenarios.py` (about 3 minutes) plays through what used to be a manual check in Discord: chat, `/play`, `/skip`, `/previous`, links, `/pause` with `/say`, a restart mid-song, refused streams and voice drops. It runs Amy's real code with real YouTube, FFmpeg, Ollama and Piper against a stand-in for Discord, and listens to the audio she sends. It never contacts Discord or ElevenLabs.
 
 Changes go through a branch and a pull request, with a review and green CI before the owner
 merges. [CONTRIBUTING.md](CONTRIBUTING.md) has the branch, commit, PR and review rules and the
@@ -1030,6 +1030,10 @@ Discord audio must deliver a packet every 20ms, so stuttering is almost always t
 - **Network.** The stream reconnects automatically through brief drops (`-reconnect`, `-reconnect_on_network_error`), but a weak link to YouTube or Discord will still be audible. If Amy's connection to the voice channel drops, the song goes on where it was once she is back. If she can't get back within 2 minutes, she joins the channel again and goes on from there, or leaves if nobody is listening or nothing is queued. Time spent disconnected doesn't count towards the song's position. When she joins and Discord's voice server doesn't answer within 10 seconds, she tries once more before saying that she couldn't connect.
 
 Long queues are not a factor — stream URLs are resolved one track at a time, immediately before playing, so they can't expire while waiting.
+
+**Amy says "I couldn't play ..., so I skipped it":**
+
+YouTube refuses some streams at random. Amy looks such a song up again before it starts, up to 4 times in all, so usually you only notice a slightly longer wait. If none of them gives any sound, or the lookup itself fails, she names the song in the channel and goes on with the queue. `amy.log` has the reason. If it says "Sign in to confirm you're not a bot", YouTube is limiting your address for a while: wait before trying more songs.
 
 **Amy leaves voice on her own / never leaves:**
 

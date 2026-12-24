@@ -293,12 +293,16 @@ print("starts_immediately: OK (only alone-and-idle plays straight away)")
 
 # ---- Playback engine: seeking and stopping (review M6, L1, L2) -------------------------
 import asyncio as _aio
+import threading
 
 
 class _Src:
     """Stands in for an FFmpeg source; records whether its process was cleaned up."""
     def __init__(self, label):
         self.label, self.cleaned = label, False
+
+    def read(self):
+        return b"sound"
 
     def cleanup(self):
         self.cleaned = True
@@ -434,6 +438,66 @@ try:
     pl.reset()
     assert pl.generation == gen + 2, "reset must also cancel in-flight starts"
     print("stop_all: OK (clears everything and bumps the generation)")
+
+    class _Frames(_Src):
+        def __init__(self, *frames):
+            super().__init__("frames")
+            self.frames = list(frames)
+
+        def read(self):
+            return self.frames.pop(0) if self.frames else b""
+
+    def _prepare(*sources, track=song):
+        looked_up, waiting = [], list(sources)
+
+        async def _resolve(wanted):
+            looked_up.append(wanted.title)
+            return "https://stream/x"
+
+        async def _build(*_args):
+            return waiting.pop(0)
+
+        music.resolve_stream_url, music.build_source = _resolve, _build
+        try:
+            return _aio.run(music.prepare_source(track, 1.0)), len(looked_up)
+        except music.lookup_errors() as e:
+            return e, len(looked_up)
+
+    refused, heads_only = _Frames(), _Frames(b"OpusHead1", b"OpusTags1")
+    good = _Frames(b"OpusHead1", b"OpusTags1", b"one", b"two")
+    got, lookups = _prepare(refused, heads_only, good)
+    assert got is good and lookups == 3, (got, lookups)
+    assert refused.cleaned and heads_only.cleaned and not good.cleaned
+    assert [good.read() for _ in range(3)] == [b"one", b"two", b""], "no frame may be lost or repeated"
+    silent = [_Frames() for _ in range(20)]
+    got, lookups = _prepare(*silent)
+    assert isinstance(got, ValueError) and lookups == music.STREAM_LOOKUPS, (got, lookups)
+    assert [s.cleaned for s in silent] == [n < lookups for n in range(20)]
+    got, lookups = _prepare(*[_Frames() for _ in range(20)],
+                            track=music.Track(title="a.mp3", query="a.mp3", is_local=True))
+    assert isinstance(got, ValueError) and lookups == 1, "a local file is not looked up again"
+
+    class _Hangs(_Src):
+        def __init__(self):
+            super().__init__("hangs")
+            self.released = threading.Event()
+
+        def read(self):
+            self.released.wait(5)
+            return b"too late"
+
+        def cleanup(self):
+            self.cleaned = True
+            self.released.set()
+
+    real_timeout, music.FIRST_FRAME_TIMEOUT = music.FIRST_FRAME_TIMEOUT, 0.05
+    try:
+        hanging = _Hangs()
+        got, lookups = _prepare(hanging)
+    finally:
+        music.FIRST_FRAME_TIMEOUT = real_timeout
+    assert isinstance(got, _aio.TimeoutError) and hanging.cleaned, got
+    print("prepare_source: OK (a stream without sound is looked up again, and never starts)")
 finally:
     music.resolve_stream_url, music.build_source = _real_resolve, _real_build
 
