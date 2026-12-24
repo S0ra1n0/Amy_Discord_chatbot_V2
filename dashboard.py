@@ -13,6 +13,8 @@ from aiohttp import web
 from logs import log_failure
 
 log = logging.getLogger("amy.dashboard")
+unheard = logging.getLogger("amy.dashboard.http")
+unheard.disabled = True
 
 ADDRESS = "127.0.0.1"
 PAGE = Path(__file__).with_name("dashboard.html")
@@ -147,7 +149,7 @@ async def start(port: int, state: Read, reads: Mapping[str, Read], actions: Mapp
     try:
         app = build_app(key, {**reads, "state": full_state}, actions)
         extend(app)
-        runner = web.AppRunner(app, access_log=None)
+        runner = web.AppRunner(app, access_log=None, logger=unheard)
         await runner.setup()
         await web.TCPSite(runner, ADDRESS, port).start()
     except Exception as e:      # boundary: Amy runs on without her page

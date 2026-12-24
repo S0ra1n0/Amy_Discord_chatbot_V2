@@ -579,7 +579,7 @@ _queues_restored: bool = False
 
 async def restore_saved_queues() -> int:
     global _queues_restored
-    if _queues_restored or not music_enabled:
+    if _queues_restored:
         return 0
     _queues_restored = True
     restored = 0
@@ -1526,6 +1526,9 @@ async def advance_playback(guild: discord.Guild,
         # over from it.
         if music.music_active(vc, player):
             return
+        if not music_enabled:
+            player.stop_all()
+            return await finish_playback(guild, player)
 
         # This advance takes over from an autoplay lookup still in flight, if any. What it
         # then plays was asked for by a command that speaks for itself, so no "Up next".
@@ -3450,6 +3453,8 @@ def set_music_enabled(on: bool) -> str:
         for guild_id, player in list(music_manager.players.items()):
             guild = bot.get_guild(guild_id)
             stop_playback(player, voice.get_voice_client(guild) if guild else None)
+        for guild_id in db.saved_guild_ids():
+            db.clear_player_state(guild_id)
     return f"Music is now **{state}**."
 
 

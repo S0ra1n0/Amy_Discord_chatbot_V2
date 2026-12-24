@@ -1271,9 +1271,13 @@ rules come first. `test_dashboard.py` guards each one.
   would then save the empty queue over one that is still waiting to be restored.
 - **A broken page must not reach the bot.** `start` turns any failure into one warning, and the
   middleware turns an exception into a logged 500.
+- **aiohttp's own logger is silenced (`unheard`).** It logs a request it can't parse, before
+  `refusal` sees it, with a traceback that can quote the key. Any web page could fill `amy.log` that way.
 - **Music off (`music_enabled`) is checked by `needs_music_on`** on every music handler, so buttons on
   old cards are covered too. `/shush` is about her voice and stays. A lookup that was under way is
-  stopped in `player_to_queue_on`, and saved queues wait in the database (`restore_saved_queues`).
+  stopped in `player_to_queue_on`. `advance_playback` checks the switch under the player lock, because a song whose loading
+  failed goes back in the queue and would start once voice returns, with every command to stop it refused.
+  Switching off also deletes every saved queue, so a restore under way finds none.
 - **`tools/sandbox.py` runs the real bot on `_fakes.fake_discord` and `gateway_bot`**, the scenario suite's
   setup. Commands go through the real command tree and clicks through discord.py's view store. A small parent
   process holds the key and the temp folder, so "Kill and restart" really kills Amy's process.

@@ -284,20 +284,92 @@ async def music_can_be_off():
         check("a song looked up meanwhile isn't queued",
               await amy.queue_after_lookup(ctx, [music.Track(title="late", query="late", duration=1,
                                                              requested_by="x")]) == ([], amy.MUSIC_OFF))
-        amy.db.save_player_state(GUILD, [music.track_to_dict(music.Track(
-            title="saved", query="saved", duration=1, requested_by="x"))], loop_mode="off", volume=1.0,
-            voice_channel_id=1, text_channel_id=77, resume_position=0.0)
-        amy._queues_restored = False
-        guild.voice_client = None
-        check("a saved queue isn't restored while it is off, and is kept",
-              await amy.restore_saved_queues() == 0 and not player.queue
-              and amy.db.load_player_state(GUILD) is not None)
-        amy.db.clear_player_state(GUILD)
-
         await page.do("music", value=True)
         in_call()
         check("music on again: the commands work", "next" in await use(amy.slash_queue)
               and amy.db.get_bool_setting("music_enabled", False) is True)
+
+
+def save_queue(guild_id):
+    amy.db.save_player_state(guild_id, [music.track_to_dict(music.Track(
+        title="saved", query="saved", duration=1, requested_by="x"))], loop_mode="off", volume=1.0,
+        voice_channel_id=1, text_channel_id=77, resume_position=0.0)
+
+
+async def nothing_starts_while_music_is_off():
+    guild, client, player = in_call(["loading"])
+    player.current, player.resume_position = None, 30.0
+    client.stop()
+    tried, real = [], music.play_track
+
+    async def fails_after_voice_dropped(vc, on, track, *_args, **_kwargs):
+        tried.append(track.title)
+        if len(tried) == 1:
+            client.disconnected = True
+            amy.set_music_enabled(False)
+            asyncio.get_running_loop().call_soon(setattr, client, "disconnected", False)
+        raise RuntimeError("the stream was refused")
+
+    music.play_track = fails_after_voice_dropped
+    try:
+        await amy.advance_playback(guild)
+        for _ in range(10):
+            await asyncio.sleep(0)
+    finally:
+        music.play_track = real
+    check("a song whose loading fails as music goes off isn't tried again", tried == ["loading"], tried)
+    check("...and leaves no queue or position behind", not client.disconnected and not player.queue
+          and player.current is None and player.resume_position == 0, (player.queue, player.resume_position))
+    player.cancel_idle()
+
+    amy.set_music_enabled(True)
+    other = Guild(OWNER, None, None, guild_id=501)
+    guild.voice_client = None
+    amy.music_manager.cleanup(GUILD)
+    amy.bot._connection._guilds = {GUILD: guild, 501: other}
+    save_queue(GUILD)
+    save_queue(501)
+    amy._queues_restored, restored, restore = False, [], amy.restore_player
+
+    async def then_music_goes_off(server):
+        restored.append(await restore(server))
+        amy.set_music_enabled(False)
+        return restored[-1]
+
+    amy.restore_player = then_music_goes_off
+    try:
+        await amy.restore_saved_queues()
+    finally:
+        amy.restore_player = restore
+    check("switching off while saved queues are restored stops the rest", restored == [True, False]
+          and not any(p.queue for p in amy.music_manager.players.values()), restored)
+    save_queue(502)
+    amy.set_music_enabled(False)
+    check("music off forgets the saved queues too", amy.db.saved_guild_ids() == [], amy.db.saved_guild_ids())
+    amy.set_music_enabled(True)
+    in_call()
+
+
+async def unreadable_requests_leave_no_trace():
+    records, handler = [], logging.Handler()
+    handler.emit = records.append
+    async with Page() as page:
+        port = int(page.base.rsplit(":", 1)[1])
+        logging.getLogger().addHandler(handler)
+        try:
+            for label, request in (
+                    ("an overlong address", "GET /%s HTTP/1.1\r\nHost: x\r\n\r\n" % ("a" * 20000)),
+                    ("a malformed key header",
+                     "GET /api/state HTTP/1.1\r\nAuthorization: Bearer %s\x01\r\n\r\n" % page.key)):
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                writer.write(request.encode())
+                answer = await asyncio.wait_for(reader.read(), 10)
+                writer.close()
+                noted = [r.getMessage() for r in records if r.levelno >= logging.INFO]
+                check("%s is refused and nothing is logged" % label,
+                      b" 400 " in answer.split(b"\r\n")[0] and not noted, (answer[:60], noted))
+        finally:
+            logging.getLogger().removeHandler(handler)
 
 
 async def start_quietly(port):
@@ -352,7 +424,8 @@ async def off_by_default():
 async def main():
     for part in (off_by_default, only_with_the_key, compares_in_constant_time, only_this_address,
                  changes_only_from_the_page, refuses_bad_bodies, shows_text_as_text, shows_no_secrets,
-                 controls_match_the_commands, music_can_be_off, never_stops_amy):
+                 controls_match_the_commands, music_can_be_off, nothing_starts_while_music_is_off,
+                 unreadable_requests_leave_no_trace, never_stops_amy):
         print("=== %s ===" % part.__name__.replace("_", " "))
         await part()
 

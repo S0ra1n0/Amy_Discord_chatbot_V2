@@ -845,7 +845,8 @@ its position, the queue, the chat model, the volume and recent warnings and erro
 
 **Anyone who can open the link on this computer can control Amy**, with the rights of the server's
 owner. Don't share it or a screenshot of the console. The part after `#` is a key that Amy makes anew
-at each start, so an old link or bookmark stops working when she restarts. The page can't be reached
+at each start, so an old link or bookmark stops working when she restarts. Until then the full link is also in
+the browser's history. The page can't be reached
 from another computer, and there is no setting for that. It never shows chat messages, tokens or `.env` values.
 If the port is in use, Amy logs a warning and runs without the page.
 
@@ -862,7 +863,8 @@ drop, a network cut, a refused stream, or a kill and restart. Close it with Ctrl
 
 It uses a temporary database and log, which it deletes when it closes, no `.env` and no Discord token.
 Music needs FFmpeg and the internet, chat needs Ollama, and her voice needs the Piper files; whatever is
-missing simply doesn't work there. It never contacts Discord or ElevenLabs. It can't show how something looks in
+missing simply doesn't work there. It uses the same Ollama as the live Amy, so `/model` in the sandbox can
+unload the model she is using. It never contacts Discord or ElevenLabs. It can't show how something looks in
 a Discord client, other members' permissions, or Discord's own limits. "Cut the network" cuts Discord, voice and new lookups, but
 a stream that FFmpeg already has open goes on loading.
 
