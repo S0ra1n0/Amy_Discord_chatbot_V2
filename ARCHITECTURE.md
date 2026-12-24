@@ -717,8 +717,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **Failures in a row share one message, and three for the same reason stop the attempts**
   (`FailedSongs`, `FAILURES_IN_A_ROW`; the video id in yt-dlp's reason is ignored). YouTube is then
   most likely refusing Amy, and going on would use up the queue. The queue is kept from the third song
-  on, and `/join` or `/play` goes on with it. The first two stay skipped: three private videos put
-  back would stop her at the same place for ever. A song that starts, or a stop, begins a new count.
+  on, and `/join` (also when she is already there) or `/play` goes on with it. The first two stay
+  skipped: three private videos put back would stop her at the same place for ever. A song that
+  starts, a stop or a queue that runs out begins a new count. The message names the songs (the last
+  `FAILED_TITLES_SHOWN`), and a run that goes on in another text channel gets a new message there.
 - **Telling the channel never holds up the queue**: it runs on its own, and Discord may be unreachable
   for the same reason the song is.
 - **A lookup that finds nothing raises yt-dlp's reason.** `ignoreerrors` (which lets a list skip its
@@ -772,7 +774,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - It only resumes when people are in the channel. Otherwise the queue, and its position, waits
   for `/join` (`start_waiting_queue`) or `/play`, which reports the real queue position
   (`music.starts_immediately`). Every leave path goes through `cleanup_guild_music`, which
-  clears the snapshot too.
+  clears the snapshot too, except an idle leave with a queue kept after failures (see "The idle
+  timer").
 
 ## Voice
 
@@ -805,6 +808,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `player.request_pending()` from the "Searching" message on; `idle_disconnect` then starts a
   fresh timer instead of leaving, so a failed lookup still ends in an idle leave. The
   empty-channel timer does not wait: nobody is there to listen.
+- **The idle timer leaves a queue that was already waiting when it started**: only songs kept after
+  failures are, and nobody asked for them in 5 minutes. She keeps them for the next `/join` or
+  `/play` and saves them without a voice channel, so a restart doesn't bring her back. A song added
+  since the timer started still makes her stay.
 - **The two timers that make Amy leave decide under the voice lock**, not before waiting for it:
   `idle_disconnect` (nothing playing, queued or being said) and the empty-channel timer in
   `on_voice_state_update` (same channel, still nobody in it).

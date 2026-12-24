@@ -46,6 +46,7 @@ SEEK_END_MARGIN: int = 2
 STREAM_LOOKUPS: int = 4
 FIRST_FRAME_TIMEOUT: float = 10.0
 FAILURES_IN_A_ROW: int = 3
+FAILED_TITLES_SHOWN: int = 5
 OPUS_HEADERS = (b"OpusHead", b"OpusTags")
 MAX_OPUS_BITRATE: int = 512
 
@@ -655,13 +656,13 @@ def normalise_filter(name: Optional[str]) -> Optional[str]:
 class FailedSongs:
     def __init__(self) -> None:
         self.reasons: List[str] = []
-        self.last_title: str = ""
+        self.titles: List[str] = []
         self.waiting: Optional[int] = None
         self.message: Optional[discord.Message] = None
         self.telling: asyncio.Lock = asyncio.Lock()
 
     def add(self, title: str, reason: str) -> bool:
-        self.last_title = title
+        self.titles.append(title)
         self.reasons.append(re.sub(r"^\[[^]]+\] \S+: ", "", reason))
         latest = self.reasons[-FAILURES_IN_A_ROW:]
         return len(latest) == FAILURES_IN_A_ROW and len(set(latest)) == 1
