@@ -258,7 +258,7 @@ async function showModels() {
   if (Date.now() - modelsAsked > (models.length ? 60000 : 10000)) {
     modelsAsked = Infinity;
     try {
-      models = (await (await ask("models")).json()).models;
+      models = (await (await ask("models")).json()).models ?? [];
     } finally {
       modelsAsked = Date.now();
     }

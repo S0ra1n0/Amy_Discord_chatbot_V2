@@ -3673,7 +3673,7 @@ def owner_context(guild: discord.Guild) -> MusicContext:
 def dashboard_guild(guild: discord.Guild) -> Dict[str, Any]:
     vc = voice.get_voice_client(guild)
     channel = voice.joined_channel(vc)
-    player = music_manager.players.get(guild.id) or music.GuildPlayer(guild.id)
+    player = music_manager.players.get(guild.id) or music_manager._new_player(guild.id)
 
     def shown(track: music.Track) -> Dict[str, Any]:
         return {"title": track.title, "duration": track.duration}

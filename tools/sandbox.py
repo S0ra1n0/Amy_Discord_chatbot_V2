@@ -282,10 +282,11 @@ def live(port):
         return {"ok": False, "text": "Amy isn't in a voice channel."}
 
     async def cut_network(_data):
-        network.up = network.open = not network.up
+        gateway.up = network.up = network.open = not network.up
         if network.up:
             _fakes.socket_problems.clear()
             gateway.answering.set()
+            amy.bot.dispatch("resumed")
             return done("The network is back.")
         gateway.answering.clear()
         cut_voice([refused] * 100_000)

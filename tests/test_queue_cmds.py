@@ -770,7 +770,7 @@ class _Passthrough(_discord.AudioSource):
         return b""
 
 
-async def _vol_prepare(track, volume, start_at=0.0, filter_name="off"):
+async def _vol_prepare(track, volume, start_at=0.0, filter_name="off", wanted=None):
     _vol_loads.append((track.title, volume, round(start_at)))
     if volume >= 0.99:
         return _Passthrough(volume)
@@ -839,7 +839,7 @@ try:
           _vol_loads[1:] == [("Loud", 0.55, 80)] and "Volume set to **55%**." in out, (_vol_loads, out))
     del _vol_loads[1:]
 
-    async def _vol_skipped(track, volume, start_at=0.0, filter_name="off"):
+    async def _vol_skipped(track, volume, start_at=0.0, filter_name="off", wanted=None):
         p.skip_requested = True
         return await _vol_prepare(track, volume, start_at, filter_name)
     amy.music.prepare_source = _vol_skipped
@@ -850,7 +850,7 @@ try:
     check("a skip meanwhile: the reply says the next song has the level",
           "next song starts at **65%**" in out and p.volume == 0.65, out)
 
-    async def _vol_refused(track, volume, start_at=0.0, filter_name="off"):
+    async def _vol_refused(track, volume, start_at=0.0, filter_name="off", wanted=None):
         raise ValueError("refused")
     amy.music.prepare_source = _vol_refused
     vc.play(_Passthrough(1.0), after=None)

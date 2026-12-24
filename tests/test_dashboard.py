@@ -229,6 +229,11 @@ async def controls_match_the_commands():
     await both_ways("skip", amy.slash_skip, (), lambda p, c: (c.stopped, p.skip_requested))
     await both_ways("stop", amy.slash_stop, (), stopped)
     await both_ways("volume", amy.slash_volume, (35,), lambda p, c: p.volume, value=35)
+    del amy.music_manager.players[GUILD]
+    async with Page() as page:
+        shown = (await page.ask("GET", "/api/state")).json["guilds"][0]["volume"]
+        check("the page shows the saved volume while she is in no channel",
+              shown == 35 and GUILD not in amy.music_manager.players, shown)
 
     async with Page() as page:
         await page.do("chat", value=False)
