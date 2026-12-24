@@ -1492,10 +1492,14 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
         except Exception as e:      # any failure skips this track, never the whole queue
             logs.log_failure(f"Could not play '{next_track.title}'", e,
                         music.lookup_errors() + DISCORD_ERRORS)
-            if not started and not vc.is_connected():
+            if not started and not (vc.is_connected() and await voice.is_online()):
                 player.queue.appendleft(next_track)
                 player.resume_position = start_at
                 player.current = None
+                music.spawn(advance_once_online(guild))
+                return
+            if start_at and isinstance(e, music.NothingLeftToPlay):
+                player.current = next_track
                 music.spawn(advance_playback(guild))
                 return
             if autoplayed and not started:
@@ -1522,6 +1526,11 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
             return
 
 
+async def advance_once_online(guild: discord.Guild) -> None:
+    await voice.had_to_wait_for_the_network()
+    await advance_playback(guild)
+
+
 async def advance_playback(guild: discord.Guild,
                            ended_on: Optional[discord.VoiceClient] = None) -> None:
     """
@@ -1536,7 +1545,6 @@ async def advance_playback(guild: discord.Guild,
     """
     if isinstance(ended_on, voice.AmyVoiceClient) and ended_on.given_up:
         return
-    voice_was_down = isinstance(ended_on, voice.AmyVoiceClient) and ended_on.lost_at is not None
     if not await voice.reconnect_settled(guild):
         return
     player = music_manager.player_for(guild.id)
@@ -1557,7 +1565,8 @@ async def advance_playback(guild: discord.Guild,
         # This advance takes over from an autoplay lookup still in flight, if any. What it
         # then plays was asked for by a command that speaks for itself, so no "Up next".
         took_over = player.supersede_autoplay_lookup()
-        if voice_was_down and player.was_cut_off():
+        if player.was_cut_off():
+            log.info("The song ended too early - playing the rest")
             player.play_rest_of_current()
 
         # A user-requested skip overrides TRACK loop for this one advance; a /previous has
@@ -1591,6 +1600,8 @@ async def advance_playback(guild: discord.Guild,
     # The lock is free here, so /play, /seek, /filter and /previous are not held up.
     try:
         candidates = await autoplay_candidates(previous)
+        if not candidates and await voice.had_to_wait_for_the_network():
+            candidates = await autoplay_candidates(previous)
         if not await voice.reconnect_settled(guild):
             return
         async with player.lock:
@@ -3627,6 +3638,7 @@ async def on_ready() -> None:
 
 @bot.event
 async def on_connect() -> None:
+    voice.gateway.register_clients()
     log.info("Bot connected to Discord")
 
 @bot.event
@@ -3798,6 +3810,11 @@ async def on_voice_link(guild: discord.Guild, connected: bool, moment: float) ->
 
 
 @bot.event
+async def on_voice_returned(guild: discord.Guild) -> None:
+    await leave_if_empty(guild)
+
+
+@bot.event
 async def on_voice_kicked(channel: voice.VocalChannel) -> None:
     log.info(f"Amy was disconnected from voice channel: {channel.name}")
     voice_manager.unmark_created(channel.id)
@@ -3835,7 +3852,11 @@ async def on_voice_state_update(
     if (current is not None and not member.bot and before.channel is not None
             and before.channel.id == current.id and after.channel != before.channel):
         await recheck_skip_vote(guild)
+    await leave_if_empty(guild)
 
+
+async def leave_if_empty(guild: discord.Guild) -> None:
+    current = voice.joined_channel(voice.get_voice_client(guild))
     if current is None or voice.humans_in(current) > 0:
         return
 

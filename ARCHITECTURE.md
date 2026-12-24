@@ -833,18 +833,38 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `AmyVoiceConnection._connect` runs those retries itself: it waits while `voice.gateway` is down
   (`on_disconnect` until `on_resumed` or `on_ready`), then leaves and joins again, every
   `RECONNECT_DELAY` until it works. The client, its player thread and the song stay the same.
+  - The two connections notice a drop in any order. Until the gateway does, what is sent through it
+    vanishes, so a try that is waiting for an answer ends when the gateway is lost
+    (`stop_waiting_for_an_answer`) instead of after 30 s.
   - It always leaves first, because Discord may still have her in the channel and then sends no new
     voice server. discord.py expects that leave to be confirmed; if she was already out, no
     confirmation comes and it would take the next kick for it, so the flag is cleared once she is in.
   - Close code 4015 gets the same treatment. discord.py's own resume waits for a state it can't
     reach while it still counts as connected, then drops the client.
-  - After a long outage Discord starts a new session and discord.py forgets every voice client;
-    `register_again` puts this one back, or gives it up if she joined anew meanwhile.
+  - After a long outage Discord starts a new session and discord.py forgets every voice client.
+    `voice.gateway` remembers them and `register_again` puts them back at once (`on_connect`), again
+    when the servers are known (`on_ready`) and before every try. Until then "no voice client" means
+    "still reconnecting" (`voice.reconnect_settled`), not "left".
+  - A client that was replaced by a newer one (`is_replaced`) gives up, and neither its leave nor its
+    cleanup reaches Discord or discord.py's list: both work per server and would hit the new one.
   - A kick stops the retries and an admin's move changes the channel they join. Discord reports both
     before `on_resumed`. If Discord itself drops her from the channel in a long outage, that looks
     like a kick.
-- **A song whose stream ends while voice is down was cut off, not finished** (`was_cut_off`): FFmpeg
-  gives up after a few seconds without a network. The rest is played once voice is back.
+  - Two kicks can't be told from something else, and she comes back: one that is reported while her
+    own leave is unanswered (it may be the answer), and one during an outage that ends in a new
+    session (Discord doesn't report it at all). A kick after she is back is always respected.
+  - Everyone may have left meanwhile, without an event after a new session. So she checks for an
+    empty channel once she is back (`on_voice_returned`).
+- **A song that ends well before its known length was cut off, not finished** (`was_cut_off`): the
+  stream can end before, during or after a drop, or with no drop at all, so only the length decides.
+  The rest is played (`play_rest_of_current`). It needs `CUT_OFF_PROGRESS` seconds of play first, so a
+  stream that dies at once can't loop, and it ignores the last `CUT_OFF_MARGIN` seconds. If FFmpeg finds nothing
+  from there on (`NothingLeftToPlay`, a preview for example), the song was over and the next one starts.
+- **A song that can't be loaded while Discord can't be reached is not at fault.** It goes back to the
+  front of the queue and starts once Discord answers (`advance_once_online`), so an outage uses up no
+  songs and doesn't count as failures in a row. `voice.is_online` asks the gateway state first and
+  then opens a connection to discord.com, because the gateway can take a minute to notice. Autoplay
+  repeats a lookup that failed that way.
 - **A seek or filter whose source is ready while voice is down changes nothing** (`restart_at`):
   stopping the old source then would lose the song, because the new one can't start.
 - **`/leave` works during a drop**, and a queue saved during one names the channel (both use

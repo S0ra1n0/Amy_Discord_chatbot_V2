@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import time
+import weakref
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Set, Union
 
@@ -25,6 +26,7 @@ LEAVE_TIMEOUT: float = 3.0
 RECONNECT_LIMIT: int = 120
 RECONNECT_POLL: float = 0.2
 RECONNECT_DELAY: float = 2.0
+NETWORK_CHECK_TIMEOUT: float = 5.0
 RECONNECT_ERRORS = (OSError, aiohttp.ClientError, asyncio.TimeoutError, discord.ConnectionClosed)
 
 
@@ -109,18 +111,49 @@ class GatewayLink:
     def __init__(self) -> None:
         self.up = True
         self.back_at = 0.0
+        self.clients: "weakref.WeakSet[AmyVoiceClient]" = weakref.WeakSet()
 
     def lost(self) -> None:
         self.up = False
+        for client in self.clients:
+            client.stop_waiting_for_an_answer()
+
+    def register_clients(self) -> None:
+        for client in list(self.clients):
+            client.register_again()
 
     def back(self) -> None:
+        self.register_clients()
         self.up, self.back_at = True, time.monotonic()
 
 
 gateway = GatewayLink()
 
 
+async def discord_answers() -> bool:
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection("discord.com", 443), NETWORK_CHECK_TIMEOUT)
+    except (OSError, asyncio.TimeoutError):
+        return False
+    writer.close()
+    return True
+
+
+async def is_online() -> bool:
+    return gateway.up and await discord_answers()
+
+
+async def had_to_wait_for_the_network() -> bool:
+    waited = False
+    while not await is_online():
+        waited = True
+        await asyncio.sleep(RECONNECT_DELAY)
+    return waited
+
+
 class AmyVoiceConnection(VoiceConnectionState):
+    attempt: Optional[asyncio.Timeout] = None
+
     @property
     def state(self) -> ConnectionFlowState:
         return self._state
@@ -131,6 +164,12 @@ class AmyVoiceConnection(VoiceConnectionState):
         if isinstance(self.voice_client, AmyVoiceClient):
             self.voice_client.connection_changed(state is ConnectionFlowState.connected)
 
+    async def _voice_disconnect(self) -> None:
+        if isinstance(self.voice_client, AmyVoiceClient) and self.voice_client.is_replaced():
+            self.state = ConnectionFlowState.disconnected
+            return
+        await super()._voice_disconnect()
+
     async def _connect(self, reconnect: bool, timeout: float, self_deaf: bool, self_mute: bool,
                        resume: bool) -> None:
         if not self._inside_runner():
@@ -139,21 +178,24 @@ class AmyVoiceConnection(VoiceConnectionState):
         # discord.py 2.7.1 ends its retries on any error but a timeout, and its 4015 resume never completes
         still_joined = resume
         while True:
-            if not gateway.up:
+            while not gateway.up:
                 still_joined = True
-                while not gateway.up:
-                    await asyncio.sleep(RECONNECT_POLL)
-                if isinstance(self.voice_client, AmyVoiceClient) and not self.voice_client.register_again():
-                    raise asyncio.CancelledError
+                await asyncio.sleep(RECONNECT_POLL)
+            if isinstance(self.voice_client, AmyVoiceClient) and not self.voice_client.register_again():
+                raise asyncio.CancelledError
             if still_joined:
                 await self.disconnect(cleanup=False)
             try:
-                await super()._connect(reconnect, timeout, self_deaf, self_mute, False)
+                async with asyncio.timeout(None) as self.attempt:
+                    await super()._connect(reconnect, timeout, self_deaf, self_mute, False)
                 self._expecting_disconnect = False
+                self.voice_client.client.dispatch("voice_returned", self.guild)
                 return
             except RECONNECT_ERRORS as e:
                 log_failure("Voice is not back yet, trying again", e, RECONNECT_ERRORS,
                             logging.WARNING, log)
+            finally:
+                self.attempt = None
             still_joined = True
             await asyncio.sleep(RECONNECT_DELAY)
 
@@ -162,6 +204,10 @@ class AmyVoiceClient(discord.VoiceClient):
     lost_at: Optional[float] = None
     given_up: bool = False
     kicked: bool = False
+
+    def __init__(self, client: discord.Client, channel: Any) -> None:
+        super().__init__(client, channel)
+        gateway.clients.add(self)
 
     def create_connection_state(self) -> VoiceConnectionState:
         return AmyVoiceConnection(self)
@@ -192,16 +238,30 @@ class AmyVoiceClient(discord.VoiceClient):
         return (runner is not None and runner.done()
                 or time.monotonic() - max(self.lost_at, gateway.back_at) >= RECONNECT_LIMIT)
 
+    def is_replaced(self) -> bool:
+        return self._state._get_voice_client(self.guild.id) not in (None, self)
+
     def register_again(self) -> bool:
-        registered = self._state._get_voice_client(self.guild.id)
-        if registered is None:
-            channel = self.client.get_channel(self.channel.id)
-            if isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
-                self.channel = channel
-            self._state._add_voice_client(self.guild.id, self)
-        elif registered is not self:
+        if self.is_replaced():
             self.given_up = True
-        return not self.given_up
+        if self.given_up:
+            return False
+        channel = self.client.get_channel(self.channel.id)
+        if isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
+            self.channel = channel
+        self._state._add_voice_client(self.guild.id, self)
+        return True
+
+    def stop_waiting_for_an_answer(self) -> None:
+        connection = self._connection
+        if isinstance(connection, AmyVoiceConnection) and connection.attempt is not None:
+            connection.attempt.reschedule(self.loop.time())
+            connection.attempt = None
+
+    def cleanup(self) -> None:
+        gateway.clients.discard(self)
+        if not self.is_replaced():
+            super().cleanup()
 
     def give_up(self) -> None:
         self.given_up = True
@@ -236,11 +296,13 @@ class AmyVoiceClient(discord.VoiceClient):
 
 
 async def reconnect_settled(guild: discord.Guild) -> bool:
-    vc = guild.voice_client
-    while (isinstance(vc, AmyVoiceClient) and vc is guild.voice_client
-           and not vc.is_connected() and not vc.given_up):
+    vc = None
+    while not (isinstance(vc, AmyVoiceClient) and vc.given_up):
+        vc = guild.voice_client
+        if gateway.up if vc is None else not isinstance(vc, AmyVoiceClient) or vc.is_connected():
+            return True
         await asyncio.sleep(RECONNECT_POLL)
-    return not (isinstance(vc, AmyVoiceClient) and vc.given_up)
+    return False
 
 
 async def connect_to(channel: VocalChannel) -> discord.VoiceClient:

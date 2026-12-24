@@ -85,6 +85,12 @@ def load_bot(use_dotenv=False, real_voice=False):
     sys.modules["amy"] = amy
     spec.loader.exec_module(amy)
     assert_isolated_db(amy)
+
+    async def discord_answers():
+        return True
+
+    discord_answers.real = amy.voice.discord_answers
+    amy.voice.discord_answers = discord_answers
     if real_voice:
         return amy
 
@@ -256,21 +262,49 @@ class VoiceGateway:
         self.state, self.seen, self.answering = state, [], asyncio.Event()
         self.answering.set()
         self.up, self.refused = True, []
+        self.network, self.vanished = True, []
+
+    async def answers(self):
+        return self.network
+
+    def goes_silent(self):
+        self.network = False
 
     def goes_down(self, *voice_clients):
-        self.up = False
+        self.up = self.network = False
         self.state.dispatch("disconnect")
         for client in voice_clients:
             client.ws.drop(1006)
 
     def comes_back(self):
-        self.up = True
+        self.up = self.network = True
         self.state.dispatch("resumed")
+
+    async def starts_a_new_session(self, listeners=(99,), gap=0.3):
+        guild_ids = list(self.state._guilds)
+        self.up = self.network = True
+        self.state._voice_clients.clear()
+        self.state._guilds.clear()
+        self.seen.append(None)
+        self.state.dispatch("connect")
+        await asyncio.sleep(gap / 3)
+        for guild_id in guild_ids:
+            self.state._add_guild(real_guild(self.state, guild_id=guild_id))
+            for user_id in listeners:
+                self.moves(user_id, guild_id + 279, guild_id)
+        await asyncio.sleep(gap)
+        self.state.dispatch("ready")
 
     async def voice_state(self, guild_id, channel_id, self_mute=False, self_deaf=False):
         if not self.up:
             self.refused.append(channel_id)
             raise aiohttp.ClientConnectionResetError("Cannot write to closing transport")
+        if not self.network:
+            self.vanished.append(channel_id)
+            return
+        if guild_id != 500:
+            asyncio.get_running_loop().call_soon(self.answer, channel_id, guild_id)
+            return
         if channel_id is not None:
             await self.answering.wait()
         asyncio.get_running_loop().call_soon(self.tell, channel_id)
@@ -280,14 +314,17 @@ class VoiceGateway:
             return
         already_there = self.seen[-1:] == [channel_id]
         self.seen.append(channel_id)
-        self.moves(1, channel_id)
-        if channel_id is not None and not already_there:
-            self.state.parse_voice_server_update(
-                {"guild_id": "500", "token": "t", "endpoint": "voice.test"})
+        self.answer(channel_id, 500, not already_there)
 
-    def moves(self, user_id, channel_id):
+    def answer(self, channel_id, guild_id, new_server=True):
+        self.moves(1, channel_id, guild_id)
+        if channel_id is not None and new_server:
+            self.state.parse_voice_server_update(
+                {"guild_id": str(guild_id), "token": "t", "endpoint": "voice.test"})
+
+    def moves(self, user_id, channel_id, guild_id=500):
         self.state.parse_voice_state_update({
-            "guild_id": "500", "user_id": str(user_id), "session_id": "s", "suppress": False,
+            "guild_id": str(guild_id), "user_id": str(user_id), "session_id": "s", "suppress": False,
             "channel_id": channel_id and str(channel_id), "deaf": False, "mute": False,
             "self_deaf": True, "self_mute": False, "self_video": False,
             "request_to_speak_timestamp": None})
@@ -298,18 +335,18 @@ class NoDelay:
         return 0
 
 
-def real_guild(state, owner_id=42, permissions=0):
+def real_guild(state, owner_id=42, permissions=0, guild_id=500):
     def member(user_id, name, bot):
         return {"user": {"id": user_id, "username": name, "discriminator": "0", "avatar": None,
                          "bot": bot},
                 "roles": [], "joined_at": "2026-01-01T00:00:00+00:00", "deaf": False,
                 "mute": False, "flags": 0}
     return discord.Guild(state=state, data={
-        "id": "500", "name": "Server", "owner_id": str(owner_id), "member_count": 2,
-        "roles": [{"id": "500", "name": "@everyone", "permissions": str(permissions), "position": 0,
+        "id": str(guild_id), "name": "Server", "owner_id": str(owner_id), "member_count": 2,
+        "roles": [{"id": str(guild_id), "name": "@everyone", "permissions": str(permissions), "position": 0,
                    "color": 0, "colors": {"primary_color": 0}, "hoist": False,
                    "managed": False, "mentionable": False, "flags": 0}],
-        "channels": [{"id": "779", "type": 2, "name": "Made", "position": 0, "bitrate": 64000,
+        "channels": [{"id": str(guild_id + 279), "type": 2, "name": "Made", "position": 0, "bitrate": 64000,
                       "user_limit": 0, "permission_overwrites": []},
                      {"id": "780", "type": 2, "name": "Other", "position": 1, "bitrate": 64000,
                       "user_limit": 0, "permission_overwrites": []},
@@ -328,10 +365,17 @@ def gateway_bot(amy, **guild_options):
     state._get_websocket = lambda guild_id: gateway
     guild = real_guild(state, **guild_options)
     state._add_guild(guild)
+    real_ready, real_answers = bot.on_ready, amy.voice.discord_answers
+
+    async def is_ready():
+        amy.voice.gateway.back()
+
+    bot.on_ready, amy.voice.discord_answers = is_ready, gateway.answers
     try:
         yield guild, gateway
     finally:
-        state._remove_guild(guild)
+        state._guilds.clear()
+        bot.on_ready, amy.voice.discord_answers = real_ready, real_answers
         bot.loop, state.loop, state.user, state._get_websocket = real
 
 

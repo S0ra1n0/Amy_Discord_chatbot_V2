@@ -43,6 +43,8 @@ LOOP_PREFIX: str = "🔁"
 DEFAULT_VOLUME: float = 1.0
 OPUS_PASSTHROUGH_THRESHOLD: float = 0.99
 SEEK_END_MARGIN: int = 2
+CUT_OFF_MARGIN: int = 10
+CUT_OFF_PROGRESS: int = 5
 STREAM_LOOKUPS: int = 4
 FIRST_FRAME_TIMEOUT: float = 10.0
 FAILURES_IN_A_ROW: int = 3
@@ -653,6 +655,10 @@ def normalise_filter(name: Optional[str]) -> Optional[str]:
     return key if key in FILTER_PRESETS else None
 
 
+class NothingLeftToPlay(ValueError):
+    pass
+
+
 class FailedSongs:
     def __init__(self) -> None:
         self.reasons: List[str] = []
@@ -785,9 +791,11 @@ class GuildPlayer:
                                time.monotonic() if now is None else now, self.rate)
 
     def was_cut_off(self) -> bool:
-        return (self.current is not None and self.current.duration is not None
+        track, position = self.current, self.position()
+        return (track is not None and track.duration is not None and not track.is_local
                 and not self.skip_requested and not self.back_requested
-                and self.position() < self.current.duration - SEEK_END_MARGIN)
+                and self.started_at is not None and position >= self.seek_offset + CUT_OFF_PROGRESS
+                and position < track.duration - CUT_OFF_MARGIN)
 
     def play_rest_of_current(self) -> None:
         if self.current is not None:
@@ -1001,7 +1009,7 @@ def _starts_with_sound(source: discord.AudioSource) -> bool:
     if frame:
         _put_back(source, frame)
     elif _reached_the_end(source):
-        raise ValueError("there is no sound from that position on")
+        raise NothingLeftToPlay("there is no sound from that position on")
     return bool(frame)
 
 
