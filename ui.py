@@ -27,6 +27,13 @@ def _clip(text: str, limit: int) -> str:
     return text[: limit - 1] + "\u2026"
 
 
+def _clip_lines(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    cut = text.rfind("\n", 0, limit - 1)
+    return text[:cut + 1] + "\u2026" if cut >= 0 else _clip(text, limit)
+
+
 def _md_clip(text: str, limit: int) -> str:
     return escape_markdown(_clip(text, limit // 2))
 
@@ -147,7 +154,7 @@ def queue_embed(
 ) -> discord.Embed:
     body = music.render_queue(current, queue, loop_mode, page=page)
     embed = discord.Embed(
-        description=_clip(body, MAX_EMBED_DESC),
+        description=_clip_lines(body, MAX_EMBED_DESC),
         colour=COLOUR_INFO,
     )
     embed.set_author(name="Queue")
@@ -189,7 +196,7 @@ def search_web_embed(query: str, results) -> discord.Embed:
         if r.snippet:
             lines.append("_%s_" % _md_clip(r.snippet, 400))
     embed = discord.Embed(
-        description=_clip(chr(10).join(lines), MAX_EMBED_DESC), colour=COLOUR_INFO)
+        description=_clip_lines(chr(10).join(lines), MAX_EMBED_DESC), colour=COLOUR_INFO)
     embed.set_author(name="Web search: %s" % _clip(query, 200))
     return embed
 

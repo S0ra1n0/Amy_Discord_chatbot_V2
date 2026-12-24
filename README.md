@@ -71,7 +71,7 @@ Amy is an intelligent personal assistant bot that runs on your Discord server. S
 | `/loop [off\|track\|queue]` | Set repeat mode                                                        | In-channel (DJ if a role is set) |
 | `/autoplay [on\|off]` | Keep playing related songs when the queue ends (per server, remembered; no argument shows this server's setting) | In-channel (DJ if a role is set) |
 | `/filter [off\|bass boost\|nightcore\|slowed]` | Change how the music sounds (no argument shows it); see [Audio filters](#audio-filters) | In-channel (DJ if a role is set) |
-| `/volume [0-100]`        | Show or set playback volume                                               | Admin only |
+| `/volume [0-100]`        | Show or set playback volume; remembered per server, works before she joins | Admin only |
 | `/dj [show\|role\|clear\|votes] [role] [share]` | This server's DJ role and skip-vote share (`show` lists them and who is a DJ now); see [DJ role](#dj-role) | Admin only |
 
 "In-channel" means you are in Amy's voice channel. With a DJ role set, the shared-playback
@@ -1065,7 +1065,7 @@ Long queues are not a factor — stream URLs are resolved one track at a time, i
 - Music requires **FFmpeg**; YouTube/SoundCloud sources additionally require **yt-dlp** (both covered in setup)
 - Stream URLs are resolved one track at a time, immediately before playing — YouTube links expire after a few hours, so resolving a long queue up front would leave later tracks pointing at dead links
 - At 100% volume audio is passed through as opus with no transcoding; below 100% it decodes to PCM so `PCMVolumeTransformer` can scale it, which costs more CPU
-- `/volume` below 100% takes effect from the next track, since a passthrough stream has no volume stage to adjust mid-song
+- `/volume` takes effect on the playing song. Turning a 100% song down restarts its stream at the same spot, since a passthrough stream has no volume stage; every later change is instant. The level is saved per server, so you can set it before Amy joins and it survives a restart
 - Adjust `IDLE_DISCONNECT_DELAY`, `MAX_QUEUE_SIZE`, `MAX_PLAYLIST_TRACKS`, `QUEUE_PAGE_SIZE`, or `DEFAULT_VOLUME` in `music.py` to tune playback behaviour
 - Playlists are fetched with yt-dlp's `extract_flat`, so a 50-track playlist costs one request rather than fifty; each track's stream URL is still resolved individually just before it plays
 

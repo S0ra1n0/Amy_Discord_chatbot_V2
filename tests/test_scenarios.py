@@ -342,6 +342,13 @@ async def pauses_speaks_and_resumes(can_speak):
     check("/resume answers", "Resumed" in reply, reply)
     start = await hear("the song is heard again after /resume", SONG, resumed)
     check("...from where it was paused", near(start, stopped_at, 1), (start, stopped_at))
+    since = len(sent)
+    reply = await use(amy.slash_volume, 30)
+    check("/volume answers", "Volume set to **30%**" in reply, reply)
+    quieter = await hear("...and the playing song goes on at 30%", SONG, since, 0.3)
+    reached = start + (since - resumed) / FRAMES
+    check("...from where it was", near(quieter, reached, 2), (quieter, reached))
+    await use(amy.slash_volume, 100)
 
 
 async def play_until_a_drop(problems, volume=1.0, right_after_a_tick=False):
@@ -389,6 +396,16 @@ async def replaces_a_lost_connection():
     check("...only on the new connection",
           {sender for _, sender, _ in sent[dropped:]} == {guild.voice_client})
     check("...with the queue intact", queued_titles() == [SECOND_TITLE], queued_titles())
+    await use(amy.slash_volume, 100)
+
+
+async def keeps_the_volume_set_before_joining():
+    await use(amy.slash_leave)
+    reply = await use(amy.slash_volume, 40)
+    check("/volume answers while Amy is in no channel", "Volume set to **40%**" in reply, reply)
+    since = len(sent)
+    await use(amy.slash_play, SONG)
+    await hear("...and the song that brings her in is heard at 40%", SONG, since, 0.4)
     await use(amy.slash_volume, 100)
 
 
@@ -506,6 +523,7 @@ async def scenarios(can_play, can_speak, can_chat):
                 await run("4 pause", pauses_speaks_and_resumes(can_speak))
                 await run("6a short voice drop", survives_a_short_drop())
                 await run("6b lost voice", replaces_a_lost_connection())
+                await run("2 music, volume set before joining", keeps_the_volume_set_before_joining())
                 if can_speak:
                     await run("2 music, joining by /play", first_song_survives_her_voice())
         finally:

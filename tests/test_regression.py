@@ -1108,6 +1108,54 @@ assert all(x["content"] != "cut question" for x in amy.db.get_messages("srv", 43
     "FAIL cut stream must pop the stored question"
 print("chat_streaming P1-P3: OK (open think, second-pass window, unsendable page)")
 
+
+# ---- a reply cut short by anything but Ollama must not leave its question behind -------------
+def _reply_with(edit, chan, question="q", replies=(("fine", "stop"),)):
+    class _Msg(_FakeMsg):
+        async def edit(self, content=None, **kw):
+            await edit(content)
+            await super().edit(content=content, **kw)
+    saved = (amy.ollama.chat, amy.WEB_SEARCH, amy.STREAM_EDIT_INTERVAL)
+    amy.ollama.chat, amy.WEB_SEARCH, amy.STREAM_EDIT_INTERVAL = (
+        lambda **kw: iter([_chunk(*r) for r in replies])), False, 0
+    msg = _Msg()
+    try:
+        out = _asyncio.run(amy.chat_streaming(question, "srv", chan, msg))
+    except (RuntimeError, OSError, _asyncio.TimeoutError, _asyncio.CancelledError) as e:
+        out = e
+    finally:
+        amy.ollama.chat, amy.WEB_SEARCH, amy.STREAM_EDIT_INTERVAL = saved
+    return out, [x["content"] for x in amy.db.get_messages("srv", chan, limit=50)]
+
+
+for _n, _exc in enumerate((RuntimeError("bug"), _asyncio.CancelledError())):
+    async def _breaks(content, _exc=_exc):
+        raise _exc
+    _out, _kept = _reply_with(_breaks, 7360 + _n)
+    assert _out is _exc and "q" not in _kept, "FAIL %r left its question in the history: %r" % (_exc, _kept)
+
+_blips = [OSError("network down"), _asyncio.TimeoutError()]
+
+
+async def _blip(content):
+    if _blips:
+        raise _blips.pop(0)
+_out, _kept = _reply_with(_blip, 7363, replies=(("one ",), ("two ",), ("three", "stop")))
+assert _out == "one two three" and _kept == ["q", "one two three"], \
+    "FAIL a network blip during an edit must not end the reply: %r %r" % (_out, _kept)
+
+
+_forgotten = []
+
+
+async def _forgets(content):
+    if not _forgotten:
+        amy.db.clear_channel("srv", 7364)
+    _forgotten.append(content)
+_out, _kept = _reply_with(_forgets, 7364)
+assert _out == "fine" and _kept == [], "FAIL /forget during a reply must not leave its answer: %r" % _kept
+print("chat_streaming: OK (question removed on any exception, blips survived, /forget respected)")
+
 # ---- the error after a finished page is a NEW message, never an overwrite (paging_broken) -----
 class _NoSendRecording(_NoSendMsg):
     def __init__(self):

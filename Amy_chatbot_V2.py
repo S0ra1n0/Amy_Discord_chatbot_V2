@@ -222,8 +222,14 @@ except SchemaTooNewError as e:
 
 voice_manager = VoiceManager(db)
 
+
+def saved_volume(guild_id: int) -> Optional[float]:
+    return config.parse_volume(db.get_guild_setting(guild_id, config.VOLUME_KEY))
+
+
 music_manager = MusicManager(speech=TTS, duck=DUCK_LEVEL,
-                             on_hold_done=lambda gid: _on_hold_done(gid))
+                             on_hold_done=lambda gid: _on_hold_done(gid),
+                             saved_volume=saved_volume)
 
 model_manager = ModelManager(db, DEFAULT_MODEL, OLLAMA_THINK, OLLAMA_KEEP_ALIVE)
 bot_enabled: bool = db.get_bool_setting("bot_enabled", True)
@@ -456,7 +462,8 @@ def snapshot_player(guild_id: int) -> None:
             volume=player.volume,
             voice_channel_id=channel.id if channel else None,
             text_channel_id=player.text_channel_id,
-            resume_position=player.position() if player.current is not None else 0.0,
+            resume_position=(player.position() if player.current is not None
+                             else player.resume_position),
         )
     except Exception:       # boundary: a failed save must not stop playback or the snapshot tick
         log.warning(f"Could not save the queue for guild {guild_id}", exc_info=True)
@@ -538,7 +545,8 @@ async def restore_player(guild: discord.Guild) -> bool:
     player.queue.clear()
     player.queue.extend(tracks)
     player.loop_mode = music.loop_mode_from(state["loop_mode"])
-    player.volume = state["volume"]
+    if saved_volume(guild.id) is None:
+        player.volume = state["volume"]
     player.text_channel_id = state["text_channel_id"]
     player.resume_position = max(0.0, float(state["resume_position"]))
     db.clear_player_state(guild.id)
@@ -669,12 +677,12 @@ class LiveReply:
         for chunk in plan_overflow(display, self.committed_len):
             try:
                 await self.active_msg.edit(content=chunk)
-            except discord.HTTPException:
+            except DISCORD_ERRORS:
                 pass
             self.committed_len += len(chunk)
             try:
                 self.active_msg = await self.active_msg.channel.send("⏳ Thinking...")
-            except discord.HTTPException as e:
+            except DISCORD_ERRORS as e:
                 # Rate limit or missing permission. The active message now holds a finished
                 # page, so leave it alone from here on; the rest of the reply is still stored.
                 log.warning(f"Could not send a further page of the reply: {e}")
@@ -692,14 +700,14 @@ class LiveReply:
                 try:
                     await self.active_msg.edit(content=live_message_text(display, self.committed_len))
                     self.last_edit = now
-                except discord.HTTPException:
+                except DISCORD_ERRORS:
                     pass
 
     async def set_status(self, text: str) -> None:
         """Best-effort status line in the live message ("Searching the web...")."""
         try:
             await self.active_msg.edit(content=text)
-        except discord.HTTPException:
+        except DISCORD_ERRORS:
             pass
 
     def restart(self) -> None:
@@ -715,7 +723,7 @@ class LiveReply:
         if not self.paging_broken:
             try:
                 await self.active_msg.edit(content=final_message_text(final_response, self.committed_len))
-            except discord.HTTPException as e:
+            except DISCORD_ERRORS as e:
                 log.error(f"Failed to edit final message: {e}")
 
     async def show_error(self) -> None:
@@ -786,35 +794,41 @@ async def chat_streaming(
     state = llm.StreamState()
 
     question_id = db.store_message(server_id, channel_id, "user", user_message)
-    # Only the most recent turns are replayed; the full conversation stays in the database.
-    history = db.get_messages(server_id, channel_id, limit=HISTORY_LIMIT)
-    messages = llm.build_chat_messages(system_with_time(system_prompt, datetime.now()), history, people_note)
+    answered = False
+    try:
+        # Only the most recent turns are replayed; the full conversation stays in the database.
+        history = db.get_messages(server_id, channel_id, limit=HISTORY_LIMIT)
+        messages = llm.build_chat_messages(system_with_time(system_prompt, datetime.now()), history, people_note)
 
-    live = LiveReply(discord_msg)
+        live = LiveReply(discord_msg)
 
-    # Pass one. Tools are offered only when search is enabled; if the model asks to search
-    # we run it and stream a second pass with the findings appended.
-    await consume_stream(loop, state, live, messages, offer_tools=WEB_SEARCH)
+        # Pass one. Tools are offered only when search is enabled; if the model asks to search
+        # we run it and stream a second pass with the findings appended.
+        await consume_stream(loop, state, live, messages, offer_tools=WEB_SEARCH)
 
-    call = tool_round_call(state.tool_calls, state.occurred)
-    if call is not None:                     # one search per message - no tool loops
-        messages = await web_search_round(live, messages, call, user_message)
-        live.restart()
-        state.clear_pass()
-        await consume_stream(loop, state, live, messages, offer_tools=False)
+        call = tool_round_call(state.tool_calls, state.occurred)
+        if call is not None:                     # one search per message - no tool loops
+            messages = await web_search_round(live, messages, call, user_message)
+            live.restart()
+            state.clear_pass()
+            await consume_stream(loop, state, live, messages, offer_tools=False)
 
-    if state.occurred:
-        db.delete_message(question_id)
-        await live.show_error()
-        return None
+        if state.occurred:
+            await live.show_error()
+            return None
 
-    final_response, hit_limit = final_reply(live.accumulated, state.done_reason)
-    if hit_limit:
-        log.warning("Model hit its token limit before producing an answer")
+        final_response, hit_limit = final_reply(live.accumulated, state.done_reason)
+        if hit_limit:
+            log.warning("Model hit its token limit before producing an answer")
 
-    db.store_message(server_id, channel_id, "assistant", final_response)
-    await live.finish(final_response)
-    return final_response
+        if db.has_message(question_id):
+            db.store_message(server_id, channel_id, "assistant", final_response)
+        answered = True
+        await live.finish(final_response)
+        return final_response
+    finally:
+        if not answered:
+            db.delete_message(question_id)
 #----------------------------------------------
 
 #----Voice Command Handlers------
@@ -1734,7 +1748,7 @@ async def ensure_speaking(guild: discord.Guild) -> None:
         if held is not None:
             # Speak over paused music: resume with the track held, so it doesn't move on.
             # The position clock stays paused - the music isn't being read.
-            held.hold_music = True
+            held.hold()
             vc.resume()
         return
     # Nothing playing: not even a track loading has started yet. Speak on our own; if a track
@@ -2545,29 +2559,38 @@ async def music_stop(ctx: MusicContext) -> MusicResult:
 
 
 async def music_volume(ctx: MusicContext, level: Optional[int] = None) -> MusicResult:
-    vc = ctx.connected()
-    if vc is None:
-        return _error(NOT_CONNECTED)
     if not ctx.is_admin():
         return _error(ADMIN_ONLY_MSG)
     player = ctx.player
     if level is None:
-        return _info(f"Current volume: **{int(player.volume * 100)}%**\nUsage: `/volume 0-100`")
+        return _info(f"Current volume: **{round(player.volume * 100)}%**\nUsage: `/volume 0-100`")
+    guild, vc = ctx.guild, ctx.connected()
     player.volume = level / 100
-    announce(ctx.guild, "volume", level=level)
-    # Applies instantly only on the PCM path; an opus-passthrough track has no
-    # volume stage, so the change lands when the next track starts.
-    source = mixer.music_source(vc)    # looks through the speech Mixer when TTS is on
-    if isinstance(source, discord.PCMVolumeTransformer):
-        source.volume = player.volume
-        return _info(f"Volume set to **{level}%**.")
+    db.set_guild_setting(guild.id, config.VOLUME_KEY, str(level))
+    announce(guild, "volume", level=level)
+    done = _info(f"Volume set to **{level}%**.")
+    if vc is None:
+        return done
 
-    if level >= 100:
-        return _info("Volume set to **100%** (full quality, lowest CPU).")
-    return _info(
-        f"Volume set to **{level}%** — applies from the next track.\n"
-        "_Note: below 100% Amy has to decode audio rather than pass it through, "
-        "which costs more CPU and can stutter on a busy machine._")
+    def decide() -> Union[Tuple[music.Track, float], MusicResult]:
+        source = mixer.music_source(vc)
+        if isinstance(source, discord.PCMVolumeTransformer):
+            source.volume = player.volume
+            return done
+        track = player.current
+        if (track is None or player.volume >= music.OPUS_PASSTHROUGH_THRESHOLD
+                or not music.music_active(vc, player)):
+            return done
+        if not track.is_local and not music.is_link(track.query):
+            return _info(f"Volume set to **{level}%**, from the next song.")
+        return track, music.clamp_seek(player.position(), track.duration)
+
+    stored_or_failed = await _restart_playing(
+        guild, vc, player, decide,
+        failed=f"change the volume of this song (the next song starts at {level}%)",
+        stopped=f"Playback was stopped. The next song starts at **{level}%**.",
+        label="Volume change")
+    return done if stored_or_failed is None else stored_or_failed
 
 
 async def music_loop(ctx: MusicContext, mode: LoopMode) -> MusicResult:
@@ -3208,7 +3231,13 @@ async def slash_volume(
     interaction: discord.Interaction,
     level: Optional[app_commands.Range[int, 0, 100]] = None,
 ) -> None:
-    await simple_music(interaction, music_volume, level)
+    if not await voice_gate(interaction):
+        return
+    guild = await require_guild(interaction)
+    if guild is None:
+        return
+    await interaction.response.defer()
+    await send_reply(interaction, await music_volume(MusicContext.build(interaction, guild), level))
 
 
 @tree.command(name="say", description="Make Amy say something in her voice channel")

@@ -94,9 +94,9 @@ Piper. Faked: Discord's gateway, voice socket and text channel (`_fakes.gateway_
 | Scenario | Checks |
 | -------- | ------ |
 | 1 chat | a tagged question gets the right answer, which grows on screen while it streams; question and reply are stored |
-| 2 music | `/join` greets; `/play` twice, `/queue`, `/skip`, `/previous`: the reply or card, and the right song is heard; Amy's voice is heard over the playing song and then the song alone again, also when `/play` itself brought her in |
+| 2 music | `/join` greets; `/play` twice, `/queue`, `/skip`, `/previous`: the reply or card, and the right song is heard; Amy's voice is heard over the playing song and then the song alone again, also when `/play` itself brought her in; a `/volume` set while she is in no channel is the level the first song starts at |
 | 3 links | a YouTube and a SoundCloud link are heard; any other link is refused with the reason, queues nothing, and its site is never contacted |
-| 4 pause | `/pause` is silent, `/say` is audible over it, then silence again, and `/resume` goes on from the same spot |
+| 4 pause | `/pause` is silent, `/say` is audible over it, then silence again, and `/resume` goes on from the same spot; `/volume 30` then turns the playing song down without losing its place |
 | 5 restart | a first process is killed mid-song; this one restores its queue from the same database and goes on from the saved position |
 | 6 voice drop | after a short drop the same song goes on from the same spot with the queue intact, and Amy's own position agrees with it; a drop past `voice.RECONNECT_LIMIT` gets a new connection with the same song, spot and queue (at `/volume 50`, and with the drop right after a watch tick, the worst case for its timing) |
 
@@ -226,5 +226,11 @@ Several were written *after* a bug reached the running bot, and now stop it recu
 - `test_filters.py`, `test_audio_path.py` - found by `test_scenarios.py` 2026-12-24: at full volume, `/seek`, a restart and a rejoin started up to 10 s early. Offline, the passthrough carries `-copypriorss 0` when it starts mid-song and only then; with the real FFmpeg, 8.5 s into a file that is silent until 8 s must be audible at once.
 - `test_music.py`, `test_filters.py`, `test_voice_cmds.py` - found by `test_scenarios.py` 2026-12-24: the song's position ran on while voice was down, and a rejoin timed the drop from the next watch tick (up to 5 s late, or from an earlier drop). The clock has a table of drops, pauses and their overlaps, a drop under a speed filter and one with no song; a real voice client drops twice between two ticks on a faked clock. All mutation-checked.
 - `test_voice_cmds.py` - seen live 2026-12-24: when a voice connection hung, Amy answered after 60 seconds instead of 30, because discord.py left the channel twice and waited for a second confirmation that never comes. The real voice client now joins through a fake gateway whose first voice socket hangs: she must try once more and be in, or refuse without waiting longer than the two tries.
+- `test_queue_cmds.py` - live 2026-12-25: `/volume` was refused until Amy had joined, forgotten on a restart, and did nothing to a song already playing at 100%. The real slash command runs with no voice client, across a new player, with junk in the setting, and on a passthrough song (rebuilt once, at its position; a failed rebuild says so and keeps the level).
+- `test_queue_mgmt.py` - `youtube.com/shorts/ID?list=...` (and `/live/`) queued the whole playlist, and with only `is_playlist_url` fixed yt-dlp would have played the playlist's first song.
+- `test_queue_cmds.py` - a queue restored while the channel is empty lost its position in the song at the next 20 s snapshot.
+- `test_mixer.py`, `test_queue_cmds.py` - `/shush` before the first frame of speech over a paused song left the bot sending silence, because the end of the previous hold was still marked as reported.
+- `test_regression.py` - a chat reply that ended in an exception or a cancelled task left its question in the history; a network error during a message edit ended the whole reply; `/forget` during a reply left the answer stored alone.
+- `test_ui.py` - very long `/queue` and `/websearch` replies were cut in the middle of a line, which could break a link.
 
 When fixing a bug, add the check that would have caught it.
