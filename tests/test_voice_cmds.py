@@ -1257,9 +1257,22 @@ async def _speaks_through_the_outage(guild, vc, gateway):
     await _wait_for(lambda: ended)
 
 
+_ended_early = []
+
+
 async def _ends_early_without_a_drop(guild, vc, gateway):
-    _cut_off(vc)
-    await asyncio.sleep(0.5)
+    told, real = [], amy.tell_unplayable
+
+    async def tell(_channel_id, failed):
+        told.extend(failed.titles)
+
+    amy.tell_unplayable = tell
+    try:
+        _cut_off(vc)
+        await asyncio.sleep(0.5)
+    finally:
+        amy.tell_unplayable = real
+    _ended_early.append(([t.title for t in amy.music_manager.player_for(500).history], told))
     gateway.over = True
 
 
@@ -1601,6 +1614,8 @@ try:
         except Exception as e:
             got = repr(e)
         verify(label, got == dict(expect, one_client=True), got)
+    verify("...which then counts as played, without a message",
+           _ended_early == [([], []), (["preview"], [])], _ended_early)
     verify("a song that can't be looked up without a network is tried once, then waits",
            max(_failed_lookups) == 1, _failed_lookups)
     verify("nothing tries to join while the gateway is down",
