@@ -35,6 +35,7 @@ OFFLINE = [
     "test_voice_cmds.py",
     "test_regression.py",
     "test_security.py",
+    "test_dashboard.py",
     "test_commands_audit.py",
     "test_slash.py",
     "test_websearch.py",

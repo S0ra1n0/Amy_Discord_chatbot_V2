@@ -24,6 +24,7 @@ Amy is an intelligent personal assistant bot that runs on your Discord server. S
 - Rate limiting — non-admin users are capped at 5 chat messages per hour, and 3 voice commands per minute
 - Amy only chats when spoken to — tag her (or her bot role), reply to one of her messages, or DM her; `@everyone` and messages tagging other people don't count, and a bare tag with no text is ignored
 - Amy only chats with people — Discord's own system messages (such as "X joined the server"), messages from other bots and messages with no text (sticker- or image-only) are ignored: no reply, no rate-limit charge
+- **A local web page** — manage Amy in the browser, or try her there without Discord (see [Managing Amy in the browser](#managing-amy-in-the-browser))
 - **Native slash commands** — Amy's commands appear in Discord's own autocomplete, with typed arguments Discord validates before they reach the bot
 
 ## Functions & Commands
@@ -664,6 +665,7 @@ naming it, without printing either value.
 - `DB_PRUNE_DAYS` controls how many days of conversation history are kept before automatic pruning removes them. Defaults to `30` if not set.
 - `AMY_DB_PATH` is where Amy keeps conversation memory, settings and the saved music queue. Optional; defaults to `amy_memory.db` next to the bot. The test suite points this at a throwaway file for every run, so running the tests never reads or changes your real data.
 - `AMY_LOG_FILE` is Amy's log file, `amy.log` by default. Everything the console shows at INFO and above is also written there with a timestamp, and it rotates at about 1MB, keeping 5 old files (`amy.log.1` … `amy.log.5`), so a problem overnight leaves a trace after the console window has closed. The console's DEBUG lines — which include the text of every chat message — are deliberately **not** written to the file. Set it blank to turn the file off.
+- `DASHBOARD_PORT` turns on [Amy's web page](#managing-amy-in-the-browser) at that port, for example `8765`. Blank or `0`, the default, keeps it off.
 - `FFMPEG_PATH` is optional. Leave it blank to find FFmpeg on PATH; set it to the full path of `ffmpeg.exe` if PATH isn't picking it up (see Step 6).
 - `MUSIC_DIR` is optional and blank by default, which **disables local file playback**. Set it to a music folder to let `/play` read files from there. Only that folder is reachable.
 - `TTS`, `TTS_ENGINE`, `AMY_VOICE`, `TTS_SPEED`, `PIPER_VOICE`, `PIPER_LENGTH`, `PIPER_PITCH`, `PIPER_SOFT`, `TTS_THREADS`, `DUCK_LEVEL`, `VOICE_LEVEL` and the optional `ELEVENLABS_*` lines (`ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL`, `ELEVENLABS_FALLBACK`, `ELEVENLABS_STABILITY`, `ELEVENLABS_SIMILARITY`, `ELEVENLABS_SPEED`, and the Vietnamese voice's `ELEVENLABS_VI_VOICE_ID`, `ELEVENLABS_VI_API_KEY`, `ELEVENLABS_VI_MODEL`, `ELEVENLABS_VI_STABILITY`, `ELEVENLABS_VI_SIMILARITY`, `ELEVENLABS_VI_SPEED`) control Amy's voice in calls — off by default; see [Amy's voice (optional)](#amys-voice-optional).
@@ -828,6 +830,45 @@ How Amy decides a reply is Vietnamese: by letters that only Vietnamese uses - ơ
 
 **Licence.** ElevenLabs' Prohibited Use Policy does not allow using its output to train or tune any model, so this engine only plays the audio. The cache is for replay and nothing reads it for any other purpose; never put ElevenLabs audio into a voice-training or tuning dataset (this is information, not legal advice; check ElevenLabs' current terms for your plan, including whether commercial use is covered).
 
+## Managing Amy in the browser
+
+Set `DASHBOARD_PORT=8765` in `.env` and restart Amy. Her console then shows a line like
+`Dashboard: http://127.0.0.1:8765/#...`. Open that whole link on the same computer.
+
+The page shows whether Amy is online, how long she has been running, her voice channel, the song and
+its position, the queue, the chat model, the volume and recent warnings and errors. It can:
+
+- turn chat replies on or off (the same setting as `/toggle`)
+- turn music on or off. Off stops the song and clears the queue, and every music command answers that
+  music is off, until you turn it on again here. Both switches survive a restart
+- pick the chat model (as `/model` does) and set the volume
+- pause, resume, skip and stop
+
+**Anyone who can open the link on this computer can control Amy**, with the rights of the server's
+owner. Don't share it or a screenshot of the console. The part after `#` is a key that Amy makes anew
+at each start, so an old link or bookmark stops working when she restarts. Until then the full link is also in
+the browser's history. The page can't be reached
+from another computer, and there is no setting for that. It never shows chat messages, tokens or `.env` values.
+If the port is in use, Amy logs a warning and runs without the page.
+
+### Trying Amy without Discord
+
+```bash
+python tools/sandbox.py
+```
+
+This starts Amy's real code against a stand-in for Discord, prints a link to the same page (port
+8766, or `--port`), and adds a "Try Amy" area. There you can write to her, run any slash command, press the
+buttons under her messages, listen to what she sends to the call, and cause trouble on purpose: a short voice
+drop, a network cut, a refused stream, or a kill and restart. Close it with Ctrl+C.
+
+It uses a temporary database and log, which it deletes when it closes, no `.env` and no Discord token.
+Music needs FFmpeg and the internet, chat needs Ollama, and her voice needs the Piper files; whatever is
+missing simply doesn't work there. It uses the same Ollama as the live Amy, so `/model` in the sandbox can
+unload the model she is using. It never contacts Discord or ElevenLabs. It can't show how something looks in
+a Discord client, other members' permissions, or Discord's own limits. "Cut the network" cuts Discord, voice and new lookups, but
+a stream that FFmpeg already has open goes on loading.
+
 ## Project Structure
 
 ```
@@ -851,8 +892,11 @@ Amy_chatbot_V2/
 ├── mixer.py                # Mixes her voice over the music, lowering it while she talks
 ├── voicelines.py           # What she says out loud: spoken replies, music confirmations, "up next"
 ├── commands_help.py        # Help command text
+├── dashboard.py            # The local web page that manages Amy: the server and its access checks (optional)
+├── dashboard.html          # That page
 ├── tests/                  # Test suites (see tests/README.md)
 ├── tools/voicelab.py       # Compare voices and blends for AMY_VOICE, with pitch
+├── tools/sandbox.py        # Try Amy in the browser without Discord
 ├── requirements.txt        # Pinned Python dependencies
 ├── constraints.txt         # Pinned indirect dependencies (loaded by requirements.txt)
 ├── requirements-dev.txt    # + pyright, for running the checks
@@ -885,7 +929,7 @@ python tests/run_tests.py             # offline suites only (~27s)
 python tests/run_tests.py --all       # + network and live-Discord checks
 ```
 
-35 suites (26 offline, 8 network, 1 live) covering queue logic, speech text handling, voice mixing, spoken lines, voice permissions, embed limits, the `MUSIC_DIR` sandbox, database migrations,
+36 suites (27 offline, 8 network, 1 live) covering queue logic, speech text handling, voice mixing, spoken lines, voice permissions, embed limits, the `MUSIC_DIR` sandbox, database migrations,
 and a docs audit that fails if a command is missing from the help text or this README, or if the suite counts stated here drift from `tests/run_tests.py`.
 Line endings: the repo is LF everywhere (`.gitattributes`: `* text=auto eol=lf`), so commits carry no "LF will be replaced by CRLF" warnings; editors on Windows should keep LF.
 Offline suites need no network, no Discord token and no `.env` — they run on a fresh clone,

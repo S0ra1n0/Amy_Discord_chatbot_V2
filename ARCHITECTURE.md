@@ -30,6 +30,7 @@ one guards against.
 | `elevenlabs_tts.py` | The optional ElevenLabs engine: settings parsing, the request and error classification, the replay cache (`AudioCache`) and `ElevenLabsEngine` with its fallback and cool-downs. Playback only. An HTTPS POST per line, plus one GET of the voice's saved settings at load (only when a setting is chosen), with the standard library, no SDK | speech, config, logs |
 | `database.py` | SQLite: history, bot-wide and per-server settings (with a cached flag lookup), voice channels, queue snapshots, schema migrations | sqlite3 |
 | `commands_help.py` | `/help` text | — |
+| `dashboard.py` | The local web page's server: `start`, `build_app`, who is let in (`refusal`), the response headers, `RecentProblems`. Knows nothing about Amy; the bot passes in what can be read and done. The page is `dashboard.html` | aiohttp, logs |
 
 **New logic goes in a module as a pure helper**, then gets wired into `Amy_chatbot_V2.py`.
 That's why the offline suites can cover queue logic, permissions and model decisions with no
@@ -559,7 +560,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **Per-server vs bot-wide.** Per server (table `guild_settings(guild_id, key, value)`, keys in
   `config.AUTOPLAY_KEY` / `UP_NEXT_KEY`): `/autoplay` and `/voice up_next`. Bot-wide (table
   `settings`): `bot_enabled` (`/toggle`), `voice_enabled` (`/voice on|off`), `model` and
-  `think_mode:<model>` (`/model`). The rule is `config.resolve_bool(server value, bot-wide value,
+  `think_mode:<model>` (`/model`), `music_enabled` (the dashboard). The rule is `config.resolve_bool(server value, bot-wide value,
   code default)`: a server's own value, else the old bot-wide row (never copied or deleted; it is
   the default a server inherits), else the code default; a stored value that isn't a recognised
   word counts as unset. The bot reads it with `autoplay_on(guild_id)` / `up_next_on(guild_id)`
@@ -1332,7 +1333,48 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   re-checked at play time in `resolve_stream_url`, since restored queues carry absolute paths
   from a previous run.
 - **`/dice` runs on the event loop**, so its limits are what stop a huge roll freezing the bot.
+- The web page that controls Amy: see [Dashboard](#dashboard).
 - Mentions and SSRF: see [Discord](#discord) and [Web search](#web-search) above.
+
+## Dashboard
+
+A web page that controls the bot is reachable by every site open in the same browser, so its access
+rules come first. `test_dashboard.py` guards each one.
+
+- **It listens on `dashboard.ADDRESS` (127.0.0.1) and no setting changes that.** `DASHBOARD_PORT` is
+  the only setting; 0 is off.
+- **`refusal` decides every request, in one middleware**, so a new route can't miss it. The `Host`
+  header must be exactly this address and port (a DNS-rebinding page sends its own name). Everything but the page itself
+  needs the key. Anything but GET also needs the page's own `Origin`; a missing one is refused.
+- **The key is random at each start and travels in the `Authorization` header.** The link carries it
+  after `#`, which browsers send to no server and put in no Referer; the page moves it to
+  `sessionStorage` and cleans the address bar. It is not a cookie because cookies on 127.0.0.1 are
+  shared by all ports, and because a browser attaches them by itself. `start` prints the link and
+  never logs it: this is the one `print` in the bot, because the log goes to a file.
+- **The page is one file with one inline script and one inline style**, which the
+  Content-Security-Policy allows by hash (`inline_hash`), so injected markup can't run. The page
+  builds its elements with `textContent` and `append` only. Song titles, server names and log
+  lines are written by strangers.
+- **The page never shows chat text or settings.** `RecentProblems` keeps WARNING and above without
+  tracebacks, and starts after the settings are parsed, whose warnings can show a number from `.env`.
+- **Its controls are the slash commands' own functions**: `set_chat_enabled` for `/toggle`, `ModelManager.switch`,
+  and `music_pause` and the others through `owner_context`, which stands for the server's owner. The volume limits
+  are read from `/volume` itself. A rule changed for a command is changed for the page.
+- **`dashboard_guild` never calls `player_for`.** That creates a player, and the snapshot task
+  would then save the empty queue over one that is still waiting to be restored.
+- **A broken page must not reach the bot.** `start` turns any failure into one warning, and the
+  middleware turns an exception into a logged 500.
+- **aiohttp's own logger is silenced (`unheard`).** It logs a request it can't parse, before
+  `refusal` sees it, with a traceback that can quote the key. Any web page could fill `amy.log` that way.
+- **Music off (`music_enabled`) is checked by `needs_music_on`** on every music handler, so buttons on
+  old cards are covered too. `/shush` is about her voice and stays. A lookup that was under way is
+  stopped in `player_to_queue_on`. `advance_playback` checks the switch under the player lock, because a song whose loading
+  failed goes back in the queue and would start once voice returns, with every command to stop it refused.
+  Switching off also deletes every saved queue, so a restore under way finds none.
+- **`tools/sandbox.py` runs the real bot on `_fakes.fake_discord` and `gateway_bot`**, the scenario suite's
+  setup. Commands go through the real command tree and clicks through discord.py's view store. A small parent
+  process holds the key and the temp folder, so "Kill and restart" really kills Amy's process.
+  The child ends when its stdin closes, so it can't outlive the parent.
 
 ## Tests
 

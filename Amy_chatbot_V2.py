@@ -2,14 +2,16 @@ import os
 import re
 import time
 import asyncio
+import functools
 import logging
 import random
 import httpx
 from collections import defaultdict
 from datetime import datetime
 from dataclasses import dataclass
-from typing import (Any, Awaitable, Callable, Dict, List, Optional, Tuple,
-                    Union)
+from types import SimpleNamespace
+from typing import (Any, Awaitable, Callable, Dict, List, Optional, ParamSpec, Tuple,
+                    Union, cast)
 
 from dotenv import dotenv_values, load_dotenv
 import ollama
@@ -22,6 +24,7 @@ from commands_help import help_pages
 from database import (DEFAULT_MAX_MESSAGES, MIN_MAX_MESSAGES, ConversationDB,
                       SchemaTooNewError)
 import config
+import dashboard
 import access
 from access import Level
 import voice
@@ -163,6 +166,9 @@ HISTORY_LIMIT: int = _setting(config.parse_int("HISTORY_LIMIT", os.getenv("HISTO
                                                 default=DEFAULT_MAX_MESSAGES,
                                                 minimum=MIN_MAX_MESSAGES))
 
+DASHBOARD_PORT: int = _setting(config.parse_int("DASHBOARD_PORT", os.getenv("DASHBOARD_PORT"),
+                                                 default=0, minimum=0))
+
 _raw_guild = os.getenv("GUILD_ID", "").strip()
 GUILD_ID: Optional[int] = int(_raw_guild) if _raw_guild.isdigit() else None
 
@@ -236,6 +242,8 @@ bot_enabled: bool = db.get_bool_setting("bot_enabled", True)
 
 voice_enabled: bool = db.get_bool_setting("voice_enabled", True)
 
+music_enabled: bool = db.get_bool_setting("music_enabled", True)
+
 
 def autoplay_on(guild_id: int) -> bool:
     return db.guild_bool(guild_id, config.AUTOPLAY_KEY, True)
@@ -249,6 +257,8 @@ if model_manager.current != DEFAULT_MODEL:
     log.info(f"Restored saved model: {model_manager.current}")
 if not bot_enabled:
     log.info("Restored saved state: responses are OFF (use /toggle to enable)")
+if not music_enabled:
+    log.info("Restored saved state: music is OFF (turn it on in the dashboard)")
 if TTS and not voice_enabled:
     log.info("Restored saved state: voice is OFF (use /voice on to enable)")
 
@@ -1269,6 +1279,9 @@ class SearchResults(discord.ui.View):
     async def picker(self, interaction: discord.Interaction,
                      select: discord.ui.Select) -> None:
         await interaction.response.defer()
+        if not music_enabled:
+            await interaction.followup.send(embed=ui.error_embed(MUSIC_OFF), ephemeral=True)
+            return
         track = self.tracks[int(select.values[0])]
         guild = self.guild
         player = music_manager.player_for(guild.id)
@@ -1576,6 +1589,9 @@ async def advance_playback(guild: discord.Guild,
         # over from it.
         if music.music_active(vc, player):
             return
+        if not music_enabled:
+            player.stop_all()
+            return await finish_playback(guild, player)
 
         # This advance takes over from an autoplay lookup still in flight, if any. What it
         # then plays was asked for by a command that speaks for itself, so no "Up next".
@@ -1967,7 +1983,9 @@ LEFT_BEFORE_QUEUEING = ("I was leaving the voice channel, so I didn't queue that
 QUEUE_FULL = f"The queue is full ({music.MAX_QUEUE_SIZE} tracks). Try again once it drains."
 SHUSH_OUTSIDER = "You need to be in my voice channel to do that."
 ADMIN_ONLY_MSG = "You don't have permission to use this command. (Admin only)"
+MUSIC_OFF = "Music is turned off right now. My owner can turn it back on in my dashboard."
 MusicResult = Union[str, Reply]
+MusicArgs = ParamSpec("MusicArgs")
 
 
 def _error(text: str) -> Reply:
@@ -1981,6 +1999,14 @@ def _refusal(text: str) -> Reply:
 
 def _info(text: str) -> Reply:
     return Reply(embed=ui.info_embed(text))
+
+
+def needs_music_on(
+        handler: Callable[MusicArgs, Awaitable[MusicResult]]) -> Callable[MusicArgs, Awaitable[MusicResult]]:
+    @functools.wraps(handler)
+    async def run(*args: MusicArgs.args, **kwargs: MusicArgs.kwargs) -> MusicResult:
+        return await handler(*args, **kwargs) if music_enabled else _refusal(MUSIC_OFF)
+    return run
 
 
 @dataclass
@@ -2020,6 +2046,7 @@ class MusicContext:
 
 # --- read-only, no connection needed ---
 
+@needs_music_on
 async def music_queue(ctx: MusicContext, page: int = 1) -> MusicResult:
     refused = ctx.refusal("queue_view")     # open to everyone; asked so the table stays the truth
     if refused is not None:
@@ -2028,6 +2055,7 @@ async def music_queue(ctx: MusicContext, page: int = 1) -> MusicResult:
     return Reply(embed=ui.queue_embed(p.current, p.queue, p.loop_mode, page=page))
 
 
+@needs_music_on
 async def music_nowplaying(ctx: MusicContext) -> MusicResult:
     refused = ctx.refusal("nowplaying")
     if refused is not None:
@@ -2047,6 +2075,7 @@ def _shown(query: str) -> str:
     return query if len(query) <= 100 else query[:100] + "..."
 
 
+@needs_music_on
 async def music_lyrics(ctx: MusicContext, song: str = "") -> MusicResult:
     """
     Lyrics for the current track, or for `song` ("artist - title"). Network, so the slash
@@ -2092,6 +2121,7 @@ async def music_lyrics(ctx: MusicContext, song: str = "") -> MusicResult:
     return ""
 
 
+@needs_music_on
 async def music_search(ctx: MusicContext, query: str) -> MusicResult:
     query = query.strip()
     if not query:
@@ -2126,6 +2156,8 @@ async def music_search(ctx: MusicContext, query: str) -> MusicResult:
 def player_to_queue_on(guild: discord.Guild, asked: music.GuildPlayer, user_id: int,
                        action: str) -> Tuple[music.GuildPlayer, Optional[str]]:
     player = music_manager.player_for(guild.id)
+    if not music_enabled:
+        return player, MUSIC_OFF
     if player.leaving or voice.active_channel(voice.get_voice_client(guild)) is None:
         return player, LEFT_BEFORE_QUEUEING
     if len(player.queue) >= music.MAX_QUEUE_SIZE:
@@ -2137,6 +2169,7 @@ def player_to_queue_on(guild: discord.Guild, asked: music.GuildPlayer, user_id: 
 
 # --- /play: joins if needed, then queues ---
 
+@needs_music_on
 async def music_play(ctx: MusicContext, query: str) -> MusicResult:
     # Passed through untouched. The old dispatcher split the query on whitespace and joined
     # it back with single spaces, so a local file named "My  Song.mp3" could never be found.
@@ -2283,6 +2316,7 @@ async def look_up_and_queue(ctx: MusicContext, query: str) -> MusicResult:
 
 # --- everything below needs an active connection ---
 
+@needs_music_on
 async def music_pause(ctx: MusicContext, refresh: bool = True) -> MusicResult:
     # refresh=False: the Pause button edits the card itself, in its own response
     vc = ctx.connected()
@@ -2299,6 +2333,7 @@ async def music_pause(ctx: MusicContext, refresh: bool = True) -> MusicResult:
     return _info("Paused.")
 
 
+@needs_music_on
 async def music_resume(ctx: MusicContext, refresh: bool = True) -> MusicResult:
     vc = ctx.connected()
     if vc is None:
@@ -2403,6 +2438,7 @@ def nothing_playing(player: music.GuildPlayer) -> Reply:
     return _error("Nothing is playing.")
 
 
+@needs_music_on
 async def music_skip(ctx: MusicContext) -> MusicResult:
     vc = ctx.connected()
     if vc is None:
@@ -2464,6 +2500,7 @@ def go_back(guild: discord.Guild) -> Tuple[bool, str]:
     return True, f"Going back to **{markup.escape_markdown(prev.title)}**."
 
 
+@needs_music_on
 async def music_previous(ctx: MusicContext) -> MusicResult:
     if ctx.connected() is None:
         return _error(NOT_CONNECTED)
@@ -2485,10 +2522,12 @@ async def music_shush(ctx: MusicContext) -> MusicResult:
     return _info("Okay, I'll be quiet.")
 
 
+@needs_music_on
 async def music_seek(ctx: MusicContext, position: str) -> MusicResult:
     return await _restart_current(ctx, position)
 
 
+@needs_music_on
 async def music_replay(ctx: MusicContext) -> MusicResult:
     return await _restart_current(ctx, None)
 
@@ -2606,6 +2645,17 @@ async def _restart_current(ctx: MusicContext, position: Optional[str]) -> MusicR
     return _info(f"Jumped to **{music.format_duration(int(target))}** in **{markup.escape_markdown(track.title)}**.")
 
 
+def stop_playback(player: music.GuildPlayer, vc: Optional[discord.VoiceClient]) -> None:
+    player.stop_all()       # also cancels a track that is still being prepared
+    # Stop only. vc.stop() fires the after-callback, which finds an empty queue,
+    # shows the finished card and starts the idle timer - so Amy still leaves on her
+    # own after 5 minutes. /leave is the command for disconnecting straight away.
+    if vc is not None:
+        vc.stop()
+    snapshot_player(player.guild_id)   # a deliberate clear shouldn't come back on restart
+
+
+@needs_music_on
 async def music_stop(ctx: MusicContext) -> MusicResult:
     vc = ctx.connected()
     if vc is None:
@@ -2613,16 +2663,12 @@ async def music_stop(ctx: MusicContext) -> MusicResult:
     refused = ctx.refusal("stop", "You need to be in my voice channel (or be an admin) to stop playback.")
     if refused is not None:
         return refused
-    ctx.player.stop_all()       # also cancels a track that is still being prepared
-    # Stop only. vc.stop() fires the after-callback, which finds an empty queue,
-    # shows the finished card and starts the idle timer - so Amy still leaves on her
-    # own after 5 minutes. /leave is the command for disconnecting straight away.
-    vc.stop()
-    snapshot_player(ctx.guild.id)   # a deliberate clear shouldn't come back on restart
+    stop_playback(ctx.player, vc)
     announce(ctx.guild, "stop")       # after stop_all, which clears any queued speech
     return _info("Stopped and cleared the queue. I'll stay here — use `/leave` to send me away.")
 
 
+@needs_music_on
 async def music_volume(ctx: MusicContext, level: Optional[int] = None) -> MusicResult:
     if not ctx.is_admin():
         return _error(ADMIN_ONLY_MSG)
@@ -2661,6 +2707,7 @@ async def music_volume(ctx: MusicContext, level: Optional[int] = None) -> MusicR
     return done if stored_or_failed is None else stored_or_failed
 
 
+@needs_music_on
 async def music_loop(ctx: MusicContext, mode: LoopMode) -> MusicResult:
     if ctx.connected() is None:
         return _error(NOT_CONNECTED)
@@ -2678,6 +2725,7 @@ def filter_status(name: str) -> str:
     return "Audio filter: **off**. Try `/filter bass boost`, `nightcore` or `slowed`."
 
 
+@needs_music_on
 async def music_filter(ctx: MusicContext, preset: Optional[str] = None) -> MusicResult:
     """
     Show the audio filter, or (preset given) change it - with /loop's permission rule.
@@ -2744,6 +2792,7 @@ def autoplay_status(guild_id: int) -> str:
     return "Autoplay is **off** in this server: I'll stop when the queue runs out."
 
 
+@needs_music_on
 async def music_autoplay(ctx: MusicContext, state: Optional[bool] = None) -> MusicResult:
     """Show autoplay, or (state given) switch it for this server - with /loop's permission rule."""
     if state is None:
@@ -2759,6 +2808,7 @@ async def music_autoplay(ctx: MusicContext, state: Optional[bool] = None) -> Mus
     return _info(autoplay_status(ctx.guild.id))
 
 
+@needs_music_on
 async def music_remove(ctx: MusicContext, position: int) -> MusicResult:
     if ctx.connected() is None:
         return _error(NOT_CONNECTED)
@@ -2787,6 +2837,7 @@ async def music_remove(ctx: MusicContext, position: int) -> MusicResult:
     return _info("Removed **" + markup.escape_markdown(target.title) + "** from the queue.")
 
 
+@needs_music_on
 async def music_shuffle(ctx: MusicContext) -> MusicResult:
     if ctx.connected() is None:
         return _error(NOT_CONNECTED)
@@ -2801,6 +2852,7 @@ async def music_shuffle(ctx: MusicContext) -> MusicResult:
     return _info("Shuffled **" + str(len(queue)) + "** queued track(s).")
 
 
+@needs_music_on
 async def music_clearqueue(ctx: MusicContext) -> MusicResult:
     if ctx.connected() is None:
         return _error(NOT_CONNECTED)
@@ -2815,6 +2867,7 @@ async def music_clearqueue(ctx: MusicContext) -> MusicResult:
     return _info("Cleared **" + str(count) + "** queued track(s). Current track keeps playing.")
 
 
+@needs_music_on
 async def music_skipto(ctx: MusicContext, position: int) -> MusicResult:
     vc = ctx.connected()
     if vc is None:
@@ -2871,6 +2924,8 @@ async def build_status(interaction: discord.Interaction) -> str:
         mp = music_manager.player_for(guild.id)
         playing = markup.escape_markdown(mp.current.title) if mp.current else "nothing"
         music_state = f"{playing} | {len(mp.queue)} queued | loop {mp.loop_mode.value}"
+        if not music_enabled:
+            music_state = "Disabled ❌"
     else:
         music_state = "n/a"
 
@@ -3476,15 +3531,34 @@ async def slash_dj(interaction: discord.Interaction, action: app_commands.Choice
     await send_reply(interaction, reply, ephemeral=True)
 
 
+def set_chat_enabled(on: bool) -> str:
+    global bot_enabled
+    bot_enabled = on
+    db.set_bool_setting("bot_enabled", on)   # survives a restart
+    state = "enabled" if on else "disabled"
+    log.info("Bot is now " + state)
+    return "\U0001F916 Bot is now **%s**" % state
+
+
+def set_music_enabled(on: bool) -> str:
+    global music_enabled
+    music_enabled = on
+    db.set_bool_setting("music_enabled", on)
+    state = "on" if on else "off"
+    log.info("Music is now " + state)
+    if not on:
+        for guild_id, player in list(music_manager.players.items()):
+            guild = bot.get_guild(guild_id)
+            stop_playback(player, voice.get_voice_client(guild) if guild else None)
+        for guild_id in db.saved_guild_ids():
+            db.clear_player_state(guild_id)
+    return f"Music is now **{state}**."
+
+
 @tree.command(name="toggle", description="Enable or disable Amy's chat replies")
 @admin_only()
 async def slash_toggle(interaction: discord.Interaction) -> None:
-    global bot_enabled
-    bot_enabled = not bot_enabled
-    db.set_bool_setting("bot_enabled", bot_enabled)   # survives a restart
-    state = "enabled" if bot_enabled else "disabled"
-    log.info("Bot is now " + state)
-    await interaction.response.send_message("\U0001F916 Bot is now **%s**" % state)
+    await interaction.response.send_message(set_chat_enabled(not bot_enabled))
 
 
 @tree.command(name="status", description="Show bot, Ollama, voice and memory status")
@@ -3591,7 +3665,95 @@ async def on_app_command_error(interaction: discord.Interaction,
         pass
 #--------------------------------------
 
+def owner_context(guild: discord.Guild) -> MusicContext:
+    as_owner = SimpleNamespace(user=discord.Object(guild.owner_id or 0), guild=guild, channel_id=None)
+    return MusicContext.build(cast(discord.Interaction, as_owner), guild)
+
+
+def dashboard_guild(guild: discord.Guild) -> Dict[str, Any]:
+    vc = voice.get_voice_client(guild)
+    channel = voice.joined_channel(vc)
+    player = music_manager.players.get(guild.id) or music.GuildPlayer(guild.id)
+
+    def shown(track: music.Track) -> Dict[str, Any]:
+        return {"title": track.title, "duration": track.duration}
+
+    return {
+        "id": str(guild.id), "name": guild.name,
+        "channel": channel.name if channel else None,
+        "reconnecting": voice.is_reconnecting(vc),
+        "volume": round(player.volume * 100),
+        "paused": music.music_paused(vc),
+        "current": {**shown(player.current), "position": player.position()} if player.current else None,
+        "queue": [shown(track) for track in player.queue],
+    }
+
+
+async def dashboard_state() -> Dict[str, Any]:
+    return {"online": bot.is_ready() and bot.ws is not None and bot.ws.open,
+            "chat": bot_enabled, "music": music_enabled, "model": model_manager.current,
+            "guilds": [dashboard_guild(guild) for guild in bot.guilds]}
+
+
+async def dashboard_models() -> Dict[str, Any]:
+    try:
+        return {"models": extract_model_names(await asyncio.to_thread(ollama.list))}
+    except models.OLLAMA_ERRORS:
+        return {"models": []}
+
+
+async def dashboard_chat(data: Dict[str, Any]) -> Dict[str, Any]:
+    return {"ok": True, "text": set_chat_enabled(dashboard.wanted(data, "value", bool))}
+
+
+async def dashboard_music(data: Dict[str, Any]) -> Dict[str, Any]:
+    return {"ok": True, "text": set_music_enabled(dashboard.wanted(data, "value", bool))}
+
+
+async def dashboard_model(data: Dict[str, Any]) -> Dict[str, Any]:
+    name = dashboard.wanted(data, "value", str)
+    text = await model_manager.switch(name)
+    return {"ok": model_manager.current == name, "text": text}
+
+
+async def dashboard_player(data: Dict[str, Any], handler: Callable[..., Awaitable[MusicResult]],
+                           *args: Any) -> Dict[str, Any]:
+    guild = discord.utils.find(lambda g: str(g.id) == data.get("guild"), bot.guilds)
+    if guild is None:
+        raise dashboard.BadRequest("I'm not in that server.")
+    result = await handler(owner_context(guild), *args)
+    if isinstance(result, Reply):
+        return {"ok": not result.error, "text": result.embed.description if result.embed else result.content}
+    return {"ok": True, "text": result}
+
+
+async def dashboard_volume(data: Dict[str, Any]) -> Dict[str, Any]:
+    level, limits = dashboard.wanted(data, "value", int), slash_volume.get_parameter("level")
+    if limits is None or not (limits.min_value or 0) <= level <= (limits.max_value or 0):
+        raise dashboard.BadRequest("That volume is out of range.")
+    return await dashboard_player(data, music_volume, level)
+
+
+DASHBOARD_READS: Dict[str, dashboard.Read] = {"models": dashboard_models}
+DASHBOARD_ACTIONS: Dict[str, dashboard.Action] = {
+    "chat": dashboard_chat,
+    "music": dashboard_music,
+    "model": dashboard_model,
+    "volume": dashboard_volume,
+    "pause": lambda data: dashboard_player(data, music_pause),
+    "resume": lambda data: dashboard_player(data, music_resume),
+    "skip": lambda data: dashboard_player(data, music_skip),
+    "stop": lambda data: dashboard_player(data, music_stop),
+}
+
+
 #----Event Handlers for Discord Bot------
+@bot.event
+async def setup_hook() -> None:
+    if DASHBOARD_PORT:
+        await dashboard.start(DASHBOARD_PORT, dashboard_state, DASHBOARD_READS, DASHBOARD_ACTIONS)
+
+
 @bot.event
 async def on_ready() -> None:
     voice.gateway.back()
