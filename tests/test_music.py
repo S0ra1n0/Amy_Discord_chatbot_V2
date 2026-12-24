@@ -512,6 +512,20 @@ try:
     def _hangs(args, **options):
         raise subprocess.TimeoutExpired(args, options["timeout"])
 
+    real_run = subprocess.run
+    try:
+        for said, expected in (
+                (b"  Duration: 00:03:33.08, start: -0.007000, bitrate: 128 kb/s\r\n"
+                 b"  Stream #0:0(eng): Audio: opus, 48000 Hz, stereo, fltp (default)", ("opus", 512)),
+                (b"bitrate: 1536 kb/s\n  Stream #0:0: Audio: pcm_s16le", ("pcm_s16le", 1536)),
+                (b"Server returned 403 Forbidden (access denied)", (None, None))):
+            subprocess.run = lambda *_args, **_options: SimpleNamespace(stdout=said)
+            got = music.probe_codec("https://stream/x", "ffmpeg")
+            assert got == expected, (got, expected)
+    finally:
+        subprocess.run = real_run
+    print("probe_codec: OK (codec and bitrate read, nothing for a refused stream)")
+
     logged = []
     listener = logging.Handler()
     listener.emit = lambda record: logged.append(logging.Formatter().format(record))

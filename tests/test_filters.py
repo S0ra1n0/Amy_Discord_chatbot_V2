@@ -65,10 +65,6 @@ class FakeOpus(discord.AudioSource):
     def __init__(self, source, **kw):
         calls.append(("opus", kw))
 
-    @classmethod
-    async def probe(cls, source, **kw):
-        return "opus", 128
-
     def is_opus(self):
         return True
 
@@ -77,6 +73,7 @@ class FakeOpus(discord.AudioSource):
 
 
 _real_pcm, _real_opus = discord.FFmpegPCMAudio, discord.FFmpegOpusAudio
+_real_probe, music.probe_codec = music.probe_codec, lambda source, executable: ("opus", 128)
 discord.FFmpegPCMAudio, discord.FFmpegOpusAudio = FakePCM, FakeOpus   # type: ignore[misc,assignment]
 try:
     src = asyncio.run(music.build_source("https://x/y", 1.0, "ffmpeg", 0.0))
@@ -99,6 +96,7 @@ try:
     check("a local file is filtered too", calls[-1][0] == "pcm" and "asetrate=38400" in calls[-1][1]["options"], calls[-1])
 finally:
     discord.FFmpegPCMAudio, discord.FFmpegOpusAudio = _real_pcm, _real_opus   # type: ignore[misc]
+    music.probe_codec = _real_probe
 
 # ---- time maths ----------------------------------------------------------------------------
 print()
