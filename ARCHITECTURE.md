@@ -618,6 +618,12 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **Position comes from the clock, not FFmpeg**, which exposes no playback cursor.
   `GuildPlayer.mark_started/paused/resumed/stopped` maintain it. **Every `vc.pause()` and
   `vc.resume()` call site must update it**, or the progress bar and `/seek` drift.
+- **The clock also stops while voice is down.** `AmyVoiceConnection` sees every change of
+  discord.py's connection state on the event loop, `AmyVoiceClient.connection_changed` stamps
+  `lost_at` and dispatches `voice_link`, and `on_voice_link` calls `mark_voice_lost` or
+  `mark_voice_back`. That is the one place that knows when frames stop and start: never time a drop
+  from the watch task's ticks (up to 5 s late) or from the player thread. A pause and a drop can
+  overlap: `frozen_at` is the earlier of the two, and the clock runs again only when both are over.
 - **Position is TRACK seconds, whatever the audio filter.** A speed filter (`/filter nightcore`
   1.25, `slowed` 0.8; `music.FILTER_PRESETS` is the one table of chains and rates) moves through
   the track at `rate` track seconds per wall second, so `elapsed_seconds` scales only the
@@ -706,12 +712,6 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   constructs separately so `clamp_bitrate` can sit in between.
 - **`-ss` goes before `-i`**, or FFmpeg decodes and discards everything up to the seek point
   instead of jumping by the container index.
-- **The speed presets resample to 48 kHz before `asetrate`**, so it starts from a known rate
-  whatever the file is, and back to 48 kHz after, which is what Discord wants.
-- **`find_ffmpeg` takes an existing `FFMPEG_PATH` before `PATH`**: on Windows a fresh install
-  does not reach the `PATH` of processes already running.
-- **`discord.py[voice]` is required**, not plain `discord.py`. Without the extra the bot starts
-  fine and voice fails at runtime: it pulls `PyNaCl` (held below 1.6 by discord.py) and `davey`.
 - **An Opus passthrough that starts mid-song needs `-copypriorss 0`.** When FFmpeg copies packets,
   `-ss` lands on the container's previous cue (up to 10 s earlier on YouTube) and it sends
   everything from there. `build_source` adds the flag only for that case: a decoded source is
@@ -719,6 +719,12 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **discord.py creates `VoiceClient.encoder` in `play`, only when the first frame is not Opus.** A
   `Mixer` over an Opus song switches to PCM when Amy speaks, so `AmyVoiceClient.send_audio_packet`
   creates the encoder when it is first needed.
+- **The speed presets resample to 48 kHz before `asetrate`**, so it starts from a known rate
+  whatever the file is, and back to 48 kHz after, which is what Discord wants.
+- **`find_ffmpeg` takes an existing `FFMPEG_PATH` before `PATH`**: on Windows a fresh install
+  does not reach the `PATH` of processes already running.
+- **`discord.py[voice]` is required**, not plain `discord.py`. Without the extra the bot starts
+  fine and voice fails at runtime: it pulls `PyNaCl` (held below 1.6 by discord.py) and `davey`.
 
 ## Queue restore after a restart
 
@@ -787,7 +793,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **Voice still down after `voice.RECONNECT_LIMIT` seconds is given up** (`voice_watch_task`, then
   `replace_lost_voice`). discord.py may never finish and never drops the client, and until then
   nothing can connect again. With someone listening and something to play, she joins the same
-  channel once more and goes on from where voice dropped (within one tick of the watch task); if
+  channel once more and goes on from where voice dropped (`player.position()`, frozen since then); if
   joining fails, the queue is kept for the next `/join`. Otherwise she leaves as usual. Advances
   from the old client's songs are ignored (`ended_on`).
 - **`AmyVoiceClient.disconnect` stops discord.py's own retries first** (`give_up`: `_runner` and

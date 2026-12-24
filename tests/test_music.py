@@ -144,7 +144,37 @@ assert pl.position(now=2000.0) == 0.0
 pl.mark_started(10.0, now=10.0)
 pl.reset()
 assert pl.position(now=99.0) == 0.0, "reset must clear the position too"
-print("playback position: OK (pause, resume, seek offset, reset)")
+
+for label, events, want in (
+        ("a voice drop freezes the clock", [("mark_voice_lost", 110), ("mark_voice_back", 140)], 30),
+        ("...also while she is still away", [("mark_voice_lost", 110)], 10),
+        ("a second report of the same drop changes nothing",
+         [("mark_voice_lost", 110), ("mark_voice_lost", 130), ("mark_voice_back", 140)], 30),
+        ("two drops add up", [("mark_voice_lost", 110), ("mark_voice_back", 120),
+                              ("mark_voice_lost", 125), ("mark_voice_back", 140)], 35),
+        ("a drop while paused leaves the pause in charge",
+         [("mark_paused", 110), ("mark_voice_lost", 120), ("mark_voice_back", 130)], 10),
+        ("...and /resume goes on from the pause",
+         [("mark_paused", 110), ("mark_voice_lost", 120), ("mark_voice_back", 130),
+          ("mark_resumed", 150)], 20),
+        ("a pause during a drop counts from the drop",
+         [("mark_voice_lost", 110), ("mark_paused", 120), ("mark_voice_back", 130),
+          ("mark_resumed", 150)], 20),
+        ("a pause that ends during a drop leaves the drop in charge",
+         [("mark_paused", 110), ("mark_voice_lost", 120), ("mark_resumed", 130),
+          ("mark_voice_back", 150)], 20)):
+    pl.mark_started(0.0, now=100.0)
+    for event, moment in events:
+        getattr(pl, event)(float(moment))
+    assert pl.position(now=160.0) == want, (label, pl.position(now=160.0))
+pl.mark_voice_lost(170.0)
+pl.mark_started(0.0, now=200.0)
+assert pl.position(now=210.0) == 10.0, "a new song must not inherit an old drop"
+pl.mark_stopped()
+pl.mark_voice_lost(220.0)
+pl.mark_voice_back(230.0)
+assert pl.position(now=240.0) == 0.0, "a drop with no song (speech alone) must not start a clock"
+print("playback position: OK (pause, resume, seek offset, reset, voice drops)")
 
 # ---- parse_timestamp ------------------------------------------------------------------
 for text, want in [("90", 90), ("0", 0), ("1:30", 90), ("0:05", 5), ("10:00", 600),
