@@ -345,8 +345,7 @@ bot carries on. Amy never reads lyrics out loud.
 
 The player card shows a progress bar — `1:03 ─────●──────── 4:20` — and `/seek` jumps to
 any point in the track. `/seek 1:30`, `/seek 1:02:03` and `/seek 90` all work; `/replay`
-is the shortcut for going back to the start. The jump is exact: at 100% volume it used to land up to
-10 seconds early, and so did a queue restored after a restart.
+is the shortcut for going back to the start.
 
 Position is derived from the clock rather than read out of FFmpeg, which exposes no playback
 cursor: playback happens in real time, so the time since the source started *is* the
@@ -1028,7 +1027,7 @@ Discord audio must deliver a packet every 20ms, so stuttering is almost always t
 
 - **Check CPU load.** A machine already running near capacity will drop packets. Note that Ollama inference spikes CPU hard — if Amy stutters *while she's answering a chat message*, that's the cause. A smaller model, or not chatting during playback, fixes it.
 - **Keep volume at 100%.** Below that, Amy must decode and re-encode audio instead of passing it through, which costs meaningfully more CPU. Use Discord's per-user volume slider instead (right-click Amy → Volume).
-- **Network.** The stream reconnects automatically through brief drops (`-reconnect`, `-reconnect_on_network_error`), but a weak link to YouTube or Discord will still be audible. If Amy's connection to the voice channel drops, the song goes on where it was once she is back. If she can't get back within 2 minutes, she joins the channel again and goes on from there, or leaves if nobody is listening or nothing is queued. Time spent disconnected doesn't count towards the song's position.
+- **Network.** The stream reconnects automatically through brief drops (`-reconnect`, `-reconnect_on_network_error`), but a weak link to YouTube or Discord will still be audible. If Amy's connection to the voice channel drops, the song goes on where it was once she is back. If she can't get back within 2 minutes, she joins the channel again and goes on from there, or leaves if nobody is listening or nothing is queued. Time spent disconnected doesn't count towards the song's position. When she joins and Discord's voice server doesn't answer within 10 seconds, she tries once more before saying that she couldn't connect.
 
 Long queues are not a factor — stream URLs are resolved one track at a time, immediately before playing, so they can't expire while waiting.
 

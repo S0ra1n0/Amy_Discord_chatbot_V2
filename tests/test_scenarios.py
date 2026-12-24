@@ -363,11 +363,13 @@ async def play_until_a_drop(problems, volume=1.0, right_after_a_tick=False):
 async def survives_a_short_drop():
     refused = discord.ConnectionClosed(None, shard_id=None, code=4006)
     client, dropped, stopped_at = await play_until_a_drop([refused, refused])
-    start = await hear("the same song goes on once voice is back", SONG, dropped)
+    await wait("sound is sent again once voice is back", lambda: len(sent) > dropped + FRAMES, 25)
+    sent_since, shown_at = len(sent) - dropped, player().position()
+    start = await hear("...and it is the same song", SONG, dropped)
     check("...from where it was", near(start, stopped_at, 1), (start, stopped_at))
     check("...on the same connection", guild.voice_client is client and client.is_connected())
     check("...with the queue intact", queued_titles() == [SECOND_TITLE], queued_titles())
-    heard_at, shown_at = start + (len(sent) - dropped) / FRAMES, player().position()
+    heard_at = start + sent_since / FRAMES
     check("...and the position she shows and saves is the one that is heard",
           near(shown_at, heard_at, 1.5), (shown_at, heard_at))
 

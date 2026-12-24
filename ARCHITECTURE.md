@@ -712,10 +712,11 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   constructs separately so `clamp_bitrate` can sit in between.
 - **`-ss` goes before `-i`**, or FFmpeg decodes and discards everything up to the seek point
   instead of jumping by the container index.
-- **An Opus passthrough that starts mid-song needs `-copypriorss 0`.** When FFmpeg copies packets,
+- **A copied Opus stream that starts mid-song needs `-copypriorss 0`.** When FFmpeg copies packets,
   `-ss` lands on the container's previous cue (up to 10 s earlier on YouTube) and it sends
-  everything from there. `build_source` adds the flag only for that case: a decoded source is
-  already exact, and a start at 0 has nothing to drop.
+  everything from there. `build_source` adds the flag to every full-volume start mid-song (it does
+  nothing when FFmpeg re-encodes): a decoded source is already exact, and a start at 0 has nothing
+  to drop.
 - **discord.py creates `VoiceClient.encoder` in `play`, only when the first frame is not Opus.** A
   `Mixer` over an Opus song switches to PCM when Amy speaks, so `AmyVoiceClient.send_audio_packet`
   creates the encoder when it is first needed.
@@ -799,6 +800,15 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **`AmyVoiceClient.disconnect` stops discord.py's own retries first** (`give_up`: `_runner` and
   `_connector`). discord.py doesn't, and a retry left running rejoins a channel she left, or
   disconnects the client that replaced this one.
+- **A voice connection that times out is tried once more** (`voice.connect_to`): 10 s, then 30 s. A
+  working connection takes about a second, and after a hang the next try has worked. discord.py
+  keeps using the connect timeout for its own reconnects, so it goes back to 30 s afterwards,
+  also when a new voice server interrupts the first try. Someone who disconnects Amy during that try
+  (`kicked`) means it: there is no second one.
+- **`AmyVoiceClient.disconnect` doesn't leave twice.** After a timeout discord.py leaves and drops
+  the client, then disconnects it again and waits a full timeout for a confirmation that no longer
+  reaches it. A client that is already dropped only waits (up to `LEAVE_TIMEOUT`) until Discord shows
+  Amy out of the channel, so that late news can't upset the next connection.
 - **At most one empty-channel timer waits per channel** (`voice_manager.empty_timers`). Every voice
   event in the server can start one, and discord.py may never finish a reconnect (an `OSError`
   while it opens the voice socket ends its poller for good), so they would pile up.
