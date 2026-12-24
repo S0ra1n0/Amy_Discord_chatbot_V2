@@ -532,13 +532,13 @@ try:
     logging.getLogger().addHandler(listener)
     real_run, subprocess.run = subprocess.run, _hangs
     try:
-        _aio.run(_real_build("https://stream/SECRET", 1.0, "ffmpeg"))
-        raise AssertionError("a stream that hangs must not be opened a second time")
-    except _aio.TimeoutError:
-        pass
+        got = _aio.run(_real_build("https://stream/SECRET", 1.0, "ffmpeg"))
+    except (_aio.TimeoutError, music.discord.ClientException) as e:
+        got = e
     finally:
         subprocess.run = real_run
         logging.getLogger().removeHandler(listener)
+    assert isinstance(got, _aio.TimeoutError), ("a stream that hangs was opened a second time", got)
     assert not any("SECRET" in line for line in logged), logged
     print("build_source: OK (a stream that hangs ends there, and its address is not logged)")
 finally:
