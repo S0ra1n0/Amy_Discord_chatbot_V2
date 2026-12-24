@@ -256,8 +256,12 @@ function showManage() {
 let models = [], modelsAsked = 0;
 async function showModels() {
   if (Date.now() - modelsAsked > (models.length ? 60000 : 10000)) {
-    modelsAsked = Date.now();
-    models = (await (await ask("models")).json()).models;
+    modelsAsked = Infinity;
+    try {
+      models = (await (await ask("models")).json()).models;
+    } finally {
+      modelsAsked = Date.now();
+    }
   }
   const names = models.includes(state.model) ? models : [state.model, ...models];
   if (!busy.has("model")) fill($("model"), names.map(n => [n, n]), state.model);
@@ -441,7 +445,7 @@ async function refresh() {
       notice("");
       showManage();
       await showSandbox();
-      await showModels();
+      showModels().catch(console.error);
     }
   } catch (error) {
     console.error(error);
