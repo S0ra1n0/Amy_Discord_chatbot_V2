@@ -1133,10 +1133,10 @@ class _SongCutOff(_EndlessSong):
 
 def _song_is_cut_off_at(seconds):
     async def drop(guild, vc, gateway):
-        amy.music_manager.player_for(500).started_at -= seconds
         song = amy.mixer.music_source(vc)
         song.stalled.set()
         await asyncio.sleep(0.1)
+        amy.music_manager.player_for(500).started_at = amy.time.monotonic() - seconds
         gateway.goes_down(vc)
         await _wait_for(lambda: not vc.is_connected())
         song.cut.set()
