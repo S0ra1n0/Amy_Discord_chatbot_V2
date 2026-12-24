@@ -2,6 +2,7 @@ import asyncio
 import io
 import os
 import sys
+from types import SimpleNamespace
 
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
 # Resolve the project root from this file, so the suite runs from any checkout
@@ -993,9 +994,64 @@ async def _skips(guild, vc, gateway):
 async def _is_given_up_on(guild, vc, gateway):
     await _wait_for(lambda: not socket_problems)
     vc.lost_at = amy.time.monotonic() - 500
-    amy.music_manager.player_for(500).started_at = vc.lost_at - 60
+    player = amy.music_manager.player_for(500)
+    if player.voice_lost_at is not None:
+        player.started_at = player.voice_lost_at - 60
     await amy.voice_watch_task.coro()
     await _wait_for(lambda: guild.voice_client is not vc)
+
+
+class _SpeechOverOpus(discord.AudioSource):
+    reads = 0
+
+    def read(self):
+        self.reads += 1
+        return b"" if self.reads > 6 else amy.mixer.SILENCE if self.reads > 3 else b"opus"
+
+    def is_opus(self):
+        return self.reads <= 3
+
+
+async def _speaks_over_a_song(guild, vc, gateway):
+    packets, ended = [], []
+    real, discord.VoiceClient._get_voice_packet = (
+        discord.VoiceClient._get_voice_packet, lambda client, data: packets.append(data) or b"")
+    try:
+        vc.play(_SpeechOverOpus(), after=ended.append)
+        await _wait_for(lambda: ended)
+    finally:
+        discord.VoiceClient._get_voice_packet = real
+    speech = [data for data in packets if data not in (b"opus", discord.player.OPUS_SILENCE)]
+    _heard.append((ended, len(speech)))
+
+
+async def _drops_twice_between_watch_ticks(guild, vc, gateway):
+    clock = [1000.0]
+    real = amy.voice.time, amy.music.time
+    amy.voice.time = amy.music.time = SimpleNamespace(monotonic=lambda: clock[0], sleep=real[0].sleep)
+    player = amy.music_manager.player_for(500)
+    player.mark_started(0.0)
+
+    async def drop():
+        gateway.answering.clear()
+        vc.ws.drop(4006)
+        await _until(lambda: not vc.is_connected())
+
+    async def come_back():
+        gateway.answering.set()
+        await _until(vc.is_connected)
+
+    try:
+        for happens in (drop, come_back, drop):
+            clock[0] += 10
+            await happens()
+            clock[0] += 5
+            _positions.append(player.position())
+        _positions.append((vc.lost_at, vc.is_lost()))
+        await come_back()
+    finally:
+        amy.voice.time, amy.music.time = real
+        player.mark_stopped()
 
 
 async def _is_given_up_on_and_cannot_rejoin(guild, vc, gateway):
@@ -1087,6 +1143,15 @@ try:
         except Exception as e:
             got = repr(e)
         verify(label, got == dict(expect, one_client=True), got)
+
+    _heard, _positions = [], []
+    asyncio.run(_made_room_after(_speaks_over_a_song))
+    verify("speech over a song that was already Opus is encoded and sent", _heard == [([None], 3)], _heard)
+    asyncio.run(_made_room_after(_drops_twice_between_watch_ticks))
+    verify("the song's position stands still while voice is down, from the moment it drops",
+           _positions[:3] == [10.0, 15.0, 25.0], _positions)
+    verify("...and a second drop before the next watch tick is timed on its own",
+           _positions[3] == (1040.0, False), _positions)
 
     verify("voice events during a reconnect never add a second empty-channel timer",
            _timers_waiting == [1, 0, 1, 1, 0, 0], _timers_waiting)

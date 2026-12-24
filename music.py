@@ -26,6 +26,7 @@ FFMPEG_RECONNECT_OPTIONS: str = (
     "-reconnect_delay_max 5"
 )
 FFMPEG_OPTIONS: str = "-vn"
+FFMPEG_COPY_SEEK_OPTIONS: str = "-copypriorss 0"
 
 IDLE_DISCONNECT_DELAY: int = 300
 MAX_HISTORY: int = 20
@@ -648,6 +649,7 @@ class GuildPlayer:
         self.last_played: Optional[Track] = None
         self.started_at: Optional[float] = None
         self.paused_at: Optional[float] = None
+        self.voice_lost_at: Optional[float] = None
         self.seek_offset: float = 0.0
         self.filter_name: str = FILTER_OFF
         self.active_filter: str = FILTER_OFF
@@ -694,7 +696,7 @@ class GuildPlayer:
 
     def mark_started(self, offset: float = 0.0, now: Optional[float] = None) -> None:
         self.started_at = time.monotonic() if now is None else now
-        self.paused_at = None
+        self.paused_at = self.voice_lost_at = None
         self.seek_offset = max(0.0, offset)
 
     def mark_paused(self, now: Optional[float] = None) -> None:
@@ -702,20 +704,41 @@ class GuildPlayer:
             self.paused_at = time.monotonic() if now is None else now
 
     def mark_resumed(self, now: Optional[float] = None) -> None:
-        if self.paused_at is None or self.started_at is None:
+        frozen_at = self.frozen_at
+        if self.paused_at is None or self.started_at is None or frozen_at is None:
             return
-        moment = time.monotonic() if now is None else now
-        self.started_at += moment - self.paused_at
         self.paused_at = None
+        if self.voice_lost_at is not None:
+            self.voice_lost_at = frozen_at
+        else:
+            self.started_at += (time.monotonic() if now is None else now) - frozen_at
+
+    @property
+    def frozen_at(self) -> Optional[float]:
+        return min((t for t in (self.paused_at, self.voice_lost_at) if t is not None), default=None)
+
+    def mark_voice_lost(self, now: float) -> None:
+        if self.voice_lost_at is None:
+            self.voice_lost_at = now
+
+    def mark_voice_back(self, now: float) -> None:
+        frozen_at = self.frozen_at
+        if self.voice_lost_at is None or self.started_at is None or frozen_at is None:
+            return
+        self.voice_lost_at = None
+        if self.paused_at is not None:
+            self.paused_at = frozen_at
+        else:
+            self.started_at += now - frozen_at
 
     def mark_stopped(self) -> None:
         self.started_at = None
-        self.paused_at = None
+        self.paused_at = self.voice_lost_at = None
         self.seek_offset = 0.0
         self.active_filter = FILTER_OFF
 
     def position(self, now: Optional[float] = None) -> float:
-        return elapsed_seconds(self.started_at, self.paused_at, self.seek_offset,
+        return elapsed_seconds(self.started_at, self.frozen_at, self.seek_offset,
                                time.monotonic() if now is None else now, self.rate)
 
     def stop_all(self) -> None:
@@ -865,7 +888,7 @@ async def build_source(
                 bitrate=clamp_bitrate(bitrate),
                 executable=executable,
                 before_options=before,
-                options=options,
+                options=f"{options} {FFMPEG_COPY_SEEK_OPTIONS}" if start_at > 0 else options,
             )
         except Exception as e:  # boundary: not every probe failure is typed, and PCM still works
             log_failure("Opus probe failed, using PCM", e,

@@ -5,6 +5,7 @@ from enum import Enum
 from typing import Any, Callable, Dict, Optional, Set, Union
 
 import discord
+from discord.voice_state import ConnectionFlowState, VoiceConnectionState
 
 from logs import log_failure
 
@@ -98,9 +99,36 @@ def human_ids_in(channel: VocalChannel) -> Set[int]:
     return {m.id for m in channel.members if not m.bot}
 
 
+class AmyVoiceConnection(VoiceConnectionState):
+    @property
+    def state(self) -> ConnectionFlowState:
+        return self._state
+
+    @state.setter
+    def state(self, state: ConnectionFlowState) -> None:
+        VoiceConnectionState.state.__set__(self, state)
+        if isinstance(self.voice_client, AmyVoiceClient):
+            self.voice_client.connection_changed(state is ConnectionFlowState.connected)
+
+
 class AmyVoiceClient(discord.VoiceClient):
     lost_at: Optional[float] = None
     given_up: bool = False
+
+    def create_connection_state(self) -> VoiceConnectionState:
+        return AmyVoiceConnection(self)
+
+    def connection_changed(self, connected: bool) -> None:
+        if connected == (self.lost_at is None):
+            return
+        now = time.monotonic()
+        self.lost_at = None if connected else now
+        self.client.dispatch("voice_link", self.guild, connected, now)
+
+    def send_audio_packet(self, data: bytes, *, encode: bool = True) -> None:
+        if encode and not self.encoder:
+            self.encoder = discord.opus.Encoder()
+        super().send_audio_packet(data, encode=encode)
 
     def wait_until_connected(self, timeout: Optional[float] = None) -> bool:
         player = self._player
@@ -110,10 +138,6 @@ class AmyVoiceClient(discord.VoiceClient):
         return self.is_connected()
 
     def is_lost(self) -> bool:
-        if self.is_connected():
-            self.lost_at = None
-        elif self.lost_at is None:
-            self.lost_at = time.monotonic()
         return self.lost_at is not None and time.monotonic() - self.lost_at >= RECONNECT_LIMIT
 
     def give_up(self) -> None:

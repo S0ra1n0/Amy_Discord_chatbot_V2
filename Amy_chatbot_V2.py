@@ -488,7 +488,7 @@ async def replace_lost_voice(vc: voice.AmyVoiceClient) -> None:
             await voice.leave_voice(guild, voice_manager, on_cleanup=cleanup_guild_music)
             return
         async with player.lock:
-            position = player.position(now=vc.lost_at)
+            position = player.position()
             await vc.disconnect(force=True)
             player.supersede_autoplay_lookup()
             if player.current is not None:
@@ -3728,6 +3728,13 @@ async def on_message(msg: discord.Message) -> None:
             await msg.reply("Sorry, I encountered an unexpected error. Please try again.")
         except DISCORD_ERRORS:
             log.error("Failed to send error message to Discord")
+
+@bot.event
+async def on_voice_link(guild: discord.Guild, connected: bool, moment: float) -> None:
+    player = music_manager.players.get(guild.id)
+    if player is not None:
+        (player.mark_voice_back if connected else player.mark_voice_lost)(moment)
+
 
 @bot.event
 async def on_voice_kicked(channel: voice.VocalChannel) -> None:
