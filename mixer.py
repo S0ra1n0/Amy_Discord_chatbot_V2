@@ -89,6 +89,10 @@ class Mixer(discord.AudioSource):
         self._slow_logged = 0
         self._failed = False
 
+    def hold(self) -> None:
+        self._hold_done_sent = False
+        self.hold_music = True
+
     # discord.py's AudioPlayer calls is_opus() after every read() to decide whether to encode
     def is_opus(self) -> bool:
         return self._opus_out

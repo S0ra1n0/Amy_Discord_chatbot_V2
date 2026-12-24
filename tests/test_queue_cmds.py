@@ -126,6 +126,21 @@ try:
     check("volume came back", abs(p2.volume - 0.35) < 1e-9, p2.volume)
     check("snapshot consumed once restored", _snap_db.load_player_state(4242) is None)
 
+    # Restored without playing (nobody in the channel): the next snapshots keep the position.
+    amy.music_manager.cleanup(4242)
+    p = seed_queue(amy, 4242, ["one", "two"], current=None)
+    p.resume_position = 73.0
+    amy.snapshot_player(4242)
+    check("a queue waiting to resume keeps its saved position",
+          _snap_db.load_player_state(4242)["resume_position"] == 73.0, _snap_db.load_player_state(4242))
+
+    # The server's own /volume beats an older snapshot's.
+    _snap_db.set_guild_setting(4242, "volume", "20")
+    amy.music_manager.cleanup(4242)
+    asyncio.run(amy.restore_player(g))
+    check("the saved /volume beats the snapshot's", abs(amy.music_manager.player_for(4242).volume - 0.2) < 1e-9,
+          amy.music_manager.player_for(4242).volume)
+
     # An empty player clears the snapshot rather than saving something to restore later.
     amy.music_manager.cleanup(4242)
     amy.snapshot_player(4242)
@@ -739,6 +754,119 @@ p, it = setup(OWNER, "owner", ["t1"])
 out = slash("volume", it, 40)
 check("/volume 40 sets it", abs(p.volume - 0.4) < 1e-9 and "**40%**" in out, (p.volume, out))
 
+
+print()
+print("=== /volume: before joining, saved per server, applied to the playing song ===")
+import discord as _discord
+_vol_real = (amy.db, amy.music.prepare_source, amy.refresh_now_playing)
+_vol_loads = []
+
+
+class _Passthrough(_discord.AudioSource):
+    def __init__(self, volume):
+        self.volume_built = volume
+
+    def read(self):
+        return b""
+
+
+async def _vol_prepare(track, volume, start_at=0.0, filter_name="off"):
+    _vol_loads.append((track.title, volume, round(start_at)))
+    if volume >= 0.99:
+        return _Passthrough(volume)
+    return _discord.PCMVolumeTransformer(_discord.PCMAudio(io.BytesIO(b"")), volume=volume)
+
+
+async def _vol_card(guild, paused=None):
+    return None
+
+amy.db = _DB(_tf.mktemp(suffix=".db"))
+amy.music.prepare_source, amy.refresh_now_playing = _vol_prepare, _vol_card
+try:
+    p, it = setup(OWNER, "owner", [])
+    p.current = None
+    it.guild.voice_client = None
+    out = slash("volume", it, 30)
+    check("/volume works while she is in no channel", "Volume set to **30%**." in out and p.volume == 0.3, out)
+    out = slash("volume", Interaction(it.user, it.guild), None)
+    check("...and can be read back there", "Current volume: **30%**" in out, out)
+    amy.music_manager.cleanup(GUILD)
+    check("a new player (a restart, a rejoin) starts at the saved volume",
+          amy.music_manager.player_for(GUILD).volume == 0.3, amy.music_manager.player_for(GUILD).volume)
+    check("other servers keep the default", amy.music_manager.player_for(7901).volume == amy.music.DEFAULT_VOLUME)
+    for junk in ("", "loud", "101", "-5", "\u0663"):
+        amy.db.set_guild_setting(7902, "volume", junk)
+        amy.music_manager.cleanup(7902)
+        check("an unusable saved volume %r gives the default" % junk,
+              amy.music_manager.player_for(7902).volume == amy.music.DEFAULT_VOLUME)
+    p, it = setup(USER, "userA", [])
+    out = slash("volume", it, 80)
+    check("a listener still can't change it", p.volume == 0.3 and "80%" not in out, (p.volume, out))
+
+    p, it = setup(OWNER, "owner", [])
+    p.volume = 1.0
+    p.current = amy.music.Track(title="Loud", query="https://youtu.be/abcdefghijk", duration=200, requested_by="o")
+    vc = it.guild.voice_client
+    vc.play(_Passthrough(1.0), after=None)
+    p.mark_started(50.0)
+    out = slash("volume", it, 40)
+    check("a full-volume song is rebuilt where it is, at the new volume",
+          _vol_loads == [("Loud", 0.4, 50)] and isinstance(vc.source, _discord.PCMVolumeTransformer)
+          and "Volume set to **40%**." in out, (_vol_loads, vc.source, out))
+    out = slash("volume", Interaction(it.user, it.guild), 70)
+    check("the next change needs no rebuild", len(_vol_loads) == 1 and vc.source.volume == 0.7, (_vol_loads, out))
+    out = slash("volume", Interaction(it.user, it.guild), 100)
+    check("back to 100% needs none either", len(_vol_loads) == 1 and vc.source.volume == 1.0, (_vol_loads, out))
+
+    vc.play(_Passthrough(1.0), after=None)
+    slash("volume", Interaction(it.user, it.guild), 100)
+    check("100% on a song already at full volume rebuilds nothing", len(_vol_loads) == 1, _vol_loads)
+    vc.stop()
+    slash("volume", Interaction(it.user, it.guild), 45)
+    check("nothing audible: nothing is rebuilt", len(_vol_loads) == 1, _vol_loads)
+    vc.stopped = False
+    vc.play(_Passthrough(1.0), after=None)
+
+    async def _voice_comes_back(guild):
+        vc.disconnected = False
+        return True
+    _real_settled, amy.voice.reconnect_settled = amy.voice.reconnect_settled, _voice_comes_back
+    vc.disconnected = True
+    p.mark_started(80.0)
+    out = slash("volume", Interaction(it.user, it.guild), 55)
+    amy.voice.reconnect_settled = _real_settled
+    check("during a voice drop it waits, then turns the playing song down",
+          _vol_loads[1:] == [("Loud", 0.55, 80)] and "Volume set to **55%**." in out, (_vol_loads, out))
+    del _vol_loads[1:]
+
+    async def _vol_skipped(track, volume, start_at=0.0, filter_name="off"):
+        p.skip_requested = True
+        return await _vol_prepare(track, volume, start_at, filter_name)
+    amy.music.prepare_source = _vol_skipped
+    vc.play(_Passthrough(1.0), after=None)
+    out = slash("volume", Interaction(it.user, it.guild), 65)
+    p.skip_requested = False
+    del _vol_loads[1:]
+    check("a skip meanwhile: the reply says the next song has the level",
+          "next song starts at **65%**" in out and p.volume == 0.65, out)
+
+    async def _vol_refused(track, volume, start_at=0.0, filter_name="off"):
+        raise ValueError("refused")
+    amy.music.prepare_source = _vol_refused
+    vc.play(_Passthrough(1.0), after=None)
+    out = slash("volume", Interaction(it.user, it.guild), 25)
+    check("a rebuild that fails says so; the volume is kept for the next song",
+          "still playing" in out and "next song" in out and p.volume == 0.25
+          and amy.db.get_guild_setting(GUILD, "volume") == "25", out)
+
+    amy.music.prepare_source = _vol_prepare
+    p.current = amy.music.Track(title="Bare", query="not a link", duration=200, requested_by="o")
+    out = slash("volume", Interaction(it.user, it.guild), 35)
+    check("a song that can't be rebuilt gets it from the next one", len(_vol_loads) == 1 and "next song" in out, out)
+finally:
+    amy.db, amy.music.prepare_source, amy.refresh_now_playing = _vol_real
+    amy.music_manager.cleanup(GUILD)
+
 p, it = setup(USER, "userA", ["t%d" % i for i in range(1, 26)])
 check("/queue passes the page through", "`11.`" in slash("queue", it, 2))
 p, it = setup(USER, "userA", ["mine", "also mine"])
@@ -1344,10 +1472,12 @@ check("idle: she speaks through a speech-only Mixer",
 
 p, vc, g, it = tts_setup(7005)
 music_mixer = amy.mixer.Mixer(_PCM(), p.speech)
+music_mixer._hold_done_sent = True
 vc.play(music_mixer, after=None)
 vc.pause()
 p.speech.add([b"\x00" * 3840] * 5)
 asyncio.run(amy.ensure_speaking(g))
+check("...as a fresh hold, so its end is reported", music_mixer._hold_done_sent is False)
 check("paused music: held, and the voice client resumed so she's heard",
       music_mixer.hold_music and not vc.is_paused() and vc.source is music_mixer)
 

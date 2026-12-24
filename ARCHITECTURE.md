@@ -347,10 +347,15 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   isn't read (it doesn't move on, and its clock stays paused), only speech plays, then
   the Mixer calls `on_hold_done` from the audio thread and the bot pauses again. Until
   then the Mixer sends silence, never an empty read. Resuming during a hold
-  (`music.resume_music`) drops the hold, and she carries on over the music.
+  (`music.resume_music`) drops the hold, and she carries on over the music. A hold starts with
+  `Mixer.hold()`, which also forgets that the last hold's end was reported; setting the flag alone
+  left her sending silence when `/shush` emptied the speech before its first frame.
 - **Synthesis never runs inside an interaction's 3-second window.** `start_saying`
   validates and returns; `_speak_sentences` runs in the background via `music.spawn`.
-- **`/volume` reaches the volume stage through the Mixer** (`mixer.music_source`).
+- **`/volume` reaches the volume stage through the Mixer** (`mixer.music_source`). A passthrough
+  song has no volume stage, so `music_volume` rebuilds it in place with `_restart_playing`, like
+  `/filter`; it decides under the player lock, because a song may still be loading at the old level,
+  and after `voice.reconnect_settled`, because a song goes on by itself after a voice drop.
 - **What Amy says lives in `voicelines.py`, pure.** Confirmations are plain text with
   several phrasings, never a model call (instant). Every phrasing of every event is checked
   by `test_voicelines.py` to format cleanly into speakable English. There are several so that a
@@ -543,8 +548,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   prompt processing. About 30 is the practical ceiling before the window squeezes the reply; past
   about 35 the oldest turns fall out silently. `get_messages` returns oldest first (with a limit,
   the newest rows, reversed), because the model reads the conversation in order.
-- When the Ollama stream fails, `chat_streaming` deletes the question it stored, by the row id
-  `store_message` returned, so the unanswered question isn't replayed later. Never "the channel's
+- When a reply ends without an answer, for any reason (Ollama, an exception, a cancelled task),
+  `chat_streaming` deletes the question it stored, by the row id
+  `store_message` returned, so the unanswered question isn't replayed later. It stores the answer
+  only while that row still exists, so `/forget` during a reply leaves nothing behind. Never "the channel's
   newest row": replies in one channel can overlap, and that row may be someone else's.
 - `/toggle` and `/model` persist in the `settings` table. They used to reset on restart.
   `get_bool_setting` parses a stored flag with `config.parse_bool`, as for `.env`, so an
@@ -563,6 +570,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   flag cache doesn't hold, so `vote_share` and `saved_dj_role` read SQLite directly: once per
   control click, never per track advance. The role is stored by id; `dj_role_id` treats an id
   the guild no longer has (or junk) as unset, so a deleted role can never lock anyone out.
+  `config.VOLUME_KEY` holds `/volume` in percent: `MusicManager` gives it to every new player, and
+  it beats the level in a queue snapshot, which can be 20 seconds older.
 
 ## Database
 
@@ -661,7 +670,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   which bumps it. Never clear the queue by hand. When an abandoned start leaves nothing
   playing, `advance_playback` calls `finish_playback` itself, since no after-callback will.
 - **`player.resume_position` is one-shot**, consumed by the next `advance_playback` like
-  `skip_requested`. Otherwise a later track would also start partway through.
+  `skip_requested`. Otherwise a later track would also start partway through. A snapshot taken
+  while the queue still waits to resume saves it again.
 - **History for `/previous` is recorded in one place**, `music.advance_with_history`: a track
   goes on `player.history` only when playback moves past it (not when TRACK loop replays it),
   and `stop_all` adds what was playing (unless it's already the newest entry: while the
@@ -725,7 +735,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   for the same reason the song is.
 - **A lookup that finds nothing raises yt-dlp's reason.** `ignoreerrors` (which lets a list skip its
   broken entries) swallows it, so `_YtdlErrors` keeps the last one: one line, addresses removed.
-- **A `watch` or `youtu.be` share link queues one video, even with a playlist id in it.**
+- **A `watch`, `youtu.be`, `shorts` or `live` link queues one video, even with a playlist id in it.**
+  For `shorts` and `live`, `lookup_text` also drops the list: yt-dlp would play its first song instead.
   `music.is_playlist_url` is False for `watch?v=...&list=...` and `youtu.be/ID?list=...`, so
   pasting one doesn't queue the whole list.
 - **At 100% volume Opus passes straight through**; below that it must be decoded to PCM,

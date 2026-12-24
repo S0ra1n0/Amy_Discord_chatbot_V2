@@ -257,6 +257,10 @@ class ConversationDB:
         assert cursor.lastrowid is not None
         return cursor.lastrowid
 
+    def has_message(self, message_id: int) -> bool:
+        return self.conn.execute(
+            "SELECT 1 FROM messages WHERE id = ?", (message_id,)).fetchone() is not None
+
     def delete_message(self, message_id: int) -> None:
         self.conn.execute("DELETE FROM messages WHERE id = ?", (message_id,))
         self.conn.commit()

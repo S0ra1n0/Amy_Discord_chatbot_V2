@@ -282,10 +282,16 @@ def is_link(query: str) -> bool:
     return query.strip().lower().startswith(("http://", "https://"))
 
 
+def _is_single_video_path(path: str) -> bool:
+    return path.startswith(("/shorts/", "/live/"))
+
+
 def lookup_text(query: str) -> str:
     if not is_link(query):
         return "ytsearch:" + query
     parts = urllib.parse.urlsplit(query.strip())
+    if _is_single_video_path(parts.path):
+        parts = parts._replace(query="")
     return parts._replace(netloc=parts.netloc.lower()).geturl()
 
 
@@ -303,6 +309,8 @@ def is_playlist_url(query: str) -> bool:
     if "v" in params:
         return False
     if parsed.netloc.lower().endswith("youtu.be") and parsed.path.strip("/"):
+        return False
+    if _is_single_video_path(parsed.path):
         return False
     return True
 
@@ -832,8 +840,10 @@ class GuildPlayer:
 
 class MusicManager:
     def __init__(self, speech: bool = False, duck: float = mixer.DEFAULT_DUCK,
-                 on_hold_done: Optional[Callable[[int], None]] = None) -> None:
+                 on_hold_done: Optional[Callable[[int], None]] = None,
+                 saved_volume: Optional[Callable[[int], Optional[float]]] = None) -> None:
         self.players: Dict[int, GuildPlayer] = {}
+        self.saved_volume = saved_volume
         self.speech = speech
         self.duck = duck
         self.on_hold_done = on_hold_done
@@ -845,6 +855,9 @@ class MusicManager:
 
     def _new_player(self, guild_id: int) -> GuildPlayer:
         player = GuildPlayer(guild_id)
+        volume = self.saved_volume(guild_id) if self.saved_volume is not None else None
+        if volume is not None:
+            player.volume = volume
         if self.speech:
             player.speech = mixer.SpeechQueue()
             player.duck = self.duck

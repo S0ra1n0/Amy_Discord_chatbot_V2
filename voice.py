@@ -13,7 +13,7 @@ from logs import log_failure
 
 log = logging.getLogger("amy.voice")
 
-DISCORD_ERRORS = (discord.DiscordException, asyncio.TimeoutError, OSError)
+DISCORD_ERRORS = (discord.DiscordException, aiohttp.ClientError, asyncio.TimeoutError, OSError)
 VOICE_ERRORS = DISCORD_ERRORS + (RuntimeError,)  # connect() raises RuntimeError without PyNaCl or davey
 
 DEFAULT_CHANNEL_NAME: str = "Amy's Room"
