@@ -473,7 +473,7 @@ def snapshot_player(guild_id: int) -> None:
             voice_channel_id=channel.id if channel else None,
             text_channel_id=player.text_channel_id,
             resume_position=(player.position() if player.current is not None
-                             else player.resume_position),
+                             else player.queue[0].resume_at),
         )
     except Exception:       # boundary: a failed save must not stop playback or the snapshot tick
         log.warning(f"Could not save the queue for guild {guild_id}", exc_info=True)
@@ -554,7 +554,7 @@ async def restore_player(guild: discord.Guild) -> bool:
     if saved_volume(guild.id) is None:
         player.volume = state["volume"]
     player.text_channel_id = state["text_channel_id"]
-    player.resume_position = max(0.0, float(state["resume_position"]))
+    player.queue[0].resume_at = max(0.0, float(state["resume_position"]))
     db.clear_player_state(guild.id)
     log.info(f"Restored {len(tracks)} track(s) for guild {guild.id}")
 
@@ -1484,13 +1484,11 @@ async def tell_unplayable(channel_id: Optional[int], failed: music.FailedSongs) 
 async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
                         player: music.GuildPlayer, attempts: List[music.Track], *,
                         previous: Optional[music.Track], force_next: bool, going_back: bool,
-                        resumed: bool, autoplayed: bool, user_queued: bool) -> None:
+                        autoplayed: bool, user_queued: bool) -> None:
     """Start the first of `attempts` that plays. Called by advance_playback under the lock."""
     loop = asyncio.get_running_loop()
     after = music.make_after_callback(loop, lambda: advance_playback(guild, vc))
-    # A restored queue starts mid-track; every other advance starts at zero.
-    start_at = player.resume_position
-    player.resume_position = 0.0
+    start_at, attempts[0].resume_at = attempts[0].resume_at, 0.0
     for attempt, next_track in enumerate(attempts):
         started = False
         try:
@@ -1509,7 +1507,7 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
             # command says "Now playing" itself.
             if up_next_on(guild.id) and not user_queued and voicelines.should_announce_next(
                     previous, next_track, force_next=force_next, going_back=going_back,
-                    resumed=resumed):
+                    resumed=start_at > 0):
                 try:
                     announce(guild, "up_next", title=next_track.title)
                 except Exception:
@@ -1526,8 +1524,8 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
                 await finish_playback(guild, player)
                 return
             if not online:
+                next_track.resume_at = start_at
                 player.queue.appendleft(next_track)
-                player.resume_position = start_at
                 player.current = None
                 music.spawn(advance_once_online(guild))
                 return
@@ -1548,8 +1546,8 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
                 failed = player.failed
                 give_up = failed.add(next_track.title, str(e))
                 if give_up:
+                    next_track.resume_at = start_at
                     player.queue.appendleft(next_track)
-                    player.resume_position = start_at
                     failed.waiting = len(player.queue)
                 music.spawn(tell_unplayable(player.text_channel_id, failed))
                 if give_up:
@@ -1617,7 +1615,6 @@ async def advance_playback(guild: discord.Guild,
         player.skip_requested = player.back_requested = False
         previous = player.current           # what just finished (None for a first track)
         played = player.position()          # before finish_playback resets the clock
-        resumed = player.resume_position > 0
         next_track = music.advance_with_history(
             player.current, player.queue, player.history, player.loop_mode,
             force_next=force_next, going_back=going_back,
@@ -1625,7 +1622,7 @@ async def advance_playback(guild: discord.Guild,
         if next_track is not None:
             await play_attempts(guild, vc, player, [next_track], previous=previous,
                                 force_next=force_next, going_back=going_back,
-                                resumed=resumed, autoplayed=False, user_queued=took_over)
+                                autoplayed=False, user_queued=took_over)
             return
         # Autoplay follows only a song that ended on its own: /stop, /leave and the Stop
         # button clear `current`, so `previous` is None and it stays out of it.
@@ -1673,8 +1670,7 @@ async def advance_playback(guild: discord.Guild,
                 return
             await play_attempts(guild, vc, player, attempts, previous=previous,
                                 force_next=force_next, going_back=going_back,
-                                resumed=resumed, autoplayed=not user_queued,
-                                user_queued=user_queued)
+                                autoplayed=not user_queued, user_queued=user_queued)
     except asyncio.CancelledError:      # shutting down: don't leave the marker set
         if player.autoplay_lookup is token:
             player.autoplay_lookup = None

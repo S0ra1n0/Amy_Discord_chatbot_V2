@@ -670,9 +670,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   source) if it changed. **Every deliberate stop goes through `GuildPlayer.stop_all()`**,
   which bumps it. Never clear the queue by hand. When an abandoned start leaves nothing
   playing, `advance_playback` calls `finish_playback` itself, since no after-callback will.
-- **`player.resume_position` is one-shot**, consumed by the next `advance_playback` like
-  `skip_requested`. Otherwise a later track would also start partway through. A snapshot taken
-  while the queue still waits to resume saves it again.
+- **Where a song goes on from belongs to the song** (`Track.resume_at`), not to the player: after
+  `/clearqueue`, `/remove` or `/shuffle` another song may be next, and it must start at its beginning.
+  `play_attempts` takes it off the song when it starts. A snapshot taken while the queue still waits
+  saves the first song's.
 - **History for `/previous` is recorded in one place**, `music.advance_with_history`: a track
   goes on `player.history` only when playback moves past it (not when TRACK loop replays it),
   and `stop_all` adds what was playing (unless it's already the newest entry: while the

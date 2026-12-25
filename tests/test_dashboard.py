@@ -303,7 +303,7 @@ def save_queue(guild_id):
 
 async def nothing_starts_while_music_is_off():
     guild, client, player = in_call(["loading"])
-    player.current, player.resume_position = None, 30.0
+    player.current, player.queue[0].resume_at = None, 30.0
     client.stop()
     tried, real = [], music.play_track
 
@@ -323,8 +323,8 @@ async def nothing_starts_while_music_is_off():
     finally:
         music.play_track = real
     check("a song whose loading fails as music goes off isn't tried again", tried == ["loading"], tried)
-    check("...and leaves no queue or position behind", not client.disconnected and not player.queue
-          and player.current is None and player.resume_position == 0, (player.queue, player.resume_position))
+    check("...and leaves no queue behind", not client.disconnected and not player.queue
+          and player.current is None, player.queue)
     player.cancel_idle()
 
     amy.set_music_enabled(True)

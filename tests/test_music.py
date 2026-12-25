@@ -272,15 +272,6 @@ for _v, _want in [("off", music.LoopMode.OFF), ("track", music.LoopMode.TRACK),
     assert music.loop_mode_from(_v) is _want, "%r -> %s" % (_v, music.loop_mode_from(_v))
 print("loop_mode_from: OK (unknown values fall back to off)")
 
-# resume_position is one-shot: consumed by the first advance after a restore, so a later
-# track can't accidentally start partway through.
-_p = music.GuildPlayer(7)
-assert _p.resume_position == 0.0
-_p.resume_position = 61.5
-_p.reset()
-assert _p.resume_position == 0.0, "reset must clear a pending resume"
-print("resume_position: OK (defaults to 0, cleared by reset)")
-
 # ---- starts_immediately --------------------------------------------------------------
 # Whether a just-added track is the one that plays next. With a backlog ahead of it - a
 # queue restored after a restart - /play used to say "Loading <it>" while the backlog's
@@ -435,11 +426,11 @@ try:
     # stop_all is the single place that stops; reset counts as a stop too.
     pl = music.GuildPlayer(4)
     pl.queue.extend([T("a"), T("b")])
-    pl.current, pl.loop_mode, pl.skip_requested, pl.resume_position = song, LoopMode.QUEUE, True, 9.0
+    pl.current, pl.loop_mode, pl.skip_requested = song, LoopMode.QUEUE, True
     gen = pl.generation
     pl.stop_all()
-    assert (list(pl.queue), pl.current, pl.loop_mode, pl.skip_requested, pl.resume_position) \
-        == ([], None, LoopMode.OFF, False, 0.0)
+    assert (list(pl.queue), pl.current, pl.loop_mode, pl.skip_requested) \
+        == ([], None, LoopMode.OFF, False)
     assert pl.generation == gen + 1
     pl.reset()
     assert pl.generation == gen + 2, "reset must also cancel in-flight starts"

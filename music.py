@@ -95,6 +95,7 @@ class Track:
     thumbnail: Optional[str] = None
     requester_id: Optional[int] = None
     is_autoplay: bool = False
+    resume_at: float = 0.0
 
 
 def is_requester(track: Track, user_id: int, user_name: str) -> bool:
@@ -709,7 +710,6 @@ class GuildPlayer:
         self.seek_offset: float = 0.0
         self.filter_name: str = FILTER_OFF
         self.active_filter: str = FILTER_OFF
-        self.resume_position: float = 0.0
         self.times_cut_off: int = 0
         self.waiting_for_network: bool = False
         self.generation: int = 0
@@ -811,8 +811,8 @@ class GuildPlayer:
 
     def play_rest_of_current(self) -> None:
         if self.current is not None:
+            self.current.resume_at = self.position()
             self.queue.appendleft(self.current)
-            self.resume_position = self.position()
             self.current = None
             self.mark_stopped()
 
@@ -827,7 +827,6 @@ class GuildPlayer:
         self.skip_requested = False
         self.back_requested = False
         self.current = None
-        self.resume_position = 0.0
         self.new_play()
         self.generation += 1
 

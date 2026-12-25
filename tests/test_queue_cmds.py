@@ -129,7 +129,7 @@ try:
     # Restored without playing (nobody in the channel): the next snapshots keep the position.
     amy.music_manager.cleanup(4242)
     p = seed_queue(amy, 4242, ["one", "two"], current=None)
-    p.resume_position = 73.0
+    p.queue[0].resume_at = 73.0
     amy.snapshot_player(4242)
     check("a queue waiting to resume keeps its saved position",
           _snap_db.load_player_state(4242)["resume_position"] == 73.0, _snap_db.load_player_state(4242))
@@ -185,7 +185,7 @@ try:
         check("restored with people present", ok is True)
         check("rejoined the voice channel", joined == ["Lounge"], joined)
         check("started playing again", advanced == [4343], advanced)
-        check("picked up mid-track", abs(p4.resume_position - 42.0) < 1e-9, p4.resume_position)
+        check("picked up mid-track", p4.queue[0].resume_at == 42.0, p4.queue[0].resume_at)
         check("queue is intact", [t.title for t in p4.queue] == ["mid track", "a", "b"],
               [t.title for t in p4.queue])
 
@@ -204,7 +204,7 @@ try:
         check("queue still restored", [t.title for t in p5.queue] == ["x"],
               [t.title for t in p5.queue])
         check("mid-track position kept for when it is picked up",
-              abs(p5.resume_position - 9.0) < 1e-9, p5.resume_position)
+              p5.queue[0].resume_at == 9.0, p5.queue[0].resume_at)
 
         # Only bots left counts as empty
         joined.clear(); advanced.clear()
@@ -2176,11 +2176,39 @@ try:
     check("a one-song QUEUE loop (the same song back again) is not announced",
           _un_run(7310, current="solo", queue=(), setup_fn=_queue_loop) == [])
     check("a restored queue (nothing finished, resume position set) is not announced",
-          _un_run(7307, current=None, setup_fn=lambda p: setattr(p, "resume_position", 42.0)) == [])
+          _un_run(7307, current=None, setup_fn=lambda p: setattr(p.queue[0], "resume_at", 42.0)) == [])
     check("defensive guard: a mid-track start after a finished song is not announced either",
-          _un_run(7311, setup_fn=lambda p: setattr(p, "resume_position", 42.0)) == [])
+          _un_run(7311, setup_fn=lambda p: setattr(p.queue[0], "resume_at", 42.0)) == [])
     check("the setting off silences it",
           _un_run(7308, enabled=False) == [])
+
+    _starts = []
+
+    async def _where_it_starts(vc, player, track, after, start_at=0.0):
+        _starts.append((track.title, start_at))
+        return await _un_play(vc, player, track, after, start_at)
+
+    amy.music.play_track = _where_it_starts
+    for _how, _change, _want in (
+            ("is played", lambda it, p: None, ("half heard", 90.0)),
+            ("is cleared", lambda it, p: (slash("clearqueue", it), p.queue.append(make_track(amy, "new"))), ("new", 0.0)),
+            ("is removed", lambda it, p: slash("remove", it, 1), ("other", 0.0)),
+            ("is moved back", lambda it, p: p.queue.rotate(1), ("other", 0.0))):
+        amy.music_manager.cleanup(7320)
+        amy.db.save_player_state(7320, [amy.music.track_to_dict(make_track(amy, t)) for t in ("half heard", "other")],
+                                 loop_mode="off", volume=1.0, voice_channel_id=1, text_channel_id=88,
+                                 resume_position=90.0)
+        _owner = Member(OWNER, CH, name="owner")
+        _g = Guild(OWNER, _owner, VoiceClient(CH), guild_id=7320)
+        _g.voice_client.stopped = True
+        _g.voice_client.disconnected = True
+        asyncio.run(amy.restore_player(_g))
+        _g.voice_client.disconnected = False
+        _change(Interaction(_owner, _g), amy.music_manager.player_for(7320))
+        _starts.clear()
+        asyncio.run(amy.advance_playback(_g))
+        check("a restored half-heard song %s: the next song starts at the right place" % _how,
+              _starts == [_want], _starts)
 
     # Race: the card edit is slow and /skip or /stop lands during it. The line must already
     # have been said before that await - never queued behind the Skipped/Stopped line.
