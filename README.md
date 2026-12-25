@@ -540,8 +540,8 @@ never filtered. Presets:
 - **off** - the normal sound.
 
 With no argument `/filter` shows the current one. Changing it while a song plays **restarts
-that song from where it is** with the new sound (a second or two of the stream is re-fetched,
-so you may hear a short repeat or gap, and Amy says "Switching to nightcore"); with nothing
+that song from where it is** with the new sound (the old sound plays on while the new one
+loads, and the new one skips ahead to the place you are hearing; Amy says "Switching to nightcore"); with nothing
 playing (or a track that can't be rebuilt, such as one without a link) it is just stored for the
 next song, and Amy says it will be on for the next song rather than that it changed. Two people
 choosing the same filter at once restart the song only once. If the restart itself fails, Amy

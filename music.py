@@ -1072,6 +1072,31 @@ def _discard(source: Optional[discord.AudioSource]) -> None:
         log.debug("Could not release an unused audio source", exc_info=True)
 
 
+def _drop_heard_frames(source: discord.AudioSource, position: float, step: float,
+                       heard: Callable[[], float], wanted: Callable[[], bool]) -> float:
+    dropped = 0
+    while wanted() and position + dropped * step < heard():
+        if not source.read():
+            if not _reached_the_end(source):
+                raise ValueError("the new stream broke off")
+            break
+        dropped += 1
+    return position + dropped * step
+
+
+async def _catch_up(source: discord.AudioSource, position: float, step: float,
+                    heard: Callable[[], float], wanted: Callable[[], bool]) -> float:
+    caught_up = False
+    try:
+        position = await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(
+            None, _drop_heard_frames, source, position, step, heard, wanted), FIRST_FRAME_TIMEOUT)
+        caught_up = True
+    finally:
+        if not caught_up:
+            _discard(source)
+    return position
+
+
 def _start(voice_client: discord.VoiceClient, player: GuildPlayer, track: Track,
            source: discord.AudioSource, on_finished: Callable[[Optional[Exception]], None],
            start_at: float, filter_name: str = FILTER_OFF) -> None:
@@ -1118,6 +1143,7 @@ async def restart_at(
     track: Track,
     on_finished: Callable[[Optional[Exception]], None],
     position: float,
+    catch_up: bool = False,
 ) -> bool:
     generation = player.generation
     was_paused = music_paused(voice_client)
@@ -1125,9 +1151,13 @@ async def restart_at(
     if player.skip_requested:
         log.info(f"Not seeking {track.title}: it was already skipped")
         return False
-    source = await prepare_source(
-        track, player.volume, position, filter_name,
-        lambda: player.generation == generation and not player.skip_requested)
+    def wanted() -> bool:
+        return player.generation == generation and not player.skip_requested
+
+    source = await prepare_source(track, player.volume, position, filter_name, wanted)
+    if source is not None and catch_up:
+        step = discord.opus.Encoder.FRAME_LENGTH / 1000 * filter_rate(filter_name)
+        position = await _catch_up(source, position, step, player.position, wanted)
     if player.generation != generation:
         _discard(source)
         log.info(f"Not seeking {track.title}: playback was stopped while it loaded")
