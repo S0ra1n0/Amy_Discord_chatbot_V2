@@ -25,8 +25,10 @@ amy = load_bot()
 OWNER, LISTENER, GUILD = 42, 99, 500
 HOSTILE = "<img src=x onerror=alert(1)></script>"
 CONTROLS = {"chat": {"value": True}, "music": {"value": True}, "model": {"value": "m"},
-            **{name: {"guild": str(GUILD)} for name in ("pause", "resume", "skip", "stop")},
-            "volume": {"guild": str(GUILD), "value": 50}}
+            **{name: {"guild": str(GUILD)} for name in ("pause", "resume", "skip", "stop", "previous", "shuffle")},
+            **{name: {"guild": str(GUILD), "value": value, "title": "next"} for name, value in (
+                ("volume", 50), ("play", "song"), ("filter", "slowed"), ("autoplay", True), ("loop", "queue"),
+                ("seek", 1), ("remove", 1), ("skipto", 1))}}
 
 
 class Page:
@@ -144,7 +146,13 @@ async def refuses_bad_bodies():
         for name, data in (("chat", {"value": "false"}), ("music", {"value": 0}), ("model", {"value": None}),
                            ("volume", {"guild": str(GUILD), "value": True}),
                            ("volume", {"guild": str(GUILD), "value": 101}),
-                           ("volume", {"guild": str(GUILD), "value": -1}), ("skip", {"guild": "7"})):
+                           ("volume", {"guild": str(GUILD), "value": -1}), ("skip", {"guild": "7"}),
+                           ("play", {"guild": "7", "value": "song"}), ("play", {"guild": str(GUILD), "value": 1}),
+                           ("loop", {"guild": str(GUILD), "value": "forever"}),
+                           ("autoplay", {"guild": str(GUILD), "value": "on"}),
+                           ("filter", {"guild": str(GUILD)}), ("remove", {"guild": str(GUILD), "value": 1}),
+                           ("skipto", {"guild": str(GUILD), "value": "1", "title": "next"}),
+                           ("seek", {"guild": str(GUILD), "value": 1.5, "title": "playing"})):
             answer = await page.ask("POST", "/api/" + name, data)
             check("%s refuses %s" % (name, data), answer.status == 400, answer.text)
 
@@ -193,6 +201,9 @@ def speaks_both_languages():
     check("every label the page asks for exists", len(named) > 20 and asked <= english.keys(), asked - english.keys())
     unused = sorted(english.keys() - asked)
     check("no label is left over", not unused, unused)
+    for menu, values in (("loop", [mode.value for mode in music.LoopMode]), ("filter", list(music.FILTER_PRESETS))):
+        options = re.search(r'<select id="%s">(.*?)</select>' % menu, page).group(1)
+        check("the page offers every %s setting" % menu, re.findall(r'value="([^"]*)"', options) == values, options)
     check("the page starts in English", '<html lang="en">' in page and 'language = "en"' in rest)
 
 
@@ -234,6 +245,158 @@ async def both_ways(name, slash, args, look, prepare=lambda player, client: None
     (page_state, page_text), (slash_state, slash_text) = seen
     check("%s does what /%s does" % (name, slash.name),
           page_state == slash_state and page_text and page_text in slash_text, seen)
+
+
+def titles(player):
+    return [track.title for track in player.queue]
+
+
+async def music_controls_match_the_commands():
+    def played_before(player, client):
+        player.history.append(music.Track(title="before", query="before", duration=60, requested_by="x"))
+
+    def two_more(player, client):
+        player.queue.extend(music.Track(title=t, query=t, duration=60, requested_by="x") for t in ("b", "c"))
+
+    def from_youtube(player, client):
+        player.current.query = "https://youtu.be/x"
+
+    def choice(value):
+        return amy.app_commands.Choice(name=value, value=value)
+
+    restarted, real = [], music.restart_at
+
+    async def restart_at(_vc, player, track, _after, place, **_):
+        restarted.append((track.title, round(place)))
+        return True
+
+    await both_ways("previous", amy.slash_previous, (), lambda p, c: (c.stopped, titles(p)), played_before)
+    await both_ways("shuffle", amy.slash_shuffle, (), lambda p, c: sorted(titles(p)), two_more)
+    await both_ways("loop", amy.slash_loop, (choice("queue"),), lambda p, c: p.loop_mode, value="queue")
+    await both_ways("remove", amy.slash_remove, (2,), lambda p, c: (c.stopped, titles(p)), two_more,
+                    value=2, title="b")
+    await both_ways("skipto", amy.slash_skipto, (2,), lambda p, c: (c.stopped, p.skip_requested, titles(p)), two_more,
+                    value=2, title="b")
+    await both_ways("autoplay", amy.slash_autoplay, (choice("off"),), lambda p, c: amy.autoplay_on(GUILD), value=False)
+    check("...and autoplay is really off", not amy.autoplay_on(GUILD))
+    amy.db.set_guild_bool(GUILD, amy.config.AUTOPLAY_KEY, True)
+    music.restart_at = restart_at
+    try:
+        await both_ways("seek", amy.slash_seek, ("40",), lambda p, c: restarted.pop(), from_youtube,
+                        value=40, title="playing")
+        await both_ways("filter", amy.slash_filter, (choice("slowed"),),
+                        lambda p, c: (p.filter_name, restarted.pop()), from_youtube, value="slowed")
+    finally:
+        music.restart_at = real
+
+    _, client, player = in_call(["next", "b"])
+    played_before(player, client)
+    player.loop_mode, player.filter_name = music.LoopMode.TRACK, "slowed"
+    async with Page() as page:
+        shown = (await page.ask("GET", "/api/state")).json["guilds"][0]
+        check("the page shows loop, filter, autoplay and whether there is a song to go back to",
+              [shown[name] for name in ("loop", "filter", "autoplay", "previous")] == ["track", "slowed", True, True], shown)
+        for name, value, title in (("remove", 1, "b"), ("skipto", 1, "b"), ("remove", 3, "b"), ("remove", 0, "b"),
+                                   ("remove", -1, "b"), ("seek", 5, "the song before")):
+            answer = await page.do(name, guild=str(GUILD), value=value, title=title)
+            check("%s %d leaves a song alone that isn't %r" % (name, value, title),
+                  answer == {"ok": False, "text": amy.SONG_MOVED} and titles(player) == ["next", "b"]
+                  and not client.stopped, answer)
+
+
+async def adds_songs():
+    real = (music.resolve_metadata, music.find_ffmpeg, amy.advance_playback, amy.voice.connect_unless_connected,
+            music.resolve_playlist)
+    started, meanwhile = [], []
+
+    async def found(query, requested_by, requester_id=None):
+        while meanwhile:
+            meanwhile.pop()()
+        if query == "nothing":
+            raise ValueError("no result")
+        return music.Track(title="Found " + query, query="https://youtu.be/f", duration=60,
+                           requested_by=requested_by, requester_id=requester_id)
+
+    async def advance(guild):
+        player = amy.music_manager.player_for(guild.id)
+        track = player.queue.popleft()
+        if "broken" not in track.title:
+            player.current = track
+        started.append((track.title, player.text_channel_id))
+
+    async def playlist(url, requested_by, limit=0, requester_id=None):
+        return "Mix", [music.Track(title=t, query=t, duration=60, requested_by=requested_by) for t in "ab"], 0
+
+    async def connect(guild, channel):
+        guild.voice_client = VoiceClient(channel)
+        guild.voice_client.guild, guild.voice_client.stopped = guild, True
+        return True
+
+    music.resolve_metadata, music.find_ffmpeg, amy.advance_playback = found, lambda: "ffmpeg", advance
+    music.resolve_playlist = playlist
+    amy.voice.connect_unless_connected = connect
+    try:
+        guild, client, player = in_call()
+        guild._member = Member(OWNER, name="owner")
+        player.text_channel_id = 77
+        async with Page() as page:
+            async def play(query):
+                return await page.do("play", guild=str(GUILD), value=query)
+
+            answer = await play("a private song")
+            added = player.queue[-1]
+            check("a song from the page is queued in the owner's name", titles(player) == ["next", "Found a private song"]
+                  and (added.requested_by, added.requester_id) == ("owner", OWNER), (titles(player), added))
+            check("...the page says so", answer == {"ok": True, "text": "Added to queue: Found a private song"}, answer)
+            check("...and cards still go to the channel they were in", player.text_channel_id == 77)
+            answer = await play("nothing")
+            check("a song that isn't found is an error on the page", answer["ok"] is False
+                  and "couldn't find anything for `nothing`" in answer["text"] and len(player.queue) == 2, answer)
+
+            answer = await play("https://www.youtube.com/playlist?list=PL1")
+            check("a playlist is queued whole", answer == {"ok": True, "text": "Playlist added: Mix"}
+                  and titles(player)[-2:] == ["a", "b"], answer)
+            meanwhile.append(lambda: player.drop_waiting_songs("cleared"))
+            meanwhile.append(lambda: amy.set_music_enabled(False))
+            answer = await play("late")
+            amy.set_music_enabled(True)
+            check("a song refused after its lookup is an error on the page", answer["ok"] is False
+                  and amy.MUSIC_OFF in answer["text"], answer)
+
+            guild, client, player = in_call([])
+            guild._member, player.current, client.stopped = Member(OWNER, name="owner"), None, True
+            answer = await play("broken")
+            check("a song that doesn't start is an error on the page",
+                  answer == {"ok": False, "text": "That song didn't start."}, answer)
+            player.text_channel_id = None
+            meanwhile.append(lambda: setattr(player, "text_channel_id", 88))
+            started.clear()
+            await play("song")
+            check("a /play in Discord during the lookup keeps its channel for the cards",
+                  player.text_channel_id == 88 and started == [("Found song", 88)], (player.text_channel_id, started))
+
+            started.clear()
+            guild.voice_client = None
+            amy.music_manager.cleanup(GUILD)
+            answer = await play("song")
+            check("with nobody in a call she says to join one", answer["ok"] is False
+                  and "not in a voice channel" in answer["text"] and guild.voice_client is None, answer)
+            room = VoiceChannel(2, "Owner's room")
+            room.permissions_for = lambda _: SimpleNamespace(connect=True, speak=True)
+            guild._member = Member(OWNER, room, name="owner")
+            answer = await play("song")
+            check("she joins the owner's channel and plays", guild.voice_client.channel is room
+                  and started == [("Found song", None)] and answer == {"ok": True, "text": ""}, (started, answer))
+
+        for handler in logging.getLogger().handlers:
+            handler.flush()
+        with open(os.environ["AMY_LOG_FILE"], encoding="utf-8") as file:
+            noted = file.readlines()
+        check("the log names each page action, never its text", any(line.endswith("Page action: play\n") for line in noted)
+              and not [line for line in noted if "a private song" in line], [line for line in noted if "private" in line])
+    finally:
+        (music.resolve_metadata, music.find_ffmpeg, amy.advance_playback, amy.voice.connect_unless_connected,
+         music.resolve_playlist) = real
 
 
 async def controls_match_the_commands():
@@ -296,7 +459,7 @@ async def music_can_be_off():
 
         handlers = {name: getattr(amy, name) for name in dir(amy) if name.startswith("music_")
                     and asyncio.iscoroutinefunction(getattr(amy, name))}
-        ctx = amy.owner_context(guild)
+        ctx = amy.owner_context(amy.PageInteraction(guild))
         silent = [name for name, handler in handlers.items() if name != "music_shush"
                   and getattr(await handler(ctx, *(["x"] if name in ("music_play", "music_search", "music_seek")
                                                    else [1] if name in ("music_remove", "music_skipto")
@@ -452,7 +615,7 @@ async def main():
     speaks_both_languages()
     for part in (off_by_default, only_with_the_key, compares_in_constant_time, only_this_address,
                  changes_only_from_the_page, refuses_bad_bodies, shows_text_as_text, shows_no_secrets,
-                 controls_match_the_commands, music_can_be_off, nothing_starts_while_music_is_off,
+                 controls_match_the_commands, music_controls_match_the_commands, adds_songs, music_can_be_off, nothing_starts_while_music_is_off,
                  unreadable_requests_leave_no_trace, never_stops_amy):
         print("=== %s ===" % part.__name__.replace("_", " "))
         await part()

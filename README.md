@@ -843,7 +843,13 @@ queue, the settings and the warnings are side by side, with the player along the
 - turn music on or off. Off stops the song and clears the queue, and every music command answers that
   music is off, until you turn it on again here. Both switches survive a restart
 - pick the chat model (as `/model` does) and set the volume, also while she is in no voice channel
-- pause, resume, skip and stop
+- pause, resume, skip, go back to the previous song and stop, and jump within a song by dragging its position bar
+- add a song or a playlist by name or link, as `/play` does. If Amy is in no voice channel she joins the one the
+  server's owner is in. Her player card goes to the channel she last used for music; if there is none, only the page shows the song
+- remove a queued song with ×, or click it to play it now, which drops the songs before it, as `/skipto` does
+- shuffle the queue, and set loop, the audio filter and autoplay, while Amy is in a voice channel
+
+`amy.log` notes which control was used on the page, by name only.
 
 The page is in English, with a switch to Vietnamese at the top that your browser remembers. It changes the
 page's own labels only: Amy's answers, log lines and song titles stay as they are.

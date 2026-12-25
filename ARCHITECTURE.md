@@ -1390,6 +1390,12 @@ rules come first. `test_dashboard.py` guards each one.
 - **Its controls are the slash commands' own functions**: `set_chat_enabled` for `/toggle`, `ModelManager.switch`,
   and `music_pause` and the others through `owner_context`, which stands for the server's owner. The volume limits
   are read from `/volume` itself. A rule changed for a command is changed for the page.
+- **A control that names a song sends its title too** (`dashboard_song`, `dashboard_seek`). The page can be a second
+  old, so a position alone could remove or skip to the wrong song.
+- **`PageInteraction.channel_id` is the player's own `text_channel_id`, read when it is used.** `/play` stores the channel
+  it was called from, and the page has none. A copy made before the lookup would undo a `/play` made in Discord meanwhile.
+  `PageStatus` stands in for the status message `/play` edits.
+- **A page action is logged by its name only.** What was typed is private.
 - **`dashboard_guild` never calls `player_for`.** That creates a player, and the snapshot task
   would then save the empty queue over one that is still waiting to be restored.
 - **A broken page must not reach the bot.** `start` turns any failure into one warning, and the

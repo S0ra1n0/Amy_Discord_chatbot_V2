@@ -114,7 +114,7 @@ def build_app(key: str, reads: Mapping[str, Read], actions: Mapping[str, Action]
             return web.json_response(await read())
         return answer
 
-    def changer(action: Action) -> Any:
+    def changer(name: str, action: Action) -> Any:
         async def answer(request: web.Request) -> web.Response:
             try:
                 data = await request.json()
@@ -122,6 +122,7 @@ def build_app(key: str, reads: Mapping[str, Read], actions: Mapping[str, Action]
                 data = None
             if not isinstance(data, dict):
                 raise BadRequest("The request must be a JSON object.")
+            log.info(f"Page action: {name}")
             return web.json_response(await action(data))
         return answer
 
@@ -131,7 +132,7 @@ def build_app(key: str, reads: Mapping[str, Read], actions: Mapping[str, Action]
     for name, read in reads.items():
         app.router.add_get(f"/api/{name}", reader(read))
     for name, action in actions.items():
-        app.router.add_post(f"/api/{name}", changer(action))
+        app.router.add_post(f"/api/{name}", changer(name, action))
     return app
 
 
