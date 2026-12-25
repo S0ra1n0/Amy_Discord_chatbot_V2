@@ -2721,6 +2721,31 @@ async def _po_one_pick_per_menu():
           s.heard() == ["first", "second", "other"], s.heard())
 
 
+async def _po_note_fails():
+    for moment, fails_on in (("shown", lambda content: "waiting" in str(content)),
+                             ("removed", lambda content: content is None)):
+        s = _Ordering()
+        await s.ask("first")
+        view = amy.SearchResults([make_track(amy, "picked")], USER, s.guild, query="q")
+        view.picker._values = ["0"]
+        it = Interaction(Member(USER, CH, name="userA"), s.guild)
+        failed = []
+
+        async def _cut(content, fails_on=fails_on, failed=failed):
+            if not failed and fails_on(content):
+                failed.append(content)
+                raise OSError("connection lost")
+
+        it.on_edit = _cut
+        task = asyncio.create_task(view.picker.callback(it))
+        await _po_settle()
+        await s.found("first")
+        await asyncio.wait({task}, timeout=5)
+        check("a pick is still queued when the waiting note can't be %s" % moment,
+              bool(failed) and task.done() and task.exception() is None
+              and s.heard() == ["first", "picked"], (failed, task, s.heard()))
+
+
 async def _po_pick_dropped():
     for drop, words in (("clear", "queue was cleared"), ("stop", "Playback was stopped")):
         s = _Ordering()
@@ -2824,7 +2849,8 @@ amy.music.find_ffmpeg, amy.announce = lambda: "ffmpeg", lambda *a, **k: None
 try:
     for scenario in (_po_reversed, _po_first_fails, _po_middle_fails, _po_first_dies,
                      _po_hung, _po_after_the_limit, _po_stopped, _po_cleared, _po_picks,
-                     _po_one_pick_per_menu, _po_pick_dropped, _po_ends_waiting, _po_ends_during_the_mix,
+                     _po_one_pick_per_menu, _po_note_fails,
+                     _po_pick_dropped, _po_ends_waiting, _po_ends_during_the_mix,
                      _po_playlist, _po_two_servers):
         asyncio.run(asyncio.wait_for(scenario(), 30))
 finally:

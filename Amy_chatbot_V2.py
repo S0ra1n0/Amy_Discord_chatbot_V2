@@ -1222,7 +1222,7 @@ class PlayerControls(discord.ui.View):
 async def show_on_menu(interaction: discord.Interaction, content: Optional[str]) -> None:
     try:
         await interaction.edit_original_response(content=content)
-    except discord.HTTPException as e:
+    except DISCORD_ERRORS as e:
         logs.log_failure("Could not update the search menu", e, DISCORD_ERRORS, logging.WARNING)
 
 
