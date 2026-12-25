@@ -1272,6 +1272,24 @@ check("an idle timer already running doesn't leave the connection that replaced 
       (_answers, p.current))
 
 
+def _asks_twice_during_a_run(ask):
+    async def act(p, it):
+        await amy.voice_join(it, it.guild)
+        _answers.append(text_of(await ask(it), it))
+    return act
+
+
+for _command, _ask, _added in (
+        ("/join", lambda it: amy.voice_join(it, it.guild), []),
+        ("/play", _plays_another, ["e"])):
+    _answers.clear()
+    p, looked_up, told, _ = _play_through(list(_tens), set(), act=_asks_twice_during_a_run(_ask),
+                                          fails=lambda t: "refused")
+    check("a %s during a run of failures doesn't start a second run" % _command,
+          looked_up == _tens[:3] and [t.title for t in p.queue] == _tens[2:] + _added and len(told) == 1,
+          (looked_up, [t.title for t in p.queue], _answers))
+
+
 async def _asks_for_one_at_a_time(p, it):
     for title, channel_id in (("x", 77), ("y", 88), ("z", 88)):
         p.text_channel_id = channel_id

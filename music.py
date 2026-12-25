@@ -700,6 +700,7 @@ class GuildPlayer:
         self.loop_mode: LoopMode = LoopMode.OFF
         self.volume: float = DEFAULT_VOLUME
         self.idle_task: Optional[asyncio.Task] = None
+        self.retry: Optional[asyncio.Task] = None
         self.lock: asyncio.Lock = asyncio.Lock()
         self.skip_requested: bool = False
         self.history: Deque[Track] = deque(maxlen=MAX_HISTORY)
@@ -746,6 +747,11 @@ class GuildPlayer:
         self.autoplay_lookup = None
         self.current = None
         return True
+
+    def take_over_retry(self) -> None:
+        if self.retry is not None and self.retry is not asyncio.current_task():
+            self.retry.cancel()
+        self.retry = None
 
     @contextmanager
     def request_pending(self) -> Iterator[None]:

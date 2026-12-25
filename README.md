@@ -1077,7 +1077,7 @@ Long queues are not a factor — stream URLs are resolved one track at a time, i
 
 **Amy says "I couldn't play ..., so I skipped it":**
 
-YouTube refuses some streams at random. Amy looks such a song up again before it starts, up to 4 times in all, so usually you only notice a slightly longer wait. If none of them gives any sound, or the lookup itself fails, she names the song in the channel and goes on with the queue. If three songs in a row fail for the same reason, she stops trying and keeps the rest of the queue: use `/join` in a few minutes to go on, or `/play` another song, which plays after them. If nobody does, she leaves after 5 minutes as usual and still keeps those songs for the next `/join`. `amy.log` has the reason. If it says "Sign in to confirm you're not a bot", YouTube is limiting your address for a while: wait before trying more songs.
+YouTube refuses some streams at random. Amy looks such a song up again before it starts, up to 4 times in all, so usually you only notice a slightly longer wait. If none of them gives any sound, or the lookup itself fails, she names the song in the channel and goes on with the queue. If three songs in a row fail for the same reason, she stops trying and keeps the rest of the queue: use `/join` in a few minutes to go on, or `/play` another song, which plays after them. A `/join` or `/play` while she is still going through failing songs doesn't make her skip more of them. If nobody does, she leaves after 5 minutes as usual and still keeps those songs for the next `/join`. `amy.log` has the reason. If it says "Sign in to confirm you're not a bot", YouTube is limiting your address for a while: wait before trying more songs.
 
 **Amy leaves voice on her own / never leaves:**
 

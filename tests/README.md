@@ -243,5 +243,6 @@ Several were written *after* a bug reached the running bot, and now stop it recu
 - `test_queue_cmds.py` - a YouTube link that YouTube refused was answered "Only public YouTube and SoundCloud links work", and the now-playing card kept the old volume after `/volume`.
 - `test_filters.py`, `test_queue_mgmt.py` - found in the PR #40 review: without a network, updating the now-playing card raised out of `/volume` and out of a song's start, which then forgot what was playing; `/previous` could start a song in its middle.
 - `test_queue_cmds.py` - a leave timer that ran out while a lost voice connection was replaced disconnected the new one, with songs still queued.
+- `test_queue_cmds.py` - a `/join` or `/play` during a run of songs that fail started a second run beside the first, which skipped four songs instead of two.
 
 When fixing a bug, add the check that would have caught it.

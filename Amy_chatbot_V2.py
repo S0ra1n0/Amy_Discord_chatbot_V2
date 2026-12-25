@@ -1571,7 +1571,7 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
                 return
             if start_at and isinstance(e, music.NothingLeftToPlay):
                 player.current = next_track
-                music.spawn(advance_playback(guild))
+                player.retry = music.spawn(advance_playback(guild))
                 return
             if autoplayed and not started:
                 # Nothing the user asked for: try the next related song from the same
@@ -1593,7 +1593,7 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
                 if give_up:
                     await finish_playback(guild, player)
                     return
-            music.spawn(advance_playback(guild))
+            player.retry = music.spawn(advance_playback(guild))
             return
 
 
@@ -1641,6 +1641,7 @@ async def advance_playback(guild: discord.Guild,
             player.stop_all()
             return await finish_playback(guild, player)
 
+        player.take_over_retry()
         # This advance takes over from an autoplay lookup still in flight, if any. What it
         # then plays was asked for by a command that speaks for itself, so no "Up next".
         took_over = player.supersede_autoplay_lookup()

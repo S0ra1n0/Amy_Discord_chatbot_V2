@@ -741,6 +741,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   skipped: three private videos put back would stop her at the same place for ever. A song that
   starts, a stop or a queue that runs out begins a new count. The message names the songs (the last
   `FAILED_TITLES_SHOWN`), and a run that goes on in another text channel gets a new message there.
+- **One run at a time.** The advance queued after a failed start is `GuildPlayer.retry`. Any other
+  advance (`/join`, `/play`) cancels it under the player lock and goes on in its place
+  (`take_over_retry`). Two runs side by side skipped twice as many songs.
 - **Telling the channel never holds up the queue**: it runs on its own, and Discord may be unreachable
   for the same reason the song is.
 - **A lookup that finds nothing raises yt-dlp's reason.** `ignoreerrors` (which lets a list skip its
