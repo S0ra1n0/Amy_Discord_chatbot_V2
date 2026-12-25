@@ -2607,6 +2607,7 @@ async def _restart_playing(
     label: str,
     skipped: str = SKIPPED_MEANWHILE,
     filter_change: Optional[str] = None,
+    keep_place: bool = False,
 ) -> Optional[MusicResult]:
     """
     The one way to rebuild the playing source in place (/seek, /replay, /filter).
@@ -2642,7 +2643,7 @@ async def _restart_playing(
             return _info(f"The song was skipped meanwhile; the next one will play with {shown}.")
 
         try:
-            moved = await music.restart_at(vc, player, track, after, target)
+            moved = await music.restart_at(vc, player, track, after, target, catch_up=keep_place)
         except Exception as e:  # broad on purpose: the filter name must be rolled back on any failure
             player.filter_name = previous
             logs.log_failure(f"{label} failed on '{track.title}'", e, music.lookup_errors() + DISCORD_ERRORS)
@@ -2767,7 +2768,7 @@ async def music_volume(ctx: MusicContext, level: Optional[int] = None) -> MusicR
         failed=f"change the volume of this song (the next song starts at {level}%)",
         stopped=f"Playback was stopped. The next song starts at **{level}%**.",
         skipped=f"The song was skipped meanwhile. The next song starts at **{level}%**.",
-        label="Volume change")
+        label="Volume change", keep_place=True)
     if stored_or_failed is None:
         return done
     if player.current is not None:
@@ -2846,7 +2847,7 @@ async def music_filter(ctx: MusicContext, preset: Optional[str] = None) -> Music
     stored_or_failed = await _restart_playing(
         guild, vc, player, decide, failed="change the filter",
         stopped="Playback was stopped, so I didn't change the filter.",
-        label="Filter change", filter_change=name)
+        label="Filter change", filter_change=name, keep_place=True)
     if stored_or_failed is not None:
         return stored_or_failed
     announce(guild, event, name=name)

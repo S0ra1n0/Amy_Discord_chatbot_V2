@@ -7,6 +7,7 @@ import asyncio
 import io
 import os
 import sys
+import threading
 
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -355,7 +356,7 @@ restarts, said, refreshed = [], [], []
 _real = (music.restart_at, amy.announce, amy.refresh_now_playing)
 
 
-async def fake_restart(vc, player, track, after, position):
+async def fake_restart(vc, player, track, after, position, catch_up=False):
     restarts.append((track.title, position, player.filter_name, player.lock.locked()))
     return True
 
@@ -481,7 +482,7 @@ try:
     check("...the loser just shows the status", "nightcore" in o1 and "nightcore" in o2, (o1, o2))
 
     # finding 3: restart_at can fail AFTER vc.stop() - the message must not claim "still playing"
-    async def fails_after_stop(vc_, player, track, after, position):
+    async def fails_after_stop(vc_, player, track, after, position, catch_up=False):
         vc_.stop()
         raise RuntimeError("ffmpeg gone")
     music.restart_at = fails_after_stop
@@ -540,5 +541,164 @@ try:
     check("an unknown preset is rejected by the handler", "don't know" in out, out)
 finally:
     music.restart_at, amy.announce, amy.refresh_now_playing = _real
+
+# ---- a rebuild keeps the place that is heard ------------------------------------------------
+print()
+print("=== the place is kept while the new source loads ===")
+LOAD = 3.0
+
+
+class Loaded(discord.AudioSource):
+    def __init__(self, frames=10_000, exit_code=0, at_read=None):
+        self.frames, self.reads, self.cleaned = frames, 0, False
+        self.at_read, self.threads = at_read, set()
+        self._process = type("P", (), {"wait": lambda self, timeout=None: exit_code})()
+
+    def read(self):
+        self.reads += 1
+        self.threads.add(threading.current_thread())
+        if self.at_read is not None:
+            self.at_read(self)
+        return b"x" if self.reads <= self.frames else b""
+
+    def is_opus(self):
+        return True
+
+    def cleanup(self):
+        self.cleaned = True
+
+
+def rebuild(gid, command, source=None, filter_before="off", paused=False, at=40.0, duration=600, loading=None):
+    p, it, vc = world(gid, who=OWNER)
+    p.current.duration = duration
+    p.filter_name = p.active_filter = filter_before
+    p.mark_started(at, now=music.time.monotonic())
+    if paused:
+        vc.pause()
+        p.mark_paused()
+    source = source or Loaded()
+    source.vc = vc
+
+    async def slow_resolve(track):
+        if p.frozen_at is None:
+            p.started_at -= LOAD
+        if loading is not None:
+            loading(vc, p)
+        return "https://stream/x"
+
+    async def build(url, volume, ffmpeg, start_at=0.0, filter_name="off"):
+        return source
+
+    music.resolve_stream_url, music.build_source = slow_resolve, build
+    result = asyncio.run(command(amy.MusicContext.build(it, it.guild)))
+    started = bool(getattr(vc, "played", []))
+    return p, vc, source, started, text_of(result)
+
+
+def volume(ctx):
+    return amy.music_volume(ctx, 30)
+
+
+def filtered(name):
+    return lambda ctx: amy.music_filter(ctx, name)
+
+
+def near_place(player, place):
+    return place <= player.seek_offset < place + 0.5
+
+
+def dropped_frames_cover(player, source, rate):
+    return abs(40.0 + source.reads * 0.02 * rate - player.seek_offset) < 0.1
+
+
+def discarded(source):
+    return source.reads - 1
+
+
+_fakes_real = (music.resolve_stream_url, music.build_source, music.FIRST_FRAME_TIMEOUT,
+               music.restart_at, amy.announce, amy.refresh_now_playing)
+amy.announce = lambda guild, event, title=None, **v: None
+amy.refresh_now_playing = fake_refresh
+try:
+    p, vc, src, started, out = rebuild(9101, volume)
+    check("/volume from 100%: the song goes on from where it is heard", started and near_place(p, 43.0),
+          (p.seek_offset, out))
+    check("...by dropping the frames heard meanwhile", dropped_frames_cover(p, src, 1.0), (p.seek_offset, src.reads))
+    check("...read off the event loop", threading.main_thread() not in src.threads, src.threads)
+
+    p, vc, src, started, out = rebuild(9102, filtered("nightcore"))
+    check("/filter to a faster rate: same place in track time", started and near_place(p, 43.0), (p.seek_offset, out))
+    check("...each new frame covering more of the track", dropped_frames_cover(p, src, 1.25), (p.seek_offset, src.reads))
+
+    p, vc, src, started, out = rebuild(9103, filtered("off"), filter_before="nightcore")
+    check("/filter from a faster rate: the old rate set how far the song went",
+          started and near_place(p, 43.75) and dropped_frames_cover(p, src, 1.0), (p.seek_offset, src.reads))
+
+    p, vc, src, started, out = rebuild(9104, lambda ctx: amy.music_seek(ctx, "1:30"))
+    check("/seek goes to the chosen place", started and p.seek_offset == 90.0 and discarded(src) == 0,
+          (p.seek_offset, src.reads))
+    p, vc, src, started, out = rebuild(9105, amy.music_replay)
+    check("/replay starts at zero", started and p.seek_offset == 0.0 and discarded(src) == 0,
+          (p.seek_offset, src.reads))
+
+    p, vc, src, started, out = rebuild(9106, volume, paused=True)
+    check("a paused song drops nothing and stays paused",
+          started and discarded(src) == 0 and vc.is_paused() and 40.0 <= p.position() < 40.5,
+          (p.position(), src.reads, vc.is_paused()))
+
+    p, vc, src, started, out = rebuild(9107, volume, source=Loaded(frames=20), at=592.0)
+    check("the song ending meanwhile: the ended source is swapped in, at the place it ended",
+          started and not src.cleaned and near_place(p, 592.4), (p.seek_offset, out))
+    p, vc, src, started, out = rebuild(9113, volume, source=Loaded(frames=20))
+    check("a clean exit far from the end is a broken stream: the old one stays",
+          not started and not vc.stopped and src.cleaned and "still playing" in out, (out, src.cleaned))
+    p, vc, src, started, out = rebuild(9114, volume, source=Loaded(frames=20), duration=None)
+    check("...unless the song's length is unknown", started and near_place(p, 40.4), (p.seek_offset, out))
+
+    p, vc, src, started, out = rebuild(9108, volume, source=Loaded(frames=20, exit_code=1), at=592.0)
+    check("the new stream breaking meanwhile: the old one stays",
+          not started and not vc.stopped and src.cleaned and "still playing" in out, (out, src.cleaned))
+
+    def p_of(gid):
+        return amy.music_manager.player_for(gid)
+
+    def at_frame_10(action):
+        return lambda source: action(source) if source.reads == 10 else None
+
+    for gid, what, action in (
+            (9109, "/stop", lambda s: amy.music_manager.player_for(9109).stop_all()),
+            (9110, "a skip", lambda s: setattr(amy.music_manager.player_for(9110), "skip_requested", True))):
+        p, vc, src, started, out = rebuild(gid, volume, source=Loaded(at_read=at_frame_10(action)))
+        check("%s while catching up: nothing starts, the source is released" % what,
+              not started and src.cleaned, (started, src.cleaned, out))
+        check("...and it stops reading at once", src.reads <= 11, src.reads)
+
+    p, vc, src, started, out = rebuild(
+        9111, volume, source=Loaded(at_read=at_frame_10(lambda s: setattr(s.vc, "disconnected", True))))
+    check("voice dropping while catching up: nothing starts, the source is released",
+          not started and src.cleaned, (started, src.cleaned, out))
+
+    p, vc, src, started, out = rebuild(
+        9115, volume, source=Loaded(at_read=at_frame_10(lambda s: music.pause_music(s.vc, p_of(9115)))))
+    check("a pause pressed while it loads stays after the swap", started and vc.is_paused()
+          and p.paused_at is not None, (started, vc.is_paused(), p.paused_at))
+    p, vc, src, started, out = rebuild(9116, volume, paused=True, loading=music.resume_music)
+    check("a resume pressed while it loads stays after the swap", started and not vc.is_paused()
+          and p.paused_at is None, (started, vc.is_paused(), p.paused_at))
+
+    released = threading.Event()
+
+    class Hangs(Loaded):
+        def cleanup(self):
+            super().cleanup()
+            released.set()
+
+    music.FIRST_FRAME_TIMEOUT = 0.5
+    p, vc, src, started, out = rebuild(9112, volume, source=Hangs(at_read=lambda s: s.reads == 2 and released.wait(5)))
+    check("a stream that hangs while catching up is given up and released",
+          not started and src.cleaned and "still playing" in out, (started, src.cleaned, out))
+finally:
+    (music.resolve_stream_url, music.build_source, music.FIRST_FRAME_TIMEOUT,
+     music.restart_at, amy.announce, amy.refresh_now_playing) = _fakes_real
 
 finish("ALL FILTER TESTS PASSED")
