@@ -750,7 +750,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `music.is_playlist_url` is False for `watch?v=...&list=...` and `youtu.be/ID?list=...`, so
   pasting one doesn't queue the whole list.
 - **At 100% volume Opus passes straight through**; below that it must be decoded to PCM,
-  which costs noticeably more CPU and can stutter. That's why the default volume is 1.0. An
+  which costs about 2.2% of one core instead of 0.03% (one PC, 2026-12). The default volume is
+  1.0 so the sound is passed on unchanged. An
   active audio filter decodes too, whatever the volume. `YTDL_OPTIONS` asks for an Opus stream
   first so there is one to pass through.
 

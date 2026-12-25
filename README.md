@@ -551,16 +551,16 @@ use it: the same people as `/loop` (in Amy's channel, or an admin). The player c
 **Filter** field while one is on.
 
 A filter forces Amy to decode the audio instead of copying YouTube's opus stream (see
-[Volume and audio quality](#volume-and-audio-quality)), so it costs the same extra CPU as
+[Volume and audio quality](#volume-and-audio-quality)), so it costs the same small extra CPU as
 playing below 100%. Positions are always in **track** time: under nightcore a 4:00 song
 reaches its end after 3:12 of real time, the progress bar and `Ends in` line follow that,
 `/seek 1:30` means 1:30 into the song, and a saved queue resumes at the right place.
 
 ### Volume and audio quality
 
-Volume defaults to **100%**, and that's deliberate. At full volume Amy copies the opus stream from YouTube straight to Discord with no decoding or re-encoding — far less CPU, which is the main cause of stuttering.
+Volume defaults to **100%**, and that's deliberate. At full volume Amy copies the opus stream from YouTube straight to Discord with no decoding or re-encoding, so the sound stays exactly as YouTube sent it.
 
-Setting volume **below 100%** forces her to decode audio to raw PCM so the level can be scaled. That works fine, but costs noticeably more CPU and is more likely to stutter on a busy machine. Going below 100% during a song makes Amy load that song again at the same spot, since a passthrough stream has no volume stage to adjust.
+Setting volume **below 100%** forces her to decode audio to raw PCM so the level can be scaled. The extra CPU is small: measured on one PC, about 2.2% of one core instead of 0.03%. It only matters on a machine that is already running near its limit. Going below 100% during a song makes Amy load that song again at the same spot, since a passthrough stream has no volume stage to adjust.
 
 If you just want Amy quieter, prefer Discord's own per-user volume slider (right-click Amy → Volume). It's client-side, costs nothing, and is per-listener.
 
@@ -996,7 +996,7 @@ Piper runs as a separate program (`piper_worker.py`). "didn't get ready within 6
 
 **Her voice or the music stutters while she talks:**
 
-Keep `TTS_THREADS` at 6 or lower. It sounds like more threads should be faster, but on a 16-thread CPU with music, speech and a chat reply all running, 8 threads made audio frames late (99th percentile 58 ms, enough to hear) and was slower per sentence too (2.4 s vs 1.8 s); 6 threads stayed as steady as plain music playback (8 ms). Keeping `/volume` at 100% also helps: below that the music has to be decoded, which costs more CPU.
+Keep `TTS_THREADS` at 6 or lower. It sounds like more threads should be faster, but on a 16-thread CPU with music, speech and a chat reply all running, 8 threads made audio frames late (99th percentile 58 ms, enough to hear) and was slower per sentence too (2.4 s vs 1.8 s); 6 threads stayed as steady as plain music playback (8 ms). `/volume` hardly matters here: below 100% the music has to be decoded, which took about 2.2% of one core.
 
 **The music is too quiet (or too loud) under her voice:**
 
@@ -1071,7 +1071,6 @@ Both must print `True`. Note that discord.py pins `PyNaCl<1.6`, so a bare `pip i
 Discord audio must deliver a packet every 20ms, so stuttering is almost always the host machine missing that deadline rather than a bug. In rough order of impact:
 
 - **Check CPU load.** A machine already running near capacity will drop packets. Note that Ollama inference spikes CPU hard — if Amy stutters *while she's answering a chat message*, that's the cause. A smaller model, or not chatting during playback, fixes it.
-- **Keep volume at 100%.** Below that, Amy must decode and re-encode audio instead of passing it through, which costs meaningfully more CPU. Use Discord's per-user volume slider instead (right-click Amy → Volume).
 - **Network.** The stream reconnects automatically through brief drops (`-reconnect`, `-reconnect_on_network_error`), but a weak link to YouTube or Discord will still be audible. If Amy's connection to the voice channel drops, the song goes on where it was once she is back. If the whole network drops, she waits for it and is back a few seconds after Discord is, with the same song and queue. A song whose stream broke off goes on from there, and songs that can't be loaded during an outage are not skipped. If she can't get back within 2 minutes after that, she joins the channel again and goes on from there, or leaves if nobody is listening or nothing is queued. Time spent disconnected doesn't count towards the song's position. When she joins and Discord's voice server doesn't answer within 10 seconds, she tries once more before saying that she couldn't connect.
 
 Long queues are not a factor — stream URLs are resolved one track at a time, immediately before playing, so they can't expire while waiting.
@@ -1113,7 +1112,7 @@ YouTube refuses some streams at random. Amy looks such a song up again before it
 - Embeds are used for music, voice and `/help` replies (the command list is an embed, so it has room to grow past 2,000 characters); chat, `/status`, dice and `/rng` stay plain text
 - Music requires **FFmpeg**; YouTube/SoundCloud sources additionally require **yt-dlp** (both covered in setup)
 - Stream URLs are resolved one track at a time, immediately before playing — YouTube links expire after a few hours, so resolving a long queue up front would leave later tracks pointing at dead links
-- At 100% volume audio is passed through as opus with no transcoding; below 100% it decodes to PCM so `PCMVolumeTransformer` can scale it, which costs more CPU
+- At 100% volume audio is passed through as opus with no transcoding; below 100% it decodes to PCM so `PCMVolumeTransformer` can scale it, which costs about 2% of one core
 - `/volume` takes effect on the playing song. Turning a 100% song down restarts its stream at the same spot, since a passthrough stream has no volume stage; every later change is instant. The level is saved per server, so you can set it before Amy joins and it survives a restart
 - Adjust `IDLE_DISCONNECT_DELAY`, `MAX_QUEUE_SIZE`, `MAX_PLAYLIST_TRACKS`, `QUEUE_PAGE_SIZE`, or `DEFAULT_VOLUME` in `music.py` to tune playback behaviour
 - Playlists are fetched with yt-dlp's `extract_flat`, so a 50-track playlist costs one request rather than fifty; each track's stream URL is still resolved individually just before it plays
