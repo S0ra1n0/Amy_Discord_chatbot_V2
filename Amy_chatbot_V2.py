@@ -1219,6 +1219,13 @@ class PlayerControls(discord.ui.View):
         await interaction.response.defer()
 
 
+async def show_on_menu(interaction: discord.Interaction, content: Optional[str]) -> None:
+    try:
+        await interaction.edit_original_response(content=content)
+    except DISCORD_ERRORS as e:
+        logs.log_failure("Could not update the search menu", e, DISCORD_ERRORS, logging.WARNING)
+
+
 class SearchResults(discord.ui.View):
     """
     Dropdown of /search hits.
@@ -1241,6 +1248,7 @@ class SearchResults(discord.ui.View):
         self.requester_id = requester_id
         self.guild = guild
         self.query = query
+        self.pick_pending = False
         self.message: Optional[discord.Message] = None
 
         options = []
@@ -1279,6 +1287,19 @@ class SearchResults(discord.ui.View):
     async def picker(self, interaction: discord.Interaction,
                      select: discord.ui.Select) -> None:
         await interaction.response.defer()
+        if self.pick_pending:
+            await interaction.followup.send(
+                embed=ui.error_embed(PICK_PENDING), ephemeral=True)
+            return
+        self.pick_pending = True
+        try:
+            with music_manager.player_for(self.guild.id).play_turn() as wait_for_earlier:
+                await self.queue_pick(interaction, select, wait_for_earlier)
+        finally:
+            self.pick_pending = False
+
+    async def queue_pick(self, interaction: discord.Interaction, select: discord.ui.Select,
+                         wait_for_earlier: Callable[..., Awaitable[None]]) -> None:
         if not music_enabled:
             await interaction.followup.send(embed=ui.error_embed(MUSIC_OFF), ephemeral=True)
             return
@@ -1327,12 +1348,26 @@ class SearchResults(discord.ui.View):
                     embed=ui.error_embed(refusal), ephemeral=True)
                 return
 
-        async with voice_manager.lock_for(guild.id):
-            player, refusal = player_to_queue_on(guild, player, interaction.user.id, "search_pick")
-            if refusal is None:
-                player.text_channel_id = interaction.channel_id
-                player.queue.append(track)
-                player.cancel_idle()
+        waited = False
+
+        async def show_waiting() -> None:
+            nonlocal waited
+            waited = True
+            await show_on_menu(interaction, HOURGLASS + " **" + markup.escape_markdown(track.title)
+                               + "** is waiting for an earlier request...")
+
+        with player.waiting_song(1) as song:
+            await wait_for_earlier(show_waiting)
+            if waited:
+                await show_on_menu(interaction, None)
+            async with voice_manager.lock_for(guild.id):
+                player, refusal = player_to_queue_on(guild, player, interaction.user.id, "search_pick")
+                if refusal is None and song.dropped_by is not None:
+                    refusal = DROPPED_WHILE_WAITING[song.dropped_by]
+                if refusal is None:
+                    player.text_channel_id = interaction.channel_id
+                    player.queue.append(track)
+                    player.cancel_idle()
         if refusal is not None:
             await interaction.followup.send(
                 embed=ui.error_embed(refusal), ephemeral=True)
@@ -1419,7 +1454,8 @@ def autoplay_applies(vc: discord.VoiceClient, player: music.GuildPlayer,
     """Whether the queue running dry after `last` should be followed by a related song."""
     channel = voice.active_channel(vc)
     return music.should_autoplay(
-        enabled=autoplay_on(player.guild_id), last=last, force_next=force_next,
+        enabled=autoplay_on(player.guild_id) and not player.waiting_songs,
+        last=last, force_next=force_next,
         going_back=going_back, humans=voice.humans_in(channel) if channel else 0,
         played=played)
 
@@ -1667,7 +1703,8 @@ async def advance_playback(guild: discord.Guild,
                 return
             # /autoplay off during the lookup cancels the pick; a queued song still plays.
             attempts, user_queued = autoplay_choice(
-                player, previous, candidates if autoplay_on(guild.id) else [])
+                player, previous,
+                candidates if autoplay_on(guild.id) and not player.waiting_songs else [])
             if not attempts:
                 await finish_playback(guild, player)
                 return
@@ -1990,6 +2027,10 @@ NOT_WITH_AMY = "You need to be in my voice channel to do that."
 PLAY_OUTSIDER = "You need to be in my voice channel to queue tracks."
 LEFT_BEFORE_QUEUEING = ("I was leaving the voice channel, so I didn't queue that. "
                         "Ask again and I'll come back.")
+STOPPED_BEFORE_QUEUEING = "Playback was stopped, so I didn't queue that."
+CLEARED_BEFORE_QUEUEING = "The queue was cleared, so I didn't queue that."
+DROPPED_WHILE_WAITING = {"stopped": STOPPED_BEFORE_QUEUEING, "cleared": CLEARED_BEFORE_QUEUEING}
+PICK_PENDING = "I'm still queueing your last pick from this list."
 QUEUE_FULL = f"The queue is full ({music.MAX_QUEUE_SIZE} tracks). Try again once it drains."
 SHUSH_OUTSIDER = "You need to be in my voice channel to do that."
 ADMIN_ONLY_MSG = "You don't have permission to use this command. (Admin only)"
@@ -2197,54 +2238,62 @@ async def music_play(ctx: MusicContext, query: str) -> MusicResult:
     if len(player.queue) >= music.MAX_QUEUE_SIZE:
         return _error(QUEUE_FULL)
 
-    # Join the requester's channel if not already connected
-    vc = ctx.vc
-    joined_user = False
-    if voice.active_channel(vc) is None:
-        state = member.voice if member else None
-        if state is None or state.channel is None:
-            return _error("You're not in a voice channel. Join one first, then use `/play`.")
-        perms = state.channel.permissions_for(guild.me)
-        if not perms.connect or not perms.speak:
-            return _error(f"I need Connect and Speak permissions in **{state.channel.name}**.")
-        try:
-            async with voice_manager.lock_for(guild.id):
-                joined_user = await voice.connect_unless_connected(guild, state.channel)
-            vc = ctx.vc = voice.get_voice_client(guild)
-            player = ctx.player = music_manager.player_for(guild.id)
-        except RuntimeError as e:
-            log.error(f"Voice connect failed: {e}")
-            return _error(f"Voice support isn't fully installed on my host: {e}\n"
-                          "Fix: `pip install \"discord.py[voice]\"`")
-        except Exception as e:  # command boundary: the user always gets an answer
-            logs.log_failure("Voice connect failed", e, DISCORD_ERRORS)
-            return _error("I couldn't join your voice channel. Please try again.")
-    if not joined_user:
-        refused = ctx.refusal("play", PLAY_OUTSIDER)
-        if refused is not None:
-            return refused
+    with player.play_turn() as wait_for_earlier:
+        # Join the requester's channel if not already connected
+        vc = ctx.vc
+        joined_user = False
+        if voice.active_channel(vc) is None:
+            state = member.voice if member else None
+            if state is None or state.channel is None:
+                return _error("You're not in a voice channel. Join one first, then use `/play`.")
+            perms = state.channel.permissions_for(guild.me)
+            if not perms.connect or not perms.speak:
+                return _error(f"I need Connect and Speak permissions in **{state.channel.name}**.")
+            try:
+                async with voice_manager.lock_for(guild.id):
+                    joined_user = await voice.connect_unless_connected(guild, state.channel)
+                vc = ctx.vc = voice.get_voice_client(guild)
+                player = ctx.player = music_manager.player_for(guild.id)
+            except RuntimeError as e:
+                log.error(f"Voice connect failed: {e}")
+                return _error(f"Voice support isn't fully installed on my host: {e}\n"
+                              "Fix: `pip install \"discord.py[voice]\"`")
+            except Exception as e:  # command boundary: the user always gets an answer
+                logs.log_failure("Voice connect failed", e, DISCORD_ERRORS)
+                return _error("I couldn't join your voice channel. Please try again.")
+        if not joined_user:
+            refused = ctx.refusal("play", PLAY_OUTSIDER)
+            if refused is not None:
+                return refused
 
-    # advance_playback has no message context, so remember where to post the card
-    player.text_channel_id = ctx.interaction.channel_id
-    with player.request_pending():
-        return await look_up_and_queue(ctx, query)
+        # advance_playback has no message context, so remember where to post the card
+        player.text_channel_id = ctx.interaction.channel_id
+        with player.request_pending():
+            return await look_up_and_queue(ctx, query, wait_for_earlier)
 
 
 async def queue_after_lookup(
-        ctx: MusicContext, tracks: List[music.Track]) -> Tuple[List[music.Track], Optional[str]]:
-    async with voice_manager.lock_for(ctx.guild.id):
-        player, refusal = player_to_queue_on(ctx.guild, ctx.player, ctx.user_id, "play")
-        if refusal is not None:
-            return [], refusal
-        ctx.player, ctx.vc = player, voice.get_voice_client(ctx.guild)
-        player.text_channel_id = ctx.interaction.channel_id
-        added = tracks[:music.MAX_QUEUE_SIZE - len(player.queue)]
-        player.queue.extend(added)
-        player.cancel_idle()
-        return added, None
+        ctx: MusicContext, tracks: List[music.Track],
+        wait_for_earlier: Callable[[], Awaitable[None]],
+) -> Tuple[List[music.Track], Optional[str]]:
+    with ctx.player.waiting_song(len(tracks)) as song:
+        await wait_for_earlier()
+        async with voice_manager.lock_for(ctx.guild.id):
+            player, refusal = player_to_queue_on(ctx.guild, ctx.player, ctx.user_id, "play")
+            if refusal is None and song.dropped_by is not None:
+                refusal = DROPPED_WHILE_WAITING[song.dropped_by]
+            if refusal is not None:
+                return [], refusal
+            ctx.player, ctx.vc = player, voice.get_voice_client(ctx.guild)
+            player.text_channel_id = ctx.interaction.channel_id
+            added = tracks[:music.MAX_QUEUE_SIZE - len(player.queue)]
+            player.queue.extend(added)
+            player.cancel_idle()
+            return added, None
 
 
-async def look_up_and_queue(ctx: MusicContext, query: str) -> MusicResult:
+async def look_up_and_queue(ctx: MusicContext, query: str,
+                            wait_for_earlier: Callable[[], Awaitable[None]]) -> MusicResult:
     guild = ctx.guild
     shown = _shown(query)
     author = str(ctx.interaction.user)
@@ -2269,7 +2318,7 @@ async def look_up_and_queue(ctx: MusicContext, query: str) -> MusicResult:
             await status_msg.edit(content=DENY + " That playlist had no playable tracks.")
             return ""
 
-        added, refusal = await queue_after_lookup(ctx, tracks)
+        added, refusal = await queue_after_lookup(ctx, tracks, wait_for_earlier)
         if refusal is not None:
             await status_msg.edit(content=DENY + " " + refusal)
             return ""
@@ -2300,7 +2349,7 @@ async def look_up_and_queue(ctx: MusicContext, query: str) -> MusicResult:
         await status_msg.edit(content=DENY + problem)
         return ""
 
-    _, refusal = await queue_after_lookup(ctx, [track])
+    _, refusal = await queue_after_lookup(ctx, [track], wait_for_earlier)
     if refusal is not None:
         await status_msg.edit(content=DENY + " " + refusal)
         return ""
@@ -2879,7 +2928,7 @@ async def music_clearqueue(ctx: MusicContext) -> MusicResult:
     if not ctx.is_admin():
         return _error(ADMIN_ONLY_MSG)
     queue = ctx.player.queue
-    count = len(queue)
+    count = len(queue) + ctx.player.drop_waiting_songs("cleared")
     if count == 0:
         return _error("The queue is already empty.")
     queue.clear()

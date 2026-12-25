@@ -288,7 +288,8 @@ async def music_can_be_off():
             check("/%s says music is off" % command.name, amy.MUSIC_OFF in await use(command, *args))
         check("a song looked up meanwhile isn't queued",
               await amy.queue_after_lookup(ctx, [music.Track(title="late", query="late", duration=1,
-                                                             requested_by="x")]) == ([], amy.MUSIC_OFF))
+                                                             requested_by="x")],
+                                           lambda: asyncio.sleep(0)) == ([], amy.MUSIC_OFF))
         await page.do("music", value=True)
         in_call()
         check("music on again: the commands work", "next" in await use(amy.slash_queue)

@@ -2491,6 +2491,374 @@ try:
 finally:
     amy.say_goodbye = _lv_real
 
+print()
+print("=== /play: songs queue in the order they were asked ===")
+
+_po_real = (amy.music.resolve_metadata, amy.music.resolve_playlist, amy.music.play_track,
+            amy.refresh_now_playing, amy.music.find_ffmpeg, amy.announce,
+            getattr(amy.music, "PLAY_ORDER_WAIT", None))
+_po_auto = (amy.music.should_autoplay, amy.autoplay_on, amy.autoplay_candidates)
+_po_gates, _po_fails = {}, set()
+
+
+async def _po_lookup(name):
+    await _po_gates.setdefault(name, asyncio.Event()).wait()
+    if name in _po_fails:
+        raise ValueError("no result")
+
+
+async def _po_song(query, requested_by="?", requester_id=None):
+    await _po_lookup(query)
+    return make_track(amy, query)
+
+
+async def _po_list(query, requested_by, requester_id=None):
+    await _po_lookup(query)
+    return "Mix", [make_track(amy, "list 1"), make_track(amy, "list 2")], 0
+
+
+async def _po_settle():
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+class _Ordering:
+    def __init__(self, fails=()):
+        _po_gates.clear()
+        _po_fails.clear()
+        _po_fails.update(fails)
+        amy.voice_cmd_store.clear()
+        amy.music_manager.cleanup(GUILD + 1)
+        self.player = seed_queue(amy, GUILD, [])
+        self.player.current = None
+        self.guild = self._server(GUILD)
+        self.asked = {}
+
+    def _server(self, guild_id):
+        vc = VoiceClient(CH)
+        vc.stopped = True
+        return Guild(OWNER, Member(USER, CH, name="userA"), vc, guild_id=guild_id)
+
+    async def ask(self, query, guild=None):
+        guild = guild or self.guild
+        it = Interaction(Member(USER, CH, name="userA"), guild)
+        task = asyncio.create_task(amy.music_play(amy.MusicContext.build(it, guild), query))
+        self.asked[query] = (task, it)
+        await _po_settle()
+
+    async def pick(self, name):
+        view = amy.SearchResults([make_track(amy, name)], USER, self.guild, query="q")
+        view.picker._values = ["0"]
+        it = Interaction(Member(USER, CH, name="userA"), self.guild)
+        self.asked[name] = (asyncio.create_task(view.picker.callback(it)), it)
+        await _po_settle()
+
+    async def clear(self):
+        it = Interaction(Member(OWNER, CH, name="boss"), self.guild)
+        out = await amy.music_clearqueue(amy.MusicContext.build(it, self.guild))
+        await _po_settle()
+        return text_of(out, it)
+
+    def playing_now(self):
+        self.player.current = make_track(amy, "playing")
+        self.player.started_at = 0.0
+        self.guild.voice_client.stopped = False
+
+    async def found(self, query):
+        _po_gates.setdefault(query, asyncio.Event()).set()
+        await _po_settle()
+
+    def heard(self):
+        current = [self.player.current.title] if self.player.current else []
+        return current + [t.title for t in self.player.queue]
+
+    def said(self, query):
+        return text_of(None, self.asked[query][1])
+
+
+async def _po_reversed():
+    s = _Ordering()
+    await s.ask("first")
+    await s.ask("second")
+    await s.found("second")
+    check("a song found early waits for the one asked before it", s.heard() == [], s.heard())
+    await s.found("first")
+    check("...and they play in the order asked", s.heard() == ["first", "second"], s.heard())
+    reply = s.said("second")
+    check("the second /play says where its song landed",
+          "Added to queue" in reply and "Position\n1" in reply, reply)
+
+
+async def _po_first_fails():
+    s = _Ordering(fails={"first"})
+    await s.ask("first")
+    await s.ask("second")
+    await s.found("second")
+    await s.found("first")
+    check("a failed first lookup does not hold or lose the second song",
+          s.heard() == ["second"], s.heard())
+    check("...and says it found nothing", "couldn't find anything" in s.said("first"), s.said("first"))
+
+
+async def _po_middle_fails():
+    s = _Ordering(fails={"second"})
+    for name in ("first", "second", "third"):
+        await s.ask(name)
+    await s.found("second")
+    await s.found("third")
+    check("a failed lookup in between does not let a later song jump the first",
+          s.heard() == [], s.heard())
+    await s.found("first")
+    check("...which still plays before it", s.heard() == ["first", "third"], s.heard())
+
+
+async def _po_first_dies():
+    s = _Ordering()
+    await s.ask("first")
+    await s.ask("second")
+    await s.found("second")
+    s.asked["first"][0].cancel()
+    await _po_settle()
+    check("a first request that dies releases the second song at once",
+          s.heard() == ["second"], s.heard())
+
+
+async def _po_hung():
+    amy.music.PLAY_ORDER_WAIT = 0.5
+    try:
+        s = _Ordering()
+        for name in ("first", "second", "third"):
+            await s.ask(name)
+        await s.found("third")
+        await s.found("second")
+        await asyncio.wait({s.asked["second"][0], s.asked["third"][0]}, timeout=5)
+        check("a very slow first lookup is passed, and the songs after it keep their order",
+              s.heard() == ["second", "third"], s.heard())
+        await s.found("first")
+        check("...and the slow song is queued when it arrives",
+              s.heard() == ["second", "third", "first"], s.heard())
+    finally:
+        amy.music.PLAY_ORDER_WAIT = _po_real[-1]
+
+
+async def _po_after_the_limit():
+    amy.music.PLAY_ORDER_WAIT = 0.05
+    try:
+        s = _Ordering()
+        await s.ask("first")
+        await asyncio.sleep(0.1)
+        await s.ask("second")
+        await s.found("second")
+        check("a song asked after the limit does not wait at all",
+              s.heard() == ["second"], s.heard())
+        await s.found("first")
+    finally:
+        amy.music.PLAY_ORDER_WAIT = _po_real[-1]
+
+
+async def _po_cleared():
+    s = _Ordering()
+    s.playing_now()
+    await s.ask("first")
+    await s.ask("second")
+    await s.found("second")
+    reply = await s.clear()
+    check("/clearqueue counts a song waiting for its turn, with nothing else queued",
+          "Cleared **1**" in reply, reply)
+    again = await s.clear()
+    check("...and counts it only once", "already empty" in again, again)
+    await s.found("first")
+    check("...and drops it, keeping the song playing and the one still being looked up",
+          s.heard() == ["playing", "first"] and not s.guild.voice_client.stopped, s.heard())
+    check("...and says so to who asked", "queue was cleared" in s.said("second"), s.said("second"))
+
+async def _po_picks():
+    s = _Ordering()
+    await s.ask("first")
+    await s.ask("second")
+    await s.found("second")
+    await s.pick("picked")
+    await s.ask("last")
+    await s.found("last")
+    check("a /search pick waits behind the songs asked before it", s.heard() == [], s.heard())
+    await s.found("first")
+    check("...and keeps its place", s.heard() == ["first", "second", "picked", "last"], s.heard())
+
+
+async def _po_one_pick_per_menu():
+    s = _Ordering()
+    await s.pick("alone")
+    check("a pick with nothing to wait for says nothing about waiting",
+          not any(s.asked["alone"][1].original_edits), s.asked["alone"][1].original_edits)
+
+    s = _Ordering()
+    await s.ask("first")
+    view = amy.SearchResults([make_track(amy, "picked"), make_track(amy, "other")],
+                             USER, s.guild, query="q")
+
+    async def choose(index):
+        view.picker._values = [index]
+        it = Interaction(Member(USER, CH, name="userA"), s.guild)
+        task = asyncio.create_task(view.picker.callback(it))
+        await _po_settle()
+        return task, it
+
+    _, waiting = await choose("0")
+    check("a waiting pick says so on the menu",
+          "picked** is waiting" in str(waiting.original_edits[-1:]), waiting.original_edits)
+    _, extra = await choose("1")
+    check("a second pick from that menu is turned down privately",
+          amy.PICK_PENDING in text_of(None, extra) and extra.sent[-1].ephemeral, text_of(None, extra))
+    await s.clear()
+    await s.found("first")
+    check("a dropped pick takes the waiting note away and leaves the menu open",
+          waiting.original_edits[-1:] == [None] and not view.is_finished(), waiting.original_edits)
+    await s.ask("second")
+    await choose("1")
+    await choose("0")
+    await s.found("second")
+    check("...which can be used again, and queues one song",
+          s.heard() == ["first", "second", "other"], s.heard())
+
+
+async def _po_note_fails():
+    for moment, fails_on in (("shown", lambda content: "waiting" in str(content)),
+                             ("removed", lambda content: content is None)):
+        s = _Ordering()
+        await s.ask("first")
+        view = amy.SearchResults([make_track(amy, "picked")], USER, s.guild, query="q")
+        view.picker._values = ["0"]
+        it = Interaction(Member(USER, CH, name="userA"), s.guild)
+        failed = []
+
+        async def _cut(content, fails_on=fails_on, failed=failed):
+            if not failed and fails_on(content):
+                failed.append(content)
+                raise OSError("connection lost")
+
+        it.on_edit = _cut
+        task = asyncio.create_task(view.picker.callback(it))
+        await _po_settle()
+        await s.found("first")
+        await asyncio.wait({task}, timeout=5)
+        check("a pick is still queued when the waiting note can't be %s" % moment,
+              bool(failed) and task.done() and task.exception() is None
+              and s.heard() == ["first", "picked"], (failed, task, s.heard()))
+
+
+async def _po_pick_dropped():
+    for drop, words in (("clear", "queue was cleared"), ("stop", "Playback was stopped")):
+        s = _Ordering()
+        await s.ask("first")
+        await s.pick("picked")
+        if drop == "clear":
+            await s.clear()
+        else:
+            amy.stop_playback(s.player, s.guild.voice_client)
+        await s.found("first")
+        check("/%s drops a waiting /search pick and says so" % drop,
+              "picked" not in s.heard() and words in s.said("picked"), (s.heard(), s.said("picked")))
+
+
+async def _po_song_ends(during_the_mix_lookup):
+    mix = asyncio.Event()
+    looked_up = []
+
+    async def _related(last):
+        looked_up.append(last.title)
+        await mix.wait()
+        return [amy.music.Track(title="related", query="https://youtu.be/zzzzzzzzzzz",
+                                duration=60, requested_by="Autoplay")]
+
+    amy.music.should_autoplay = lambda **facts: facts["enabled"]
+    amy.autoplay_on, amy.autoplay_candidates = lambda guild_id: True, _related
+    try:
+        s = _Ordering()
+        s.playing_now()
+        await s.ask("first")
+        await s.ask("second")
+        if not during_the_mix_lookup:
+            await s.found("second")
+            mix.set()
+        s.guild.voice_client.stopped = True
+        ending = asyncio.create_task(amy.advance_playback(s.guild))
+        await _po_settle()
+        if during_the_mix_lookup:
+            await s.found("second")
+            mix.set()
+        await ending
+        check("autoplay stands aside for a waiting song (%s)"
+              % ("found during the Mix lookup" if during_the_mix_lookup else "already waiting"),
+              "related" not in s.heard(), s.heard())
+        if not during_the_mix_lookup:
+            check("...without asking YouTube for one", looked_up == [], looked_up)
+        await s.found("first")
+        check("...which then plays in its order", s.heard() == ["first", "second"], s.heard())
+    finally:
+        amy.music.should_autoplay, amy.autoplay_on, amy.autoplay_candidates = _po_auto
+
+
+async def _po_ends_waiting():
+    await _po_song_ends(False)
+
+
+async def _po_ends_during_the_mix():
+    await _po_song_ends(True)
+
+
+async def _po_stopped():
+    s = _Ordering()
+    await s.ask("first")
+    await s.ask("second")
+    await s.found("second")
+    amy.stop_playback(s.player, s.guild.voice_client)
+    await s.found("first")
+    check("/stop drops a song that was waiting for its turn",
+          "second" not in s.heard(), s.heard())
+    check("...and says so", "stopped" in s.said("second"), s.said("second"))
+    check("a song still being looked up at /stop is queued as before",
+          s.heard() == ["first"], s.heard())
+
+
+async def _po_playlist():
+    s = _Ordering()
+    url = "https://www.youtube.com/playlist?list=PL1"
+    await s.ask(url)
+    await s.ask("after")
+    await s.found("after")
+    await s.found(url)
+    check("a playlist keeps its order and stays ahead of a later song",
+          s.heard() == ["list 1", "list 2", "after"], s.heard())
+
+
+async def _po_two_servers():
+    s = _Ordering()
+    await s.ask("slow here")
+    there = s._server(GUILD + 1)
+    await s.ask("elsewhere", there)
+    await s.found("elsewhere")
+    playing = amy.music_manager.player_for(GUILD + 1).current
+    check("another server never waits for this one",
+          playing is not None and playing.title == "elsewhere", playing)
+    await s.found("slow here")
+
+
+amy.music.resolve_metadata, amy.music.resolve_playlist = _po_song, _po_list
+amy.music.play_track, amy.refresh_now_playing = _fake_play, _quiet
+amy.music.find_ffmpeg, amy.announce = lambda: "ffmpeg", lambda *a, **k: None
+try:
+    for scenario in (_po_reversed, _po_first_fails, _po_middle_fails, _po_first_dies,
+                     _po_hung, _po_after_the_limit, _po_stopped, _po_cleared, _po_picks,
+                     _po_one_pick_per_menu, _po_note_fails,
+                     _po_pick_dropped, _po_ends_waiting, _po_ends_during_the_mix,
+                     _po_playlist, _po_two_servers):
+        asyncio.run(asyncio.wait_for(scenario(), 30))
+finally:
+    (amy.music.resolve_metadata, amy.music.resolve_playlist, amy.music.play_track,
+     amy.refresh_now_playing, amy.music.find_ffmpeg, amy.announce,
+     amy.music.PLAY_ORDER_WAIT) = _po_real
+    amy.music_manager.cleanup(GUILD + 1)
+
 # The exit code is set by _check's gate, wherever a failure happens. It used to be one
 # `if fails: sys.exit(1)` that sat above the restore section, so ~30 checks there could
 # print FAIL while the script exited 0 - the restore path looked covered and wasn't.
