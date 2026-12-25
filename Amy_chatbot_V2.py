@@ -3749,11 +3749,18 @@ class PageStatus:
         self.text = ""
 
 
-def owner_context(guild: discord.Guild, status: Optional[PageStatus] = None) -> MusicContext:
-    owner = guild.owner_id or 0
-    as_owner = SimpleNamespace(user=guild.get_member(owner) or discord.Object(owner), guild=guild,
-                               channel_id=music_manager.player_for(guild.id).text_channel_id, followup=status)
-    return MusicContext.build(cast(discord.Interaction, as_owner), guild)
+class PageInteraction:
+    def __init__(self, guild: discord.Guild) -> None:
+        owner = guild.owner_id or 0
+        self.user, self.guild, self.followup = guild.get_member(owner) or discord.Object(owner), guild, PageStatus()
+
+    @property
+    def channel_id(self) -> Optional[int]:
+        return music_manager.player_for(self.guild.id).text_channel_id
+
+
+def owner_context(page: PageInteraction) -> MusicContext:
+    return MusicContext.build(cast(discord.Interaction, page), page.guild)
 
 
 def dashboard_guild(guild: discord.Guild) -> Dict[str, Any]:
@@ -3813,11 +3820,11 @@ def dashboard_server(data: Dict[str, Any]) -> discord.Guild:
 
 async def dashboard_player(data: Dict[str, Any], handler: Callable[..., Awaitable[MusicResult]],
                            *args: Any) -> Dict[str, Any]:
-    status = PageStatus()
-    result = await handler(owner_context(dashboard_server(data), status), *args)
+    page = PageInteraction(dashboard_server(data))
+    result = await handler(owner_context(page), *args)
     if isinstance(result, Reply):
         return {"ok": not result.error, "text": result.embed.description if result.embed else result.content}
-    text = result or status.text
+    text = result or page.followup.text
     return {"ok": not text.startswith(DENY), "text": text}
 
 
@@ -3839,6 +3846,14 @@ async def dashboard_seek(data: Dict[str, Any]) -> Dict[str, Any]:
     if player is None or player.current is None or player.current.title != title:
         return {"ok": False, "text": SONG_MOVED}
     return await dashboard_player(data, music_seek, str(position))
+
+
+async def dashboard_play(data: Dict[str, Any]) -> Dict[str, Any]:
+    answer = await dashboard_player(data, music_play, dashboard.wanted(data, "value", str))
+    player = music_manager.players.get(dashboard_server(data).id)
+    if answer["text"] or player is not None and player.current is not None:
+        return answer
+    return {"ok": False, "text": "That song didn't start."}
 
 
 async def dashboard_loop(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -3868,7 +3883,7 @@ DASHBOARD_ACTIONS: Dict[str, dashboard.Action] = {
     "stop": lambda data: dashboard_player(data, music_stop),
     "previous": lambda data: dashboard_player(data, music_previous),
     "shuffle": lambda data: dashboard_player(data, music_shuffle),
-    "play": lambda data: dashboard_player(data, music_play, dashboard.wanted(data, "value", str)),
+    "play": dashboard_play,
     "filter": lambda data: dashboard_player(data, music_filter, dashboard.wanted(data, "value", str)),
     "autoplay": lambda data: dashboard_player(data, music_autoplay, dashboard.wanted(data, "value", bool)),
     "remove": lambda data: dashboard_song(data, music_remove),

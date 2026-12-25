@@ -305,10 +305,13 @@ async def music_controls_match_the_commands():
 
 
 async def adds_songs():
-    real = music.resolve_metadata, music.find_ffmpeg, amy.advance_playback, amy.voice.connect_unless_connected
-    started = []
+    real = (music.resolve_metadata, music.find_ffmpeg, amy.advance_playback, amy.voice.connect_unless_connected,
+            music.resolve_playlist)
+    started, meanwhile = [], []
 
     async def found(query, requested_by, requester_id=None):
+        while meanwhile:
+            meanwhile.pop()()
         if query == "nothing":
             raise ValueError("no result")
         return music.Track(title="Found " + query, query="https://youtu.be/f", duration=60,
@@ -316,8 +319,13 @@ async def adds_songs():
 
     async def advance(guild):
         player = amy.music_manager.player_for(guild.id)
-        player.current = player.queue.popleft()
-        started.append((player.current.title, player.text_channel_id))
+        track = player.queue.popleft()
+        if "broken" not in track.title:
+            player.current = track
+        started.append((track.title, player.text_channel_id))
+
+    async def playlist(url, requested_by, limit=0, requester_id=None):
+        return "Mix", [music.Track(title=t, query=t, duration=60, requested_by=requested_by) for t in "ab"], 0
 
     async def connect(guild, channel):
         guild.voice_client = VoiceClient(channel)
@@ -325,6 +333,7 @@ async def adds_songs():
         return True
 
     music.resolve_metadata, music.find_ffmpeg, amy.advance_playback = found, lambda: "ffmpeg", advance
+    music.resolve_playlist = playlist
     amy.voice.connect_unless_connected = connect
     try:
         guild, client, player = in_call()
@@ -344,6 +353,29 @@ async def adds_songs():
             check("a song that isn't found is an error on the page", answer["ok"] is False
                   and "couldn't find anything for `nothing`" in answer["text"] and len(player.queue) == 2, answer)
 
+            answer = await play("https://www.youtube.com/playlist?list=PL1")
+            check("a playlist is queued whole", answer == {"ok": True, "text": "Playlist added: Mix"}
+                  and titles(player)[-2:] == ["a", "b"], answer)
+            meanwhile.append(lambda: player.drop_waiting_songs("cleared"))
+            meanwhile.append(lambda: amy.set_music_enabled(False))
+            answer = await play("late")
+            amy.set_music_enabled(True)
+            check("a song refused after its lookup is an error on the page", answer["ok"] is False
+                  and amy.MUSIC_OFF in answer["text"], answer)
+
+            guild, client, player = in_call([])
+            guild._member, player.current, client.stopped = Member(OWNER, name="owner"), None, True
+            answer = await play("broken")
+            check("a song that doesn't start is an error on the page",
+                  answer == {"ok": False, "text": "That song didn't start."}, answer)
+            player.text_channel_id = None
+            meanwhile.append(lambda: setattr(player, "text_channel_id", 88))
+            started.clear()
+            await play("song")
+            check("a /play in Discord during the lookup keeps its channel for the cards",
+                  player.text_channel_id == 88 and started == [("Found song", 88)], (player.text_channel_id, started))
+
+            started.clear()
             guild.voice_client = None
             amy.music_manager.cleanup(GUILD)
             answer = await play("song")
@@ -359,11 +391,12 @@ async def adds_songs():
         for handler in logging.getLogger().handlers:
             handler.flush()
         with open(os.environ["AMY_LOG_FILE"], encoding="utf-8") as file:
-            noted = [line for line in file if "Page action" in line]
+            noted = file.readlines()
         check("the log names each page action, never its text", any(line.endswith("Page action: play\n") for line in noted)
-              and not [line for line in noted if "private" in line], noted[-3:])
+              and not [line for line in noted if "a private song" in line], [line for line in noted if "private" in line])
     finally:
-        music.resolve_metadata, music.find_ffmpeg, amy.advance_playback, amy.voice.connect_unless_connected = real
+        (music.resolve_metadata, music.find_ffmpeg, amy.advance_playback, amy.voice.connect_unless_connected,
+         music.resolve_playlist) = real
 
 
 async def controls_match_the_commands():
@@ -426,7 +459,7 @@ async def music_can_be_off():
 
         handlers = {name: getattr(amy, name) for name in dir(amy) if name.startswith("music_")
                     and asyncio.iscoroutinefunction(getattr(amy, name))}
-        ctx = amy.owner_context(guild)
+        ctx = amy.owner_context(amy.PageInteraction(guild))
         silent = [name for name, handler in handlers.items() if name != "music_shush"
                   and getattr(await handler(ctx, *(["x"] if name in ("music_play", "music_search", "music_seek")
                                                    else [1] if name in ("music_remove", "music_skipto")

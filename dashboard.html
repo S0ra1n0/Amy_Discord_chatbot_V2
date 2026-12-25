@@ -518,17 +518,15 @@ function showPlace() {
   const bar = $("seek"), song = server()?.current;
   bar.style.setProperty("--fill", song?.duration ? 100 * bar.value / bar.max + "%" : "0%");
   bar.ariaValueText = song ? clock(bar.value) : "";
-  setText($("at"), song ? clock(bar.dataset.moving ? bar.value : song.position) : "");
+  setText($("at"), song ? clock(moving.seek() ? bar.value : song.position) : "");
 }
 
 function slider(id, show, wait, commit) {
   const node = $(id);
-  let waiting = 0, commits = 0;
-  const release = () => { if (!waiting && !commits) delete node.dataset.moving; };
-  node.addEventListener("input", () => {
-    node.dataset.moving = "yes";
-    show();
-  });
+  let held = false, waiting = 0, commits = 0;
+  node.addEventListener("pointerdown", () => { held = true; });
+  for (const end of ["pointerup", "pointercancel", "blur"]) node.addEventListener(end, () => setTimeout(() => { held = false; }));
+  node.addEventListener("input", show);
   node.addEventListener("change", () => {
     clearTimeout(waiting);
     waiting = setTimeout(async () => {
@@ -536,10 +534,12 @@ function slider(id, show, wait, commit) {
       commits++;
       await commit(Number(node.value));
       commits--;
-      release();
     }, wait);
   });
-  for (const end of ["pointerup", "pointercancel", "blur"]) node.addEventListener(end, () => setTimeout(release));
+  return () => {
+    if (node.matches(":disabled")) held = false;
+    return held || waiting > 0 || commits > 0;
+  };
 }
 
 function queueRow(track, i) {
@@ -553,12 +553,13 @@ function queueRow(track, i) {
   return el("li", {}, jump, remove);
 }
 
-function showQueue(queue) {
+function showQueue(queue, usable) {
   setText($("count"), queue.length ? String(queue.length) : "");
   $("queue-empty").hidden = queue.length > 0;
-  if (!changed("queue", queue)) return;
+  if (!changed("queue", [queue, usable])) return;
   const buttons = () => [...$("queue").querySelectorAll("button")], at = buttons().indexOf(document.activeElement);
   $("queue").replaceChildren(...queue.map(queueRow));
+  for (const button of buttons()) button.disabled = !usable;
   if (at >= 0) (buttons()[Math.min(at, buttons().length - 2 + at % 2)] ?? $("song")).focus();
 }
 
@@ -579,7 +580,7 @@ function showManage() {
   setText($("title"), song ? song.title : t("nothing"));
   $("title").classList.toggle("quiet", !song);
   setText($("length"), !song ? "" : song.duration ? clock(song.duration) : t("unknown"));
-  if (!$("seek").dataset.moving) {
+  if (!moving.seek()) {
     $("seek").dataset.song = song?.title ?? "";
     $("seek").max = song?.duration || 1;
     $("seek").value = song?.duration ? Math.min(song.position, song.duration) : 0;
@@ -597,11 +598,11 @@ function showManage() {
   $("pause").ariaLabel = $("pause").title = t(paused ? "resume" : "pause");
   $("pause-icon").toggleAttribute("hidden", paused);
   $("resume-icon").toggleAttribute("hidden", !paused);
-  if (here && !busy.has("volume") && !$("volume").dataset.moving) {
+  if (here && !moving.volume()) {
     $("volume").value = here.volume;
     showLevel();
   }
-  showQueue(here?.queue || []);
+  showQueue(here?.queue || [], usable);
   $("problems-empty").hidden = state.problems.length > 0;
   if (changed("problems", state.problems)) {
     $("problems").replaceChildren(...state.problems.slice().reverse().map(p =>
@@ -772,12 +773,15 @@ $("listen").addEventListener("click", () => listening ? listening.stop.abort() :
 for (const name of ["skip", "stop", "previous", "shuffle"]) $(name).addEventListener("click", () => control(name));
 for (const name of ["loop", "filter"]) $(name).addEventListener("change", () => control(name, $(name).value));
 $("autoplay").addEventListener("change", () => control("autoplay", $("autoplay").checked));
+const adding = new Set();
 $("add").addEventListener("submit", async event => {
   event.preventDefault();
   const song = $("song").value.trim();
-  if (!song) return;
+  if (!song || adding.has(song)) return;
+  adding.add(song);
   say(t("searching"), language);
   if (await control("play", song) && $("song").value.trim() === song) $("song").value = "";
+  adding.delete(song);
 });
 $("pause").addEventListener("click", () => control(server()?.paused ? "resume" : "pause"));
 for (const name of ["chat", "music"]) $(name).addEventListener("change", () => send(name, { value: $(name).checked }));
@@ -786,8 +790,10 @@ $("model").addEventListener("change", () => {
   $("model").blur();
   send("model", { value: chosen });
 });
-slider("volume", showLevel, 0, level => control("volume", level));
-slider("seek", showPlace, 400, place => control("seek", Math.min(place, Math.floor($("seek").max) - 1), $("seek").dataset.song));
+const moving = {
+  volume: slider("volume", showLevel, 0, level => control("volume", level)),
+  seek: slider("seek", showPlace, 400, place => control("seek", Math.min(place, Math.floor($("seek").max) - 1), $("seek").dataset.song)),
+};
 $("server").addEventListener("change", showManage);
 
 let refreshing = false;

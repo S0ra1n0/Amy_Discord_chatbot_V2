@@ -849,7 +849,7 @@ queue, the settings and the warnings are side by side, with the player along the
 - remove a queued song with ×, or click it to play it now, which drops the songs before it, as `/skipto` does
 - shuffle the queue, and set loop, the audio filter and autoplay, while Amy is in a voice channel
 
-`amy.log` notes which control was used on the page, never what was typed.
+`amy.log` notes which control was used on the page, by name only.
 
 The page is in English, with a switch to Vietnamese at the top that your browser remembers. It changes the
 page's own labels only: Amy's answers, log lines and song titles stay as they are.

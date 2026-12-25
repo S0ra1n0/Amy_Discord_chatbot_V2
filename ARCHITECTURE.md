@@ -1392,8 +1392,9 @@ rules come first. `test_dashboard.py` guards each one.
   are read from `/volume` itself. A rule changed for a command is changed for the page.
 - **A control that names a song sends its title too** (`dashboard_song`, `dashboard_seek`). The page can be a second
   old, so a position alone could remove or skip to the wrong song.
-- **`owner_context` keeps the player's `text_channel_id`.** `/play` stores the channel it was called from, and the page
-  has none: storing that would leave the player card nowhere to go. `PageStatus` stands in for the status message `/play` edits.
+- **`PageInteraction.channel_id` is the player's own `text_channel_id`, read when it is used.** `/play` stores the channel
+  it was called from, and the page has none. A copy made before the lookup would undo a `/play` made in Discord meanwhile.
+  `PageStatus` stands in for the status message `/play` edits.
 - **A page action is logged by its name only.** What was typed is private.
 - **`dashboard_guild` never calls `player_for`.** That creates a player, and the snapshot task
   would then save the empty queue over one that is still waiting to be restored.
