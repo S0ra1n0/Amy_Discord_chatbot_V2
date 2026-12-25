@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Amy</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light dark;
+  --page: #f3f4f6; --card: #fff; --text: #1e1f24; --quiet: #5b5e69; --line: #d5d7de;
+  --info: #5865f2; --ok: #57f287; --warn: #fee75c; --error: #ed4245;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --page: #1b1c20; --card: #26272d; --text: #ececf1; --quiet: #a9acb8; --line: #3d3f49; }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--page); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+header, main { max-width: 34rem; margin: 0 auto; padding: 1rem; }
+header { padding-bottom: 0; }
+body.sandbox header, body.sandbox main { max-width: 74rem; }
+h1 { font-size: 1.5rem; margin: 0; }
+h2 { font-size: 1rem; margin: 0 0 .75rem; }
+p { margin: 0; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: .75rem; padding: 1rem; margin-bottom: 1rem; }
+fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button, select, textarea, input:not([type=checkbox], [type=range]) {
+  background: var(--card); border: 1px solid var(--quiet); border-radius: .5rem; padding: .45rem .75rem; min-height: 2.75rem;
+}
+input:not([type=checkbox]), select, textarea { width: 100%; }
+button { cursor: pointer; }
+button.main { background: var(--info); border-color: var(--info); color: #fff; }
+:disabled { opacity: .55; cursor: default; }
+:focus-visible { outline: 3px solid var(--info); outline-offset: 2px; }
+input[type=checkbox] { width: 1.4rem; height: 1.4rem; accent-color: var(--info); flex: none; }
+input[type=range], progress { accent-color: var(--info); }
+progress { width: 100%; height: .5rem; }
+ol { margin: .5rem 0 0; padding-left: 1.6rem; }
+.quiet { color: var(--quiet); font-size: .9rem; }
+.row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.row > .grow { flex: 1; min-width: 0; }
+.setting { display: flex; justify-content: space-between; align-items: center; gap: 1rem; min-height: 2.75rem; }
+.stack > * + * { margin-top: .75rem; }
+label { display: block; }
+.title { font-weight: 600; overflow-wrap: anywhere; }
+.dot { display: inline-block; width: .7rem; height: .7rem; border-radius: 50%; background: var(--error); border: 1px solid var(--quiet); }
+.dot.on { background: var(--ok); }
+#notice { border-left: .3rem solid var(--warn); background: var(--card); padding: .6rem .8rem; margin-top: .75rem; }
+#said { min-height: 1.5rem; margin-top: .5rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+#problems { list-style: none; padding: 0; margin: 0; max-height: 16rem; overflow: auto; }
+#problems li { border-left: .25rem solid var(--warn); padding: .1rem .6rem; margin-bottom: .5rem; overflow-wrap: anywhere; font-size: .9rem; }
+#problems li.ERROR, #problems li.CRITICAL { border-color: var(--error); }
+#feed { height: 28rem; overflow: auto; border: 1px solid var(--line); border-radius: .5rem; padding: .75rem; }
+.message { margin-bottom: .9rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+.message > .row { margin-top: .4rem; }
+.embed { border-left: .25rem solid var(--line); padding: .2rem .7rem; margin-top: .3rem; }
+.fields { display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; }
+@media (min-width: 60rem) {
+  body.sandbox main { display: grid; grid-template-columns: 24rem 1fr; gap: 1rem; align-items: start; }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="row"><h1>Amy</h1><span class="dot" id="dot"></span><span id="online">Connecting</span></div>
+  <p id="notice" role="alert" hidden></p>
+  <p id="said" role="status" class="quiet"></p>
+</header>
+<main>
+  <fieldset id="manage" disabled>
+    <section class="stack">
+      <h2>Now playing</h2>
+      <label id="server-row" hidden>Server <select id="server"></select></label>
+      <p id="channel" class="quiet">Loading</p>
+      <div id="song" hidden>
+        <p id="title" class="title"></p>
+        <progress id="bar" aria-label="Position in the song"></progress>
+        <p id="position" class="quiet"></p>
+      </div>
+      <p id="silent">Nothing is playing.</p>
+      <div class="row">
+        <button id="pause" type="button">Pause</button>
+        <button id="skip" type="button">Skip</button>
+        <button id="stop" type="button">Stop</button>
+      </div>
+      <label>Volume <output id="level"></output>
+        <input id="volume" type="range" min="0" max="100" step="5"></label>
+      <div><h2 id="queue-name">Queue</h2><p id="queue-empty" class="quiet">The queue is empty.</p><ol id="queue"></ol></div>
+    </section>
+    <section class="stack">
+      <h2>Settings</h2>
+      <label class="setting">Chat replies <input id="chat" type="checkbox" role="switch"></label>
+      <label class="setting"><span>Music<br><span class="quiet">Turning it off stops the song and clears the queue.</span></span>
+        <input id="music" type="checkbox" role="switch"></label>
+      <label>Chat model <select id="model"></select></label>
+      <p id="model-note" class="quiet"></p>
+    </section>
+    <section>
+      <h2>Recent warnings and errors</h2>
+      <p id="problems-empty" class="quiet">None since Amy started.</p>
+      <ul id="problems" tabindex="0" aria-label="Recent warnings and errors"></ul>
+    </section>
+  </fieldset>
+  <fieldset id="try" hidden disabled>
+    <section class="stack">
+      <h2>Try Amy</h2>
+      <p class="quiet">Nothing here reaches Discord. You are the server's owner.</p>
+      <div id="feed" role="log" tabindex="0" aria-label="Chat channel"></div>
+      <form id="say" class="row">
+        <input id="text" class="grow" maxlength="2000" placeholder="Message Amy" aria-label="Message Amy" autocomplete="off">
+        <button class="main">Send</button>
+      </form>
+      <form id="run" class="stack">
+        <label>Slash command <select id="command"></select></label>
+        <p id="about" class="quiet"></p>
+        <div id="options" class="stack"></div>
+        <button class="main">Run command</button>
+      </form>
+    </section>
+    <section class="stack">
+      <h2>Voice call</h2>
+      <label>You are in <select id="call"></select></label>
+      <button id="listen" type="button" aria-pressed="false">Listen to the call</button>
+    </section>
+    <section class="stack">
+      <h2>Cause trouble</h2>
+      <div class="row">
+        <button type="button" data-trouble="drop">Drop the voice connection briefly</button>
+        <button type="button" data-trouble="network" id="network">Cut the network</button>
+        <button type="button" data-trouble="refuse">Refuse the next stream</button>
+        <button type="button" data-trouble="restart">Kill and restart Amy</button>
+      </div>
+    </section>
+  </fieldset>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+const clock = s => {
+  s = Math.max(0, Math.floor(s));
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, two = n => String(n).padStart(2, "0");
+  return h ? `${h}:${two(m)}:${two(s % 60)}` : `${m}:${two(s % 60)}`;
+};
+const plain = text => (text || "")
+  .replace(/<t:(\d+):R>/g, (_, at) => "in " + clock(at - Date.now() / 1000))
+  .replace(/\\([^\w\s])|\*\*|`/g, "$1");
+const shownBefore = new Map();
+const changed = (name, value) => {
+  const now = JSON.stringify(value);
+  if (shownBefore.get(name) === now) return false;
+  shownBefore.set(name, now);
+  return true;
+};
+
+let state = null, busy = new Set();
+
+function takeKey() {
+  if (location.hash.length < 2) return;
+  sessionStorage.setItem("key", location.hash.slice(1));
+  history.replaceState(null, "", "/");
+}
+
+async function ask(name, data) {
+  const options = { headers: { Authorization: "Bearer " + (sessionStorage.getItem("key") || "") } };
+  if (data) Object.assign(options, { method: "POST", body: JSON.stringify(data) });
+  return fetch("/api/" + name, options);
+}
+
+function notice(text) {
+  $("notice").hidden = !text;
+  setText($("notice"), text);
+  $("manage").disabled = $("try").disabled = Boolean(text);
+  if (text) {
+    setText($("online"), "Not connected");
+    $("dot").classList.remove("on");
+  }
+}
+
+async function send(name, data) {
+  busy.add(name);
+  try {
+    const answer = await (await ask(name, data)).json();
+    setText($("said"), plain(answer.text));
+    return answer.ok;
+  } catch {
+    setText($("said"), "Amy didn't answer. Nothing may have changed.");
+    return false;
+  } finally {
+    busy.delete(name);
+    refresh();
+  }
+}
+
+const server = () => state && (state.guilds.find(g => g.id === $("server").value) || state.guilds[0]);
+const control = (name, value) => server() && send(name, { guild: server().id, value });
+
+function fill(select, values, current) {
+  if (changed(select.id, values)) {
+    select.replaceChildren(...values.map(([value, label]) => el("option", { value }, label)));
+  }
+  if (select.value !== current && document.activeElement !== select) select.value = current;
+}
+
+function showManage() {
+  $("dot").classList.toggle("on", state.online);
+  const up = Math.floor(state.uptime / 60);
+  setText($("online"), `${state.online ? "Online" : "Offline: reconnecting to Discord"}, running for ${
+    up >= 60 ? Math.floor(up / 60) + " h " : ""}${up % 60} min`);
+  if (!busy.has("chat")) $("chat").checked = state.chat;
+  if (!busy.has("music")) $("music").checked = state.music;
+
+  $("server-row").hidden = state.guilds.length < 2;
+  fill($("server"), state.guilds.map(g => [g.id, g.name]), $("server").value || state.guilds[0]?.id);
+  const here = server(), song = here?.current;
+  setText($("channel"), !here ? "Amy isn't in any server yet."
+    : !here.channel ? "Not in a voice channel."
+    : `In ${here.channel}${here.reconnecting ? ", reconnecting" : ""}.`);
+  $("song").hidden = !song;
+  $("silent").hidden = Boolean(song);
+  if (song) {
+    setText($("title"), song.title);
+    setText($("position"), `${clock(song.position)} of ${song.duration ? clock(song.duration) : "unknown"}${here.paused ? ", paused" : ""}`);
+    $("bar").max = song.duration || 1;
+    $("bar").value = song.duration ? Math.min(song.position, song.duration) : 0;
+  }
+  const usable = Boolean(state.music && here?.channel);
+  $("pause").disabled = $("skip").disabled = !usable || !song;
+  $("stop").disabled = $("volume").disabled = !usable;
+  setText($("pause"), here?.paused ? "Resume" : "Pause");
+  if (here && !busy.has("volume") && !$("volume").dataset.moving) {
+    $("volume").value = here.volume;
+    setText($("level"), here.volume + "%");
+  }
+  const queue = here?.queue || [];
+  setText($("queue-name"), queue.length ? `Queue (${queue.length})` : "Queue");
+  $("queue-empty").hidden = queue.length > 0;
+  if (changed("queue", queue)) {
+    $("queue").replaceChildren(...queue.map(t => el("li", {}, t.title + (t.duration ? ` (${clock(t.duration)})` : ""))));
+  }
+  $("problems-empty").hidden = state.problems.length > 0;
+  $("problems").hidden = !state.problems.length;
+  if (changed("problems", state.problems)) {
+    $("problems").replaceChildren(...state.problems.slice().reverse().map(p =>
+      el("li", { className: p.level }, new Date(p.time * 1000).toLocaleTimeString() + " " + p.text)));
+  }
+}
+
+let models = [], modelsAsked = 0;
+async function showModels() {
+  if (Date.now() - modelsAsked > (models.length ? 60000 : 10000)) {
+    modelsAsked = Infinity;
+    try {
+      models = (await (await ask("models")).json()).models ?? [];
+    } finally {
+      modelsAsked = Date.now();
+    }
+  }
+  const names = models.includes(state.model) ? models : [state.model, ...models];
+  if (!busy.has("model")) fill($("model"), names.map(n => [n, n]), state.model);
+  $("model").disabled = !models.length || busy.has("model");
+  setText($("model-note"), busy.has("model") ? "Switching. A big model can take a minute or more."
+    : models.length ? "" : "Ollama isn't answering, so the installed models can't be listed.");
+}
+
+function showComponent(message, part) {
+  const press = values => send("press", { message: message.id, custom_id: part.custom_id, type: part.type, values });
+  if (part.type === 3) {
+    const choices = part.options.map(o => el("option", { value: o.value }, o.label + (o.description ? ` (${o.description})` : "")));
+    const menu = el("select", { disabled: Boolean(part.disabled), ariaLabel: part.placeholder || "Choose" },
+      el("option", { value: "" }, part.placeholder || "Choose"), ...choices);
+    menu.addEventListener("change", () => menu.value && press([menu.value]));
+    return menu;
+  }
+  const button = el("button", { type: "button", disabled: Boolean(part.disabled) },
+    [part.emoji?.name, part.label].filter(Boolean).join(" "));
+  button.dataset.part = part.custom_id;
+  button.addEventListener("click", () => press([]));
+  return button;
+}
+
+function showMessage(message) {
+  const embeds = message.embeds.map(e => {
+    const box = el("div", { className: "embed" });
+    if (e.color) box.style.borderColor = "#" + e.color.toString(16).padStart(6, "0");
+    if (e.author) box.append(el("p", { className: "quiet" }, plain(e.author.name)));
+    if (e.title) box.append(el("p", { className: "title" }, e.title));
+    if (e.description) box.append(el("p", {}, plain(e.description)));
+    if (e.fields) box.append(el("div", { className: "fields" }, ...e.fields.map(f =>
+      el("p", {}, el("span", { className: "quiet" }, f.name), el("br"), plain(f.value)))));
+    if (e.footer) box.append(el("p", { className: "quiet" }, e.footer.text));
+    return box;
+  });
+  const rows = message.components.map(row => el("div", { className: "row" }, ...row.components.map(p => showComponent(message, p))));
+  const node = el("div", { className: "message" },
+    el("strong", {}, message.author), message.private ? el("span", { className: "quiet" }, " (only you can see this)") : "",
+    el("br"), plain(message.content), ...embeds, ...rows);
+  node.dataset.id = message.id;
+  return node;
+}
+
+function showFeed(messages) {
+  const feed = $("feed"), atEnd = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 40;
+  if (!changed("feed", messages)) return;
+  const old = new Map([...feed.children].map(node => [node.dataset.id, node]));
+  const focused = document.activeElement?.dataset?.part, inside = document.activeElement?.closest?.(".message")?.dataset.id;
+  const nodes = messages.map(m => changed("message " + m.id, m) || !old.has(m.id) ? showMessage(m) : old.get(m.id));
+  feed.replaceChildren(...(nodes.length ? nodes : [el("p", { className: "quiet" }, "No messages yet. Write to Amy or run a command below.")]));
+  if (focused && document.activeElement === document.body) {
+    [...feed.children].find(n => n.dataset.id === inside)?.querySelector(`[data-part="${CSS.escape(focused)}"]`)?.focus();
+  }
+  if (atEnd) feed.scrollTop = feed.scrollHeight;
+}
+
+let commands = null;
+async function showSandbox() {
+  const sandbox = state.sandbox;
+  document.body.classList.toggle("sandbox", Boolean(sandbox));
+  $("try").hidden = !sandbox;
+  if (!sandbox) return;
+  showFeed(sandbox.messages);
+  fill($("call"), [["", "no voice channel"], ...sandbox.calls], sandbox.call);
+  setText($("network"), sandbox.network ? "Cut the network" : "Bring the network back");
+  if (!commands) {
+    commands = await (await ask("commands")).json();
+    $("command").replaceChildren(...commands.commands.map(c => el("option", { value: c.name }, "/" + c.name)));
+    $("command").value = "play";
+    showOptions();
+  }
+}
+
+const command = () => commands.commands.find(c => c.name === $("command").value);
+function showOptions() {
+  setText($("about"), command().description);
+  $("options").replaceChildren(...command().options.map(o => {
+    const choices = o.type === 8 ? commands.roles : o.type === 5 ? [["true", "true"], ["false", "false"]]
+      : o.choices?.map(c => [String(c.value), c.name]);
+    const input = choices
+      ? el("select", {}, ...(o.required ? [] : [el("option", { value: "" }, "(not set)")]), ...choices.map(([value, label]) => el("option", { value }, label)))
+      : el("input", { type: o.type === 4 ? "number" : "text", autocomplete: "off" });
+    if (o.type === 4) Object.assign(input, { min: o.min_value ?? "", max: o.max_value ?? "" });
+    if (o.max_length) input.maxLength = o.max_length;
+    Object.assign(input, { name: o.name, required: Boolean(o.required) });
+    return el("label", {}, `${o.name}${o.required ? "" : " (optional)"}: ${o.description}`, input);
+  }));
+}
+
+$("command").addEventListener("change", showOptions);
+$("run").addEventListener("submit", event => {
+  event.preventDefault();
+  const options = {};
+  for (const o of command().options) {
+    const raw = event.target.elements[o.name].value;
+    if (raw !== "") options[o.name] = o.type === 4 ? Number(raw) : o.type === 5 ? raw === "true" : raw;
+  }
+  send("command", { name: command().name, options });
+});
+$("say").addEventListener("submit", async event => {
+  event.preventDefault();
+  const text = $("text").value.trim();
+  if (text && await send("message", { value: text })) $("text").value = "";
+});
+$("call").addEventListener("change", () => send("call", { value: $("call").value }));
+document.querySelectorAll("[data-trouble]").forEach(b => b.addEventListener("click", () => send(b.dataset.trouble, {})));
+
+let listening = null;
+const FRAME = 3840, RATE = 48000;
+async function listen() {
+  const sound = new AudioContext({ sampleRate: RATE }), stop = new AbortController();
+  listening = { sound, stop };
+  $("listen").setAttribute("aria-pressed", "true");
+  setText($("listen"), "Stop listening");
+  try {
+    const answer = await fetch("/api/audio", { signal: stop.signal, headers: { Authorization: "Bearer " + sessionStorage.getItem("key") } });
+    const reader = answer.body.getReader();
+    let left = new Uint8Array(0), next = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const bytes = new Uint8Array(left.length + value.length);
+      bytes.set(left);
+      bytes.set(value, left.length);
+      const whole = bytes.length - bytes.length % FRAME;
+      left = bytes.slice(whole);
+      if (!whole) continue;
+      const samples = new Int16Array(bytes.buffer, 0, whole / 2), buffer = sound.createBuffer(2, whole / 4, RATE);
+      for (const side of [0, 1]) {
+        const out = buffer.getChannelData(side);
+        for (let i = 0; i < out.length; i++) out[i] = samples[2 * i + side] / 32768;
+      }
+      const source = sound.createBufferSource();
+      source.buffer = buffer;
+      source.connect(sound.destination);
+      if (next < sound.currentTime) next = sound.currentTime + 0.2;
+      source.start(next);
+      next += buffer.duration;
+    }
+  } catch { }
+  sound.close();
+  listening = null;
+  $("listen").setAttribute("aria-pressed", "false");
+  setText($("listen"), "Listen to the call");
+}
+$("listen").addEventListener("click", () => listening ? listening.stop.abort() : listen());
+
+for (const name of ["skip", "stop"]) $(name).addEventListener("click", () => control(name));
+$("pause").addEventListener("click", () => control(server()?.paused ? "resume" : "pause"));
+for (const name of ["chat", "music"]) $(name).addEventListener("change", () => send(name, { value: $(name).checked }));
+$("model").addEventListener("change", () => {
+  const chosen = $("model").value;
+  $("model").blur();
+  send("model", { value: chosen });
+});
+$("volume").addEventListener("input", () => {
+  $("volume").dataset.moving = "yes";
+  setText($("level"), $("volume").value + "%");
+});
+$("volume").addEventListener("change", async () => {
+  await control("volume", Number($("volume").value));
+  delete $("volume").dataset.moving;
+});
+$("server").addEventListener("change", showManage);
+
+let refreshing = false;
+async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    const answer = await ask("state").catch(() => null);
+    if (!answer) {
+      notice("Amy isn't answering. She may be restarting. Trying again.");
+    } else if (answer.status === 403) {
+      notice("This page needs the link from Amy's console. She makes a new one at each start.");
+    } else if (!answer.ok) {
+      notice("Amy's page hit a problem. Her log has the details. Trying again.");
+    } else {
+      state = await answer.json();
+      notice("");
+      showManage();
+      await showSandbox();
+      showModels().catch(console.error);
+    }
+  } catch (error) {
+    console.error(error);
+  }
+  refreshing = false;
+}
+
+takeKey();
+addEventListener("hashchange", () => { takeKey(); refresh(); });
+(async function poll() {
+  await refresh();
+  setTimeout(poll, 1000);
+})();
+</script>
+</body>
+</html>

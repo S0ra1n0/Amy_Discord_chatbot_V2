@@ -4,6 +4,7 @@ Web search: parsing, formatting, and the tool contract.
 Everything except the marked network section runs offline against saved markup, so a
 DuckDuckGo outage can't fail the suite for the wrong reason.
 """
+import logging
 import asyncio
 import gzip
 import io
@@ -685,6 +686,15 @@ try:
     check("a 202 is retried", len(_search(202, 200)) == websearch.DEFAULT_LIMIT, len(_posts))
     _twice = _search(202, 202, 200)
     check("only once", _twice == [] and len(_posts) == 2, len(_posts))
+    _warned, _listener, _HTML = [], logging.Handler(), "<html></html>"
+    _listener.emit = lambda record: _warned.append(record.getMessage())
+    websearch.log.addHandler(_listener)
+    with _mocked_client(_ddg_handler):
+        _statuses[:] = [200]
+        asyncio.run(websearch.search("my private question", with_content=False))
+    websearch.log.removeHandler(_listener)
+    check("a search without results warns without the words that were searched",
+          len(_warned) == 1 and "private" not in _warned[0], _warned)
 finally:
     websearch.RETRY_DELAY = _real_delay
 

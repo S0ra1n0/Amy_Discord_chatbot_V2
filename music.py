@@ -5,6 +5,7 @@ import random
 import re
 import time
 import shutil
+import subprocess
 import urllib.parse
 from collections import deque
 from contextlib import contextmanager
@@ -42,6 +43,14 @@ LOOP_PREFIX: str = "🔁"
 DEFAULT_VOLUME: float = 1.0
 OPUS_PASSTHROUGH_THRESHOLD: float = 0.99
 SEEK_END_MARGIN: int = 2
+CUT_OFF_MARGIN: int = 10
+CUT_OFF_PROGRESS: int = 5
+CUT_OFF_LIMIT: int = 3
+STREAM_LOOKUPS: int = 4
+FIRST_FRAME_TIMEOUT: float = 10.0
+FAILURES_IN_A_ROW: int = 3
+FAILED_TITLES_SHOWN: int = 5
+OPUS_HEADERS = (b"OpusHead", b"OpusTags")
 MAX_OPUS_BITRATE: int = 512
 
 
@@ -86,6 +95,7 @@ class Track:
     thumbnail: Optional[str] = None
     requester_id: Optional[int] = None
     is_autoplay: bool = False
+    resume_at: float = 0.0
 
 
 def is_requester(track: Track, user_id: int, user_name: str) -> bool:
@@ -151,6 +161,7 @@ def step_back(current: Optional[Track], queue: Deque[Track],
             break
     if current is not None:
         queue.appendleft(current)
+    prev.resume_at = 0.0
     queue.appendleft(prev)
     return prev
 
@@ -274,10 +285,16 @@ def is_link(query: str) -> bool:
     return query.strip().lower().startswith(("http://", "https://"))
 
 
+def _is_single_video_path(path: str) -> bool:
+    return path.startswith(("/shorts/", "/live/"))
+
+
 def lookup_text(query: str) -> str:
     if not is_link(query):
         return "ytsearch:" + query
     parts = urllib.parse.urlsplit(query.strip())
+    if _is_single_video_path(parts.path):
+        parts = parts._replace(query="")
     return parts._replace(netloc=parts.netloc.lower()).geturl()
 
 
@@ -296,32 +313,54 @@ def is_playlist_url(query: str) -> bool:
         return False
     if parsed.netloc.lower().endswith("youtu.be") and parsed.path.strip("/"):
         return False
+    if _is_single_video_path(parsed.path):
+        return False
     return True
+
+
+class _YtdlErrors:
+    def __init__(self) -> None:
+        self.reason = "no result"
+
+    def debug(self, message: str) -> None:
+        pass
+
+    def warning(self, message: str) -> None:
+        pass
+
+    def error(self, message: str) -> None:
+        line = re.sub(r"\x1b\[[0-9;]*m", "", message).removeprefix("ERROR: ").split("\n")[0]
+        self.reason = re.sub(r"https?://\S+", "<link>", line)
 
 
 def _ytdl_extract_flat(url: str, first: Optional[int] = None) -> Dict[str, Any]:
     import yt_dlp
 
-    options: Any = YTDL_FLAT_OPTIONS if first is None else dict(YTDL_FLAT_OPTIONS, playlistend=first)
+    errors = _YtdlErrors()
+    options: Any = dict(YTDL_FLAT_OPTIONS, logger=errors)
+    if first is not None:
+        options["playlistend"] = first
     with yt_dlp.YoutubeDL(options) as ydl:
         raw = ydl.extract_info(url, download=False)
     if raw is None:
-        raise ValueError("no result")
+        raise ValueError(errors.reason)
     return dict(raw)
 
 
 def _ytdl_extract(query: str) -> Dict[str, Any]:
     import yt_dlp
 
-    with yt_dlp.YoutubeDL(YTDL_OPTIONS) as ydl:
+    errors = _YtdlErrors()
+    options: Any = dict(YTDL_OPTIONS, logger=errors)
+    with yt_dlp.YoutubeDL(options) as ydl:
         raw = ydl.extract_info(lookup_text(query), download=False)
     if raw is None:
-        raise ValueError("no result")
+        raise ValueError(errors.reason)
     info: Dict[str, Any] = dict(raw)
     if "entries" in info:
         entries = [e for e in info["entries"] if e]
         if not entries:
-            raise ValueError("no result")
+            raise ValueError(errors.reason)
         info = dict(entries[0])
     return info
 
@@ -627,6 +666,25 @@ def normalise_filter(name: Optional[str]) -> Optional[str]:
     return key if key in FILTER_PRESETS else None
 
 
+class NothingLeftToPlay(ValueError):
+    pass
+
+
+class FailedSongs:
+    def __init__(self) -> None:
+        self.reasons: List[str] = []
+        self.titles: List[str] = []
+        self.waiting: Optional[int] = None
+        self.message: Optional[discord.Message] = None
+        self.telling: asyncio.Lock = asyncio.Lock()
+
+    def add(self, title: str, reason: str) -> bool:
+        self.titles.append(title)
+        self.reasons.append(re.sub(r"^\[[^]]+\] \S+: ", "", reason))
+        latest = self.reasons[-FAILURES_IN_A_ROW:]
+        return len(latest) == FAILURES_IN_A_ROW and len(set(latest)) == 1
+
+
 class GuildPlayer:
     def __init__(self, guild_id: int) -> None:
         self.guild_id = guild_id
@@ -653,16 +711,19 @@ class GuildPlayer:
         self.seek_offset: float = 0.0
         self.filter_name: str = FILTER_OFF
         self.active_filter: str = FILTER_OFF
-        self.resume_position: float = 0.0
+        self.times_cut_off: int = 0
+        self.waiting_for_network: bool = False
         self.generation: int = 0
         self.autoplay_lookup: Optional[object] = None
         self.skip_votes: Set[int] = set()
         self.play_id: int = 0
         self.pending_requests: int = 0
         self.leaving: bool = False
+        self.failed: FailedSongs = FailedSongs()
 
     def new_play(self) -> None:
         self.play_id += 1
+        self.failed = FailedSongs()
         self.skip_votes.clear()
         self.skip_requested = False
 
@@ -741,6 +802,21 @@ class GuildPlayer:
         return elapsed_seconds(self.started_at, self.frozen_at, self.seek_offset,
                                time.monotonic() if now is None else now, self.rate)
 
+    def was_cut_off(self) -> bool:
+        track, position = self.current, self.position()
+        return (track is not None and track.duration is not None and not track.is_local
+                and not self.skip_requested and not self.back_requested
+                and self.times_cut_off < CUT_OFF_LIMIT
+                and self.started_at is not None and position >= self.seek_offset + CUT_OFF_PROGRESS
+                and position < track.duration - CUT_OFF_MARGIN)
+
+    def play_rest_of_current(self) -> None:
+        if self.current is not None:
+            self.current.resume_at = self.position()
+            self.queue.appendleft(self.current)
+            self.current = None
+            self.mark_stopped()
+
     def stop_all(self) -> None:
         if self.speech is not None:
             self.speech.clear()
@@ -752,7 +828,6 @@ class GuildPlayer:
         self.skip_requested = False
         self.back_requested = False
         self.current = None
-        self.resume_position = 0.0
         self.new_play()
         self.generation += 1
 
@@ -769,8 +844,10 @@ class GuildPlayer:
 
 class MusicManager:
     def __init__(self, speech: bool = False, duck: float = mixer.DEFAULT_DUCK,
-                 on_hold_done: Optional[Callable[[int], None]] = None) -> None:
+                 on_hold_done: Optional[Callable[[int], None]] = None,
+                 saved_volume: Optional[Callable[[int], Optional[float]]] = None) -> None:
         self.players: Dict[int, GuildPlayer] = {}
+        self.saved_volume = saved_volume
         self.speech = speech
         self.duck = duck
         self.on_hold_done = on_hold_done
@@ -782,6 +859,9 @@ class MusicManager:
 
     def _new_player(self, guild_id: int) -> GuildPlayer:
         player = GuildPlayer(guild_id)
+        volume = self.saved_volume(guild_id) if self.saved_volume is not None else None
+        if volume is not None:
+            player.volume = volume
         if self.speech:
             player.speech = mixer.SpeechQueue()
             player.duck = self.duck
@@ -870,6 +950,19 @@ def source_options(filter_name: str = FILTER_OFF) -> str:
     return f"{FFMPEG_OPTIONS} -af {chain}" if chain else FFMPEG_OPTIONS
 
 
+def probe_codec(source: str, executable: str) -> Tuple[Optional[str], Optional[int]]:
+    try:
+        said = subprocess.run(
+            [executable, "-nostdin", "-hide_banner", "-i", source], stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, timeout=FIRST_FRAME_TIMEOUT,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        raise asyncio.TimeoutError("the stream sent nothing") from None
+    codec = re.search(r"Stream #0.*?Audio: (\w+)", said)
+    bitrate = re.search(r"(\d+) kb/s", said, re.IGNORECASE)
+    return codec and codec[1], bitrate and max(int(bitrate[1]), MAX_OPUS_BITRATE)
+
+
 async def build_source(
     stream_url: str, volume: float, ffmpeg: Optional[str], start_at: float = 0.0,
     filter_name: str = FILTER_OFF,
@@ -880,8 +973,8 @@ async def build_source(
 
     if volume >= OPUS_PASSTHROUGH_THRESHOLD and not filter_chain(filter_name):
         try:
-            codec, bitrate = await discord.FFmpegOpusAudio.probe(
-                stream_url, method="fallback", executable=executable)
+            codec, bitrate = await asyncio.get_running_loop().run_in_executor(
+                None, probe_codec, stream_url, executable)
             return discord.FFmpegOpusAudio(
                 stream_url,
                 codec=codec,
@@ -890,6 +983,8 @@ async def build_source(
                 before_options=before,
                 options=f"{options} {FFMPEG_COPY_SEEK_OPTIONS}" if start_at > 0 else options,
             )
+        except asyncio.TimeoutError:
+            raise
         except Exception as e:  # boundary: not every probe failure is typed, and PCM still works
             log_failure("Opus probe failed, using PCM", e,
                         lookup_errors() + (discord.ClientException,), level=logging.WARNING, logger=log)
@@ -903,13 +998,74 @@ async def build_source(
     return discord.PCMVolumeTransformer(source, volume=volume)
 
 
-async def prepare_source(track: Track, volume: float, start_at: float = 0.0,
-                         filter_name: str = FILTER_OFF) -> discord.AudioSource:
+def _read_past_headers(source: discord.AudioSource) -> bytes:
+    while True:
+        frame = source.read()
+        if not frame.startswith(OPUS_HEADERS):
+            return frame
+
+
+def _put_back(source: discord.AudioSource, frame: bytes) -> None:
+    def read_again() -> bytes:
+        del source.read
+        return frame
+
+    source.read = read_again
+
+
+def _reached_the_end(source: discord.AudioSource) -> bool:
+    process = getattr(getattr(source, "original", source), "_process", None)
+    try:
+        return process is not None and process.wait(1) == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def _starts_with_sound(source: discord.AudioSource) -> bool:
+    frame = _read_past_headers(source)
+    if frame:
+        _put_back(source, frame)
+    elif _reached_the_end(source):
+        raise NothingLeftToPlay("there is no sound from that position on")
+    return bool(frame)
+
+
+async def _source_with_sound(track: Track, volume: float, start_at: float,
+                             filter_name: str) -> Optional[discord.AudioSource]:
     stream_url = await resolve_stream_url(track)
-    return await build_source(stream_url, volume, find_ffmpeg(), start_at, filter_name)
+    source = await build_source(stream_url, volume, find_ffmpeg(), start_at, filter_name)
+    sound = False
+    try:
+        sound = await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(
+            None, _starts_with_sound, source), FIRST_FRAME_TIMEOUT)
+    finally:
+        if not sound:
+            _discard(source)
+    return source if sound else None
 
 
-def _discard(source: discord.AudioSource) -> None:
+async def prepare_source(
+    track: Track, volume: float, start_at: float = 0.0, filter_name: str = FILTER_OFF,
+    wanted: Callable[[], bool] = lambda: True,
+) -> Optional[discord.AudioSource]:
+    for _ in range(1 if track.is_local else STREAM_LOOKUPS):
+        try:
+            source = await _source_with_sound(track, volume, start_at, filter_name)
+        except Exception:       # boundary: a failure only matters while the song is wanted
+            if wanted():
+                raise
+            return None
+        if source is not None:
+            return source
+        if not wanted():
+            return None
+        log.warning(f"FFmpeg got no sound for {track.title}")
+    raise ValueError("no sound came out of it")
+
+
+def _discard(source: Optional[discord.AudioSource]) -> None:
+    if source is None:
+        return
     try:
         source.cleanup()
     except Exception:       # boundary: releasing a source that never played is best effort
@@ -943,12 +1099,15 @@ async def play_track(
 ) -> bool:
     generation = player.generation
     filter_name = player.filter_name
-    source = await prepare_source(track, player.volume, start_at, filter_name)
-    if player.generation != generation:
+    source = await prepare_source(track, player.volume, start_at, filter_name,
+                                  lambda: player.generation == generation)
+    if source is None or player.generation != generation:
         _discard(source)
         log.info(f"Not starting {track.title}: playback was stopped while it loaded")
         return False
     _start(voice_client, player, track, source, on_finished, start_at, filter_name)
+    if start_at == 0:
+        player.times_cut_off = 0
     player.new_play()
     return True
 
@@ -966,17 +1125,23 @@ async def restart_at(
     if player.skip_requested:
         log.info(f"Not seeking {track.title}: it was already skipped")
         return False
-    source = await prepare_source(track, player.volume, position, filter_name)
+    source = await prepare_source(
+        track, player.volume, position, filter_name,
+        lambda: player.generation == generation and not player.skip_requested)
     if player.generation != generation:
         _discard(source)
         log.info(f"Not seeking {track.title}: playback was stopped while it loaded")
         return False
-    if player.skip_requested:
+    if source is None or player.skip_requested:
         _discard(source)
         log.info(f"Not seeking {track.title}: it was skipped while the new source loaded")
         return False
+    if not voice_client.is_connected():
+        _discard(source)
+        raise discord.ClientException("voice dropped while the new source loaded")
     voice_client.stop()
     _start(voice_client, player, track, source, on_finished, position, filter_name)
+    player.times_cut_off = 0
     if was_paused:
         voice_client.pause()
         player.mark_paused()

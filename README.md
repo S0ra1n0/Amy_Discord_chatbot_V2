@@ -24,6 +24,7 @@ Amy is an intelligent personal assistant bot that runs on your Discord server. S
 - Rate limiting — non-admin users are capped at 5 chat messages per hour, and 3 voice commands per minute
 - Amy only chats when spoken to — tag her (or her bot role), reply to one of her messages, or DM her; `@everyone` and messages tagging other people don't count, and a bare tag with no text is ignored
 - Amy only chats with people — Discord's own system messages (such as "X joined the server"), messages from other bots and messages with no text (sticker- or image-only) are ignored: no reply, no rate-limit charge
+- **A local web page** — manage Amy in the browser, or try her there without Discord (see [Managing Amy in the browser](#managing-amy-in-the-browser))
 - **Native slash commands** — Amy's commands appear in Discord's own autocomplete, with typed arguments Discord validates before they reach the bot
 
 ## Functions & Commands
@@ -71,7 +72,7 @@ Amy is an intelligent personal assistant bot that runs on your Discord server. S
 | `/loop [off\|track\|queue]` | Set repeat mode                                                        | In-channel (DJ if a role is set) |
 | `/autoplay [on\|off]` | Keep playing related songs when the queue ends (per server, remembered; no argument shows this server's setting) | In-channel (DJ if a role is set) |
 | `/filter [off\|bass boost\|nightcore\|slowed]` | Change how the music sounds (no argument shows it); see [Audio filters](#audio-filters) | In-channel (DJ if a role is set) |
-| `/volume [0-100]`        | Show or set playback volume                                               | Admin only |
+| `/volume [0-100]`        | Show or set playback volume; remembered per server, works before she joins | Admin only |
 | `/dj [show\|role\|clear\|votes] [role] [share]` | This server's DJ role and skip-vote share (`show` lists them and who is a DJ now); see [DJ role](#dj-role) | Admin only |
 
 "In-channel" means you are in Amy's voice channel. With a DJ role set, the shared-playback
@@ -559,11 +560,11 @@ reaches its end after 3:12 of real time, the progress bar and `Ends in` line fol
 
 Volume defaults to **100%**, and that's deliberate. At full volume Amy copies the opus stream from YouTube straight to Discord with no decoding or re-encoding — far less CPU, which is the main cause of stuttering.
 
-Setting volume **below 100%** forces her to decode audio to raw PCM so the level can be scaled. That works fine, but costs noticeably more CPU and is more likely to stutter on a busy machine. The change also applies from the **next track**, since a passthrough stream has no volume stage to adjust mid-song.
+Setting volume **below 100%** forces her to decode audio to raw PCM so the level can be scaled. That works fine, but costs noticeably more CPU and is more likely to stutter on a busy machine. Going below 100% during a song makes Amy load that song again at the same spot, since a passthrough stream has no volume stage to adjust.
 
 If you just want Amy quieter, prefer Discord's own per-user volume slider (right-click Amy → Volume). It's client-side, costs nothing, and is per-listener.
 
-**Amy disconnects on her own in two cases:** 60 seconds after the last person leaves her channel, and 5 minutes after the queue runs dry (with Autoplay on, a YouTube song that ends on its own is followed by a related one, so the 5 minutes start after a local file, a `/skip` of the last song, `/autoplay off`, or when YouTube offers nothing new). Either way the queue is cleared, so she never resumes stale music when re-summoned. She checks once more right before leaving, and stays if someone came back or a song was queued in the meantime.
+**Amy disconnects on her own in two cases:** 60 seconds after the last person leaves her channel, and 5 minutes after the queue runs dry (with Autoplay on, a YouTube song that ends on its own is followed by a related one, so the 5 minutes start after a local file, a `/skip` of the last song, `/autoplay off`, or when YouTube offers nothing new). Either way the queue is cleared, so she never resumes stale music when re-summoned. The exception: songs she kept because YouTube refused three in a row stay queued for the next `/join`. She checks once more right before leaving, and stays if someone came back or a song was queued in the meantime.
 
 > **A note on YouTube:** playback relies on `yt-dlp`. YouTube changes its internals regularly, so if `/play` suddenly stops finding tracks, update it — `pip install -U yt-dlp` — rather than assuming the bot broke. Be aware that streaming YouTube audio is contrary to YouTube's Terms of Service; that's the reason large public music bots have been shut down. Fine for a private personal bot, but worth knowing.
 
@@ -664,6 +665,7 @@ naming it, without printing either value.
 - `DB_PRUNE_DAYS` controls how many days of conversation history are kept before automatic pruning removes them. Defaults to `30` if not set.
 - `AMY_DB_PATH` is where Amy keeps conversation memory, settings and the saved music queue. Optional; defaults to `amy_memory.db` next to the bot. The test suite points this at a throwaway file for every run, so running the tests never reads or changes your real data.
 - `AMY_LOG_FILE` is Amy's log file, `amy.log` by default. Everything the console shows at INFO and above is also written there with a timestamp, and it rotates at about 1MB, keeping 5 old files (`amy.log.1` … `amy.log.5`), so a problem overnight leaves a trace after the console window has closed. The console's DEBUG lines — which include the text of every chat message — are deliberately **not** written to the file. Set it blank to turn the file off.
+- `DASHBOARD_PORT` turns on [Amy's web page](#managing-amy-in-the-browser) at that port, for example `8765`. Blank or `0`, the default, keeps it off.
 - `FFMPEG_PATH` is optional. Leave it blank to find FFmpeg on PATH; set it to the full path of `ffmpeg.exe` if PATH isn't picking it up (see Step 6).
 - `MUSIC_DIR` is optional and blank by default, which **disables local file playback**. Set it to a music folder to let `/play` read files from there. Only that folder is reachable.
 - `TTS`, `TTS_ENGINE`, `AMY_VOICE`, `TTS_SPEED`, `PIPER_VOICE`, `PIPER_LENGTH`, `PIPER_PITCH`, `PIPER_SOFT`, `TTS_THREADS`, `DUCK_LEVEL`, `VOICE_LEVEL` and the optional `ELEVENLABS_*` lines (`ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL`, `ELEVENLABS_FALLBACK`, `ELEVENLABS_STABILITY`, `ELEVENLABS_SIMILARITY`, `ELEVENLABS_SPEED`, and the Vietnamese voice's `ELEVENLABS_VI_VOICE_ID`, `ELEVENLABS_VI_API_KEY`, `ELEVENLABS_VI_MODEL`, `ELEVENLABS_VI_STABILITY`, `ELEVENLABS_VI_SIMILARITY`, `ELEVENLABS_VI_SPEED`) control Amy's voice in calls — off by default; see [Amy's voice (optional)](#amys-voice-optional).
@@ -828,6 +830,45 @@ How Amy decides a reply is Vietnamese: by letters that only Vietnamese uses - ơ
 
 **Licence.** ElevenLabs' Prohibited Use Policy does not allow using its output to train or tune any model, so this engine only plays the audio. The cache is for replay and nothing reads it for any other purpose; never put ElevenLabs audio into a voice-training or tuning dataset (this is information, not legal advice; check ElevenLabs' current terms for your plan, including whether commercial use is covered).
 
+## Managing Amy in the browser
+
+Set `DASHBOARD_PORT=8765` in `.env` and restart Amy. Her console then shows a line like
+`Dashboard: http://127.0.0.1:8765/#...`. Open that whole link on the same computer.
+
+The page shows whether Amy is online, how long she has been running, her voice channel, the song and
+its position, the queue, the chat model, the volume and recent warnings and errors. It can:
+
+- turn chat replies on or off (the same setting as `/toggle`)
+- turn music on or off. Off stops the song and clears the queue, and every music command answers that
+  music is off, until you turn it on again here. Both switches survive a restart
+- pick the chat model (as `/model` does) and set the volume
+- pause, resume, skip and stop
+
+**Anyone who can open the link on this computer can control Amy**, with the rights of the server's
+owner. Don't share it or a screenshot of the console. The part after `#` is a key that Amy makes anew
+at each start, so an old link or bookmark stops working when she restarts. Until then the full link is also in
+the browser's history. The page can't be reached
+from another computer, and there is no setting for that. It never shows chat messages, tokens or `.env` values.
+If the port is in use, Amy logs a warning and runs without the page.
+
+### Trying Amy without Discord
+
+```bash
+python tools/sandbox.py
+```
+
+This starts Amy's real code against a stand-in for Discord, prints a link to the same page (port
+8766, or `--port`), and adds a "Try Amy" area. There you can write to her, run any slash command, press the
+buttons under her messages, listen to what she sends to the call, and cause trouble on purpose: a short voice
+drop, a network cut, a refused stream, or a kill and restart. Close it with Ctrl+C.
+
+It uses a temporary database and log, which it deletes when it closes, no `.env` and no Discord token.
+Music needs FFmpeg and the internet, chat needs Ollama, and her voice needs the Piper files; whatever is
+missing simply doesn't work there. It uses the same Ollama as the live Amy, so `/model` in the sandbox can
+unload the model she is using. It never contacts Discord or ElevenLabs. It can't show how something looks in
+a Discord client, other members' permissions, or Discord's own limits. "Cut the network" cuts Discord, voice and new lookups, but
+a stream that FFmpeg already has open goes on loading.
+
 ## Project Structure
 
 ```
@@ -851,8 +892,11 @@ Amy_chatbot_V2/
 ├── mixer.py                # Mixes her voice over the music, lowering it while she talks
 ├── voicelines.py           # What she says out loud: spoken replies, music confirmations, "up next"
 ├── commands_help.py        # Help command text
+├── dashboard.py            # The local web page that manages Amy: the server and its access checks (optional)
+├── dashboard.html          # That page
 ├── tests/                  # Test suites (see tests/README.md)
 ├── tools/voicelab.py       # Compare voices and blends for AMY_VOICE, with pitch
+├── tools/sandbox.py        # Try Amy in the browser without Discord
 ├── requirements.txt        # Pinned Python dependencies
 ├── constraints.txt         # Pinned indirect dependencies (loaded by requirements.txt)
 ├── requirements-dev.txt    # + pyright, for running the checks
@@ -885,7 +929,7 @@ python tests/run_tests.py             # offline suites only (~27s)
 python tests/run_tests.py --all       # + network and live-Discord checks
 ```
 
-35 suites (26 offline, 8 network, 1 live) covering queue logic, speech text handling, voice mixing, spoken lines, voice permissions, embed limits, the `MUSIC_DIR` sandbox, database migrations,
+36 suites (27 offline, 8 network, 1 live) covering queue logic, speech text handling, voice mixing, spoken lines, voice permissions, embed limits, the `MUSIC_DIR` sandbox, database migrations,
 and a docs audit that fails if a command is missing from the help text or this README, or if the suite counts stated here drift from `tests/run_tests.py`.
 Line endings: the repo is LF everywhere (`.gitattributes`: `* text=auto eol=lf`), so commits carry no "LF will be replaced by CRLF" warnings; editors on Windows should keep LF.
 Offline suites need no network, no Discord token and no `.env` — they run on a fresh clone,
@@ -893,7 +937,7 @@ which is exactly what CI does: every push and pull request runs the offline suit
 `pyright` on Windows (`.github/workflows/checks.yml`). The network and live tiers stay local,
 since they need YouTube, Ollama and a real bot token. A suite whose dependency is missing — Ollama not running, say — is reported as **SKIPPED**, never as passed. See [tests/README.md](tests/README.md).
 
-`python tests/test_scenarios.py` (about 3 minutes) plays through what used to be a manual check in Discord: chat, `/play`, `/skip`, `/previous`, links, `/pause` with `/say`, a restart mid-song and voice drops. It runs Amy's real code with real YouTube, FFmpeg, Ollama and Piper against a stand-in for Discord, and listens to the audio she sends. It never contacts Discord or ElevenLabs.
+`python tests/test_scenarios.py` (about 3 minutes) plays through what used to be a manual check in Discord: chat, `/play`, `/skip`, `/previous`, links, `/pause` with `/say`, a restart mid-song, refused streams and voice drops. It runs Amy's real code with real YouTube, FFmpeg, Ollama and Piper against a stand-in for Discord, and listens to the audio she sends. It never contacts Discord or ElevenLabs.
 
 Changes go through a branch and a pull request, with a review and green CI before the owner
 merges. [CONTRIBUTING.md](CONTRIBUTING.md) has the branch, commit, PR and review rules and the
@@ -1028,9 +1072,13 @@ Discord audio must deliver a packet every 20ms, so stuttering is almost always t
 
 - **Check CPU load.** A machine already running near capacity will drop packets. Note that Ollama inference spikes CPU hard — if Amy stutters *while she's answering a chat message*, that's the cause. A smaller model, or not chatting during playback, fixes it.
 - **Keep volume at 100%.** Below that, Amy must decode and re-encode audio instead of passing it through, which costs meaningfully more CPU. Use Discord's per-user volume slider instead (right-click Amy → Volume).
-- **Network.** The stream reconnects automatically through brief drops (`-reconnect`, `-reconnect_on_network_error`), but a weak link to YouTube or Discord will still be audible. If Amy's connection to the voice channel drops, the song goes on where it was once she is back. If she can't get back within 2 minutes, she joins the channel again and goes on from there, or leaves if nobody is listening or nothing is queued. Time spent disconnected doesn't count towards the song's position. When she joins and Discord's voice server doesn't answer within 10 seconds, she tries once more before saying that she couldn't connect.
+- **Network.** The stream reconnects automatically through brief drops (`-reconnect`, `-reconnect_on_network_error`), but a weak link to YouTube or Discord will still be audible. If Amy's connection to the voice channel drops, the song goes on where it was once she is back. If the whole network drops, she waits for it and is back a few seconds after Discord is, with the same song and queue. A song whose stream broke off goes on from there, and songs that can't be loaded during an outage are not skipped. If she can't get back within 2 minutes after that, she joins the channel again and goes on from there, or leaves if nobody is listening or nothing is queued. Time spent disconnected doesn't count towards the song's position. When she joins and Discord's voice server doesn't answer within 10 seconds, she tries once more before saying that she couldn't connect.
 
 Long queues are not a factor — stream URLs are resolved one track at a time, immediately before playing, so they can't expire while waiting.
+
+**Amy says "I couldn't play ..., so I skipped it":**
+
+YouTube refuses some streams at random. Amy looks such a song up again before it starts, up to 4 times in all, so usually you only notice a slightly longer wait. If none of them gives any sound, or the lookup itself fails, she names the song in the channel and goes on with the queue. If three songs in a row fail for the same reason, she stops trying and keeps the rest of the queue: use `/join` in a few minutes to go on, or `/play` another song, which plays after them. If nobody does, she leaves after 5 minutes as usual and still keeps those songs for the next `/join`. `amy.log` has the reason. If it says "Sign in to confirm you're not a bot", YouTube is limiting your address for a while: wait before trying more songs.
 
 **Amy leaves voice on her own / never leaves:**
 
@@ -1066,7 +1114,7 @@ Long queues are not a factor — stream URLs are resolved one track at a time, i
 - Music requires **FFmpeg**; YouTube/SoundCloud sources additionally require **yt-dlp** (both covered in setup)
 - Stream URLs are resolved one track at a time, immediately before playing — YouTube links expire after a few hours, so resolving a long queue up front would leave later tracks pointing at dead links
 - At 100% volume audio is passed through as opus with no transcoding; below 100% it decodes to PCM so `PCMVolumeTransformer` can scale it, which costs more CPU
-- `/volume` below 100% takes effect from the next track, since a passthrough stream has no volume stage to adjust mid-song
+- `/volume` takes effect on the playing song. Turning a 100% song down restarts its stream at the same spot, since a passthrough stream has no volume stage; every later change is instant. The level is saved per server, so you can set it before Amy joins and it survives a restart
 - Adjust `IDLE_DISCONNECT_DELAY`, `MAX_QUEUE_SIZE`, `MAX_PLAYLIST_TRACKS`, `QUEUE_PAGE_SIZE`, or `DEFAULT_VOLUME` in `music.py` to tune playback behaviour
 - Playlists are fetched with yt-dlp's `extract_flat`, so a 50-track playlist costs one request rather than fifty; each track's stream URL is still resolved individually just before it plays
 

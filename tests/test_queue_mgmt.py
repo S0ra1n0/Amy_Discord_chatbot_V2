@@ -105,6 +105,13 @@ check("youtu.be/VIDEO?list=PL is a single video",
        music.is_playlist_url("https://youtu.be/dQw4w9WgXcQ?list=PLabc") is False)
 check("youtu.be/VIDEO is a single video",
        music.is_playlist_url("https://youtu.be/dQw4w9WgXcQ") is False)
+for kind in ("shorts", "live"):
+    link = "https://www.youtube.com/%s/dQw4w9WgXcQ?list=PLabc" % kind
+    check("youtube.com/%s/VIDEO?list=PL is a single video" % kind, music.is_playlist_url(link) is False)
+    check("...and the lookup drops the list, or yt-dlp plays the list's first song",
+          music.lookup_text(link) == "https://www.youtube.com/%s/dQw4w9WgXcQ" % kind, music.lookup_text(link))
+check("a watch link keeps its video id", music.lookup_text("https://WWW.youtube.com/watch?v=abc&list=PLabc")
+      == "https://www.youtube.com/watch?v=abc&list=PLabc")
 check("youtube.com/playlist?list= is still a playlist",
        music.is_playlist_url("https://www.youtube.com/playlist?list=PLabc") is True)
 check("music.youtube.com playlist still detected",
@@ -159,6 +166,9 @@ check("the last track finishing is recorded too (so /previous works once the que
 
 print()
 print("=== step_back ===")
+_half = music.Track(title="half", query="half", resume_at=30.0)
+music.step_back(None, deque([_half]), deque([_half]))
+check("the previous song starts from its beginning, even if it waited to go on", _half.resume_at == 0.0, _half.resume_at)
 h, q = deque([A, B]), deque([D])
 prev = music.step_back(C, q, h)
 check("goes to the most recent track", prev is B)

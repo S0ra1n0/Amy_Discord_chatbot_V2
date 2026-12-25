@@ -205,4 +205,15 @@ check("...and its cut leaves no lone backslash (clipped, then escaped)",
 q = music.render_queue(T(who=NAME), deque([T(who=NAME)]), LoopMode.OFF)
 check("/queue: requester names escaped (now playing and queued)", q.count(ESC_NAME) == 2 and NAME not in q, q)
 
+long_links = [NS(title="r%d" % i, url="https://example.com/" + "a" * 900 + "/end", snippet="s")
+              for i in range(6)]
+desc = ui.search_web_embed("q", long_links).description
+check("a web search too long for one message is cut between lines, never inside a link",
+      len(desc) <= ui.MAX_EMBED_DESC and desc.count("https://") == desc.count("/end)") == 4 and desc.endswith("\n\u2026"),
+      (len(desc), desc.count("https://"), desc.count("/end)")))
+desc = ui.queue_embed(T(title="cur"), deque([T(title="t" * 600 + "END") for _ in range(10)]), LoopMode.OFF).description
+check("a queue page too long for one message shows whole entries only",
+      len(desc) <= ui.MAX_EMBED_DESC and desc.count("ttt") and desc.count("END") == desc.count(".` "), len(desc))
+check("one huge line is still cut to the limit", len(ui._clip_lines("x" * 9000, 100)) == 100)
+
 finish("ALL UI TESTS PASSED")

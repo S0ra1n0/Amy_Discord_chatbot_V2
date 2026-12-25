@@ -8,11 +8,14 @@ touch (`guild`, `user`, `channel_id`, `followup`), which keeps the command tests
 import asyncio
 import importlib.util
 import os
+import socket
+import subprocess
 import sys
 import tempfile
 from collections import deque
 from contextlib import contextmanager
 
+import aiohttp
 import discord
 import dotenv
 
@@ -84,6 +87,12 @@ def load_bot(use_dotenv=False, real_voice=False):
     sys.modules["amy"] = amy
     spec.loader.exec_module(amy)
     assert_isolated_db(amy)
+
+    async def discord_answers():
+        return True
+
+    discord_answers.real = amy.voice.discord_answers
+    amy.voice.discord_answers = discord_answers
     if real_voice:
         return amy
 
@@ -254,8 +263,50 @@ class VoiceGateway:
     def __init__(self, state):
         self.state, self.seen, self.answering = state, [], asyncio.Event()
         self.answering.set()
+        self.up, self.refused = True, []
+        self.network, self.vanished = True, []
+
+    async def answers(self):
+        return self.network
+
+    def goes_silent(self):
+        self.network = False
+
+    def goes_down(self, *voice_clients):
+        self.up = self.network = False
+        self.state.dispatch("disconnect")
+        for client in voice_clients:
+            client.ws.drop(1006)
+
+    def comes_back(self):
+        self.up = self.network = True
+        self.state.dispatch("resumed")
+
+    async def starts_a_new_session(self, listeners=(99,), gap=0.3):
+        guild_ids = list(self.state._guilds)
+        self.up = self.network = True
+        self.state._voice_clients.clear()
+        self.state._guilds.clear()
+        self.seen.append(None)
+        self.state.dispatch("connect")
+        await asyncio.sleep(gap / 3)
+        for guild_id in guild_ids:
+            self.state._add_guild(real_guild(self.state, guild_id=guild_id))
+            for user_id in listeners:
+                self.moves(user_id, guild_id + 279, guild_id)
+        await asyncio.sleep(gap)
+        self.state.dispatch("ready")
 
     async def voice_state(self, guild_id, channel_id, self_mute=False, self_deaf=False):
+        if not self.up:
+            self.refused.append(channel_id)
+            raise aiohttp.ClientConnectionResetError("Cannot write to closing transport")
+        if not self.network:
+            self.vanished.append(channel_id)
+            return
+        if guild_id != 500:
+            asyncio.get_running_loop().call_soon(self.answer, channel_id, guild_id)
+            return
         if channel_id is not None:
             await self.answering.wait()
         asyncio.get_running_loop().call_soon(self.tell, channel_id)
@@ -263,15 +314,19 @@ class VoiceGateway:
     def tell(self, channel_id):
         if channel_id is None and self.seen[-1:] == [None]:
             return
+        already_there = self.seen[-1:] == [channel_id]
         self.seen.append(channel_id)
-        self.moves(1, channel_id)
-        if channel_id is not None:
-            self.state.parse_voice_server_update(
-                {"guild_id": "500", "token": "t", "endpoint": "voice.test"})
+        self.answer(channel_id, 500, not already_there)
 
-    def moves(self, user_id, channel_id):
+    def answer(self, channel_id, guild_id, new_server=True):
+        self.moves(1, channel_id, guild_id)
+        if channel_id is not None and new_server:
+            self.state.parse_voice_server_update(
+                {"guild_id": str(guild_id), "token": "t", "endpoint": "voice.test"})
+
+    def moves(self, user_id, channel_id, guild_id=500):
         self.state.parse_voice_state_update({
-            "guild_id": "500", "user_id": str(user_id), "session_id": "s", "suppress": False,
+            "guild_id": str(guild_id), "user_id": str(user_id), "session_id": "s", "suppress": False,
             "channel_id": channel_id and str(channel_id), "deaf": False, "mute": False,
             "self_deaf": True, "self_mute": False, "self_video": False,
             "request_to_speak_timestamp": None})
@@ -282,18 +337,20 @@ class NoDelay:
         return 0
 
 
-def real_guild(state, owner_id=42, permissions=0):
+def real_guild(state, owner_id=42, permissions=0, guild_id=500):
     def member(user_id, name, bot):
         return {"user": {"id": user_id, "username": name, "discriminator": "0", "avatar": None,
                          "bot": bot},
                 "roles": [], "joined_at": "2026-01-01T00:00:00+00:00", "deaf": False,
                 "mute": False, "flags": 0}
     return discord.Guild(state=state, data={
-        "id": "500", "name": "Server", "owner_id": str(owner_id), "member_count": 2,
-        "roles": [{"id": "500", "name": "@everyone", "permissions": str(permissions), "position": 0,
+        "id": str(guild_id), "name": "Server", "owner_id": str(owner_id), "member_count": 2,
+        "roles": [{"id": str(guild_id), "name": "@everyone", "permissions": str(permissions), "position": 0,
                    "color": 0, "colors": {"primary_color": 0}, "hoist": False,
                    "managed": False, "mentionable": False, "flags": 0}],
-        "channels": [{"id": "779", "type": 2, "name": "Made", "position": 0, "bitrate": 64000,
+        "channels": [{"id": str(guild_id + 279), "type": 2, "name": "Made", "position": 0, "bitrate": 64000,
+                      "user_limit": 0, "permission_overwrites": []},
+                     {"id": "780", "type": 2, "name": "Other", "position": 1, "bitrate": 64000,
                       "user_limit": 0, "permission_overwrites": []},
                      {"id": "77", "type": 0, "name": "chat", "position": 0,
                       "permission_overwrites": []}],
@@ -310,10 +367,17 @@ def gateway_bot(amy, **guild_options):
     state._get_websocket = lambda guild_id: gateway
     guild = real_guild(state, **guild_options)
     state._add_guild(guild)
+    real_ready, real_answers = bot.on_ready, amy.voice.discord_answers
+
+    async def is_ready():
+        amy.voice.gateway.back()
+
+    bot.on_ready, amy.voice.discord_answers = is_ready, gateway.answers
     try:
         yield guild, gateway
     finally:
-        state._remove_guild(guild)
+        state._guilds.clear()
+        bot.on_ready, amy.voice.discord_answers = real_ready, real_answers
         bot.loop, state.loop, state.user, state._get_websocket = real
 
 
@@ -328,6 +392,72 @@ async def fake_voice_socket(connection, **options):
             await asyncio.sleep(60)
         raise problem
     return VoiceSocket(connection)
+
+
+FORBIDDEN = ("elevenlabs", "discord")
+hosts, processes = [], []
+_getaddrinfo, _Popen = socket.getaddrinfo, subprocess.Popen
+
+
+class TrackedPopen(_Popen):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        processes.append(self)
+
+
+def guarded_getaddrinfo(host, *args, **kwargs):
+    name = (host.decode() if isinstance(host, bytes) else str(host)).lower()
+    hosts.append(name)
+    if any(word in name for word in FORBIDDEN):
+        raise OSError("this suite never contacts " + name)
+    return _getaddrinfo(host, *args, **kwargs)
+
+
+def forbidden_lookups():
+    return [name for name in hosts if any(word in name for word in FORBIDDEN)]
+
+
+def fake_discord(capture_packet, post_card):
+    socket.getaddrinfo, subprocess.Popen = guarded_getaddrinfo, TrackedPopen
+    discord.voice_state.ExponentialBackoff = NoDelay
+    discord.voice_state.DiscordVoiceWebSocket.from_connection_state = fake_voice_socket
+    discord.VoiceClient._get_voice_packet = capture_packet
+    discord.TextChannel.send = post_card
+
+
+def main_checkout():
+    common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            cwd=PROJ, capture_output=True, text=True).stdout.strip()
+    return os.path.dirname(common) if common else PROJ
+
+
+def piper_voice():
+    import speech
+    beside_main = os.path.join(main_checkout(), os.path.relpath(speech.PIPER_MODEL, PROJ))
+    for path in (os.getenv("PIPER_VOICE"), speech.PIPER_MODEL, beside_main):
+        if path and speech.piper_install_problem(path) is None:
+            return path
+    return None
+
+
+def chat_model():
+    import ollama
+    try:
+        loaded = [m.model for m in ollama.ps().models]
+        installed = [m.model for m in ollama.list().models]
+    except (ConnectionError, OSError, ollama.ResponseError):
+        return None, False
+    wanted = os.getenv("OLLAMA_MODEL") or "qwen3.5:2b"
+    if loaded:
+        return loaded[0], True
+    return (wanted if wanted in installed else next(iter(installed), None)), False
+
+
+def set_environment(**settings):
+    for name in list(os.environ):
+        if name.startswith("ELEVENLABS_") or name in ("GUILD_ID", "MUSIC_DIR", "WEB_SEARCH"):
+            del os.environ[name]
+    os.environ.update(DISCORD_TOKEN="dummy-not-a-real-token", TTS_ENGINE="piper", **settings)
 
 
 class SentMessage:

@@ -937,7 +937,7 @@ class _Src:
 
 
 def _prepare_then(action):
-    async def _prep(track, volume, start_at=0.0, filter_name="off"):
+    async def _prep(track, volume, start_at=0.0, filter_name="off", wanted=None):
         r = action()
         if inspect.isawaitable(r):
             await r
@@ -1082,7 +1082,7 @@ song = make_track(amy, "Loopy")
 _real_prepare = amy.music.prepare_source
 
 
-async def _fake_prepare(track, volume, start_at=0.0, filter_name="off"):
+async def _fake_prepare(track, volume, start_at=0.0, filter_name="off", wanted=None):
     return object()
 
 
@@ -1225,7 +1225,7 @@ finally:
     amy.voice.leave_voice = _real_leave
 src_evt = inspect.getsource(amy.on_voice_state_update)
 check("the re-check comes before the empty-channel grace period",
-      0 < src_evt.index("recheck_skip_vote") < src_evt.index("leave_once_empty"))
+      0 < src_evt.index("recheck_skip_vote") < src_evt.index("leave_if_empty"))
 
 print()
 print("=== /dj wording ===")

@@ -226,7 +226,7 @@ amy.announce = lambda guild, event, title=None, **kw: said.append((event, title)
 
 
 def run(gid, *, last="yt", humans=1, enabled=True, mix_result=(), history=(), setup_fn=None,
-        queue=(), ran_for=60.0):
+        queue=(), ran_for=199.0):
     """One natural end of a song with an empty queue; returns the player."""
     global mix
     ch = RealVoiceChannel(10, "Chung", [Member(i, None, name="u%d" % i) for i in range(humans)])
@@ -352,7 +352,7 @@ try:
         amy.music_manager.cleanup(gid)
         p = amy.music_manager.player_for(gid)
         p.current = yt(1)
-        p.started_at = time.monotonic() - 60.0
+        p.started_at = time.monotonic() - 199.0
         mix = list(mix_result)
         amy.db.set_guild_bool(gid, amy.config.AUTOPLAY_KEY, True)
         amy.db.set_guild_bool(gid, amy.config.UP_NEXT_KEY, True)

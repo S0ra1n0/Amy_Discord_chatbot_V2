@@ -41,6 +41,7 @@ AUTOPLAY_KEY = "autoplay"
 UP_NEXT_KEY = "up_next"
 DJ_ROLE_KEY = "dj_role"
 VOTE_SHARE_KEY = "vote_share"
+VOLUME_KEY = "volume"
 
 VOTE_SHARES = ("half", "majority", "two-thirds")
 DEFAULT_VOTE_SHARE = "half"
@@ -49,6 +50,13 @@ DEFAULT_VOTE_SHARE = "half"
 def parse_vote_share(raw: Optional[str]) -> str:
     word = (raw or "").strip().lower()
     return word if word in VOTE_SHARES else DEFAULT_VOTE_SHARE
+
+
+def parse_volume(raw: Optional[str]) -> Optional[float]:
+    text = (raw or "").strip()
+    if not text.isascii() or not text.isdigit() or int(text) > 100:
+        return None
+    return int(text) / 100
 
 
 def parse_role_id(raw: Optional[str]) -> Optional[int]:

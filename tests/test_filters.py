@@ -65,10 +65,6 @@ class FakeOpus(discord.AudioSource):
     def __init__(self, source, **kw):
         calls.append(("opus", kw))
 
-    @classmethod
-    async def probe(cls, source, **kw):
-        return "opus", 128
-
     def is_opus(self):
         return True
 
@@ -77,6 +73,7 @@ class FakeOpus(discord.AudioSource):
 
 
 _real_pcm, _real_opus = discord.FFmpegPCMAudio, discord.FFmpegOpusAudio
+_real_probe, music.probe_codec = music.probe_codec, lambda source, executable: ("opus", 128)
 discord.FFmpegPCMAudio, discord.FFmpegOpusAudio = FakePCM, FakeOpus   # type: ignore[misc,assignment]
 try:
     src = asyncio.run(music.build_source("https://x/y", 1.0, "ffmpeg", 0.0))
@@ -99,6 +96,7 @@ try:
     check("a local file is filtered too", calls[-1][0] == "pcm" and "asetrate=38400" in calls[-1][1]["options"], calls[-1])
 finally:
     discord.FFmpegPCMAudio, discord.FFmpegOpusAudio = _real_pcm, _real_opus   # type: ignore[misc]
+    music.probe_codec = _real_probe
 
 # ---- time maths ----------------------------------------------------------------------------
 print()
@@ -142,12 +140,15 @@ print("-- starting a source sets the clock rate of the filter it was built with 
 
 class _Src(discord.AudioSource):
     def read(self):
-        return b""
+        return b"sound"
 
 
 class _VC:
     def __init__(self):
         self.source = None
+
+    def is_connected(self):
+        return True
 
     def play(self, source, after=None):
         self.source = source
@@ -306,6 +307,18 @@ try:
     _p.now_playing_msg = _msg
     asyncio.run(amy.refresh_now_playing(_ctx_it.guild))
     _card_ok(_msg.embed, "refresh_now_playing (edit in place)")
+
+    async def _unreachable(*_args, **_kwargs):
+        raise OSError("Cannot connect to host discord.com:443")
+
+    _msg.edit = _unreachable
+    asyncio.run(amy.refresh_now_playing(_ctx_it.guild))
+    check("a card that can't be updated without a network is kept for later",
+          amy.music_manager.player_for(_ctx_it.guild.id).now_playing_msg is _msg)
+    _real_send, _chan.send = _chan.send, _unreachable
+    amy.music_manager.player_for(_ctx_it.guild.id).now_playing_msg = None
+    asyncio.run(amy.refresh_now_playing(_ctx_it.guild))
+    _chan.send = _real_send
 
     _it_btn = Interaction(Member(USER, CH, name="userA"), _ctx_it.guild)
     _ctx_it.guild.voice_client._paused = True              # paused, so the button resumes

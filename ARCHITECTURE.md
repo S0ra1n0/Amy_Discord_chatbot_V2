@@ -30,6 +30,7 @@ one guards against.
 | `elevenlabs_tts.py` | The optional ElevenLabs engine: settings parsing, the request and error classification, the replay cache (`AudioCache`) and `ElevenLabsEngine` with its fallback and cool-downs. Playback only. An HTTPS POST per line, plus one GET of the voice's saved settings at load (only when a setting is chosen), with the standard library, no SDK | speech, config, logs |
 | `database.py` | SQLite: history, bot-wide and per-server settings (with a cached flag lookup), voice channels, queue snapshots, schema migrations | sqlite3 |
 | `commands_help.py` | `/help` text | — |
+| `dashboard.py` | The local web page's server: `start`, `build_app`, who is let in (`refusal`), the response headers, `RecentProblems`. Knows nothing about Amy; the bot passes in what can be read and done. The page is `dashboard.html` | aiohttp, logs |
 
 **New logic goes in a module as a pure helper**, then gets wired into `Amy_chatbot_V2.py`.
 That's why the offline suites can cover queue logic, permissions and model decisions with no
@@ -347,10 +348,15 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   isn't read (it doesn't move on, and its clock stays paused), only speech plays, then
   the Mixer calls `on_hold_done` from the audio thread and the bot pauses again. Until
   then the Mixer sends silence, never an empty read. Resuming during a hold
-  (`music.resume_music`) drops the hold, and she carries on over the music.
+  (`music.resume_music`) drops the hold, and she carries on over the music. A hold starts with
+  `Mixer.hold()`, which also forgets that the last hold's end was reported; setting the flag alone
+  left her sending silence when `/shush` emptied the speech before its first frame.
 - **Synthesis never runs inside an interaction's 3-second window.** `start_saying`
   validates and returns; `_speak_sentences` runs in the background via `music.spawn`.
-- **`/volume` reaches the volume stage through the Mixer** (`mixer.music_source`).
+- **`/volume` reaches the volume stage through the Mixer** (`mixer.music_source`). A passthrough
+  song has no volume stage, so `music_volume` rebuilds it in place with `_restart_playing`, like
+  `/filter`; it decides under the player lock, because a song may still be loading at the old level,
+  and after `voice.reconnect_settled`, because a song goes on by itself after a voice drop.
 - **What Amy says lives in `voicelines.py`, pure.** Confirmations are plain text with
   several phrasings, never a model call (instant). Every phrasing of every event is checked
   by `test_voicelines.py` to format cleanly into speakable English. There are several so that a
@@ -543,8 +549,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   prompt processing. About 30 is the practical ceiling before the window squeezes the reply; past
   about 35 the oldest turns fall out silently. `get_messages` returns oldest first (with a limit,
   the newest rows, reversed), because the model reads the conversation in order.
-- When the Ollama stream fails, `chat_streaming` deletes the question it stored, by the row id
-  `store_message` returned, so the unanswered question isn't replayed later. Never "the channel's
+- When a reply ends without an answer, for any reason (Ollama, an exception, a cancelled task),
+  `chat_streaming` deletes the question it stored, by the row id
+  `store_message` returned, so the unanswered question isn't replayed later. It stores the answer
+  only while that row still exists, so `/forget` during a reply leaves nothing behind. Never "the channel's
   newest row": replies in one channel can overlap, and that row may be someone else's.
 - `/toggle` and `/model` persist in the `settings` table. They used to reset on restart.
   `get_bool_setting` parses a stored flag with `config.parse_bool`, as for `.env`, so an
@@ -552,7 +560,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **Per-server vs bot-wide.** Per server (table `guild_settings(guild_id, key, value)`, keys in
   `config.AUTOPLAY_KEY` / `UP_NEXT_KEY`): `/autoplay` and `/voice up_next`. Bot-wide (table
   `settings`): `bot_enabled` (`/toggle`), `voice_enabled` (`/voice on|off`), `model` and
-  `think_mode:<model>` (`/model`). The rule is `config.resolve_bool(server value, bot-wide value,
+  `think_mode:<model>` (`/model`), `music_enabled` (the dashboard). The rule is `config.resolve_bool(server value, bot-wide value,
   code default)`: a server's own value, else the old bot-wide row (never copied or deleted; it is
   the default a server inherits), else the code default; a stored value that isn't a recognised
   word counts as unset. The bot reads it with `autoplay_on(guild_id)` / `up_next_on(guild_id)`
@@ -563,6 +571,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   flag cache doesn't hold, so `vote_share` and `saved_dj_role` read SQLite directly: once per
   control click, never per track advance. The role is stored by id; `dj_role_id` treats an id
   the guild no longer has (or junk) as unset, so a deleted role can never lock anyone out.
+  `config.VOLUME_KEY` holds `/volume` in percent: `MusicManager` gives it to every new player, and
+  it beats the level in a queue snapshot, which can be 20 seconds older.
 
 ## Database
 
@@ -660,8 +670,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   source) if it changed. **Every deliberate stop goes through `GuildPlayer.stop_all()`**,
   which bumps it. Never clear the queue by hand. When an abandoned start leaves nothing
   playing, `advance_playback` calls `finish_playback` itself, since no after-callback will.
-- **`player.resume_position` is one-shot**, consumed by the next `advance_playback` like
-  `skip_requested`. Otherwise a later track would also start partway through.
+- **Where a song goes on from belongs to the song** (`Track.resume_at`), not to the player: after
+  `/clearqueue`, `/remove` or `/shuffle` another song may be next, and it must start at its beginning.
+  `play_attempts` takes it off the song when it starts. A snapshot taken while the queue still waits
+  saves the first song's.
 - **History for `/previous` is recorded in one place**, `music.advance_with_history`: a track
   goes on `player.history` only when playback moves past it (not when TRACK loop replays it),
   and `stop_all` adds what was playing (unless it's already the newest entry: while the
@@ -693,7 +705,40 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   stream URL only when it plays. `resolve_metadata` keeps yt-dlp's `webpage_url` when there is one, so
   that later lookup gets the video a search term picked. Never resolve a whole queue up front. Playlists, `/search` and
   autoplay's Mix use yt-dlp's flat extraction, which does not resolve each video.
-- **A `watch` or `youtu.be` share link queues one video, even with a playlist id in it.**
+- **A song starts only once FFmpeg has given its first frame of sound** (`music.prepare_source`).
+  YouTube refuses 12-25% of the stream URLs yt-dlp returns (HTTP 403, at random; the same URL stays
+  refused, a new lookup usually works). FFmpeg then exits without a frame, which looks exactly like a
+  song that ended. So the first frame is read before the old source is touched, and without one the
+  song is looked up again, up to `STREAM_LOOKUPS` times. Every start goes through here: new song,
+  seek, filter, restore, rejoin. Opus headers don't count as sound; the frame that was read is
+  played first. A small ranged request can't tell instead: a refused URL answers it with 206
+  (measured), and only a request for 1 MiB or more, or an open-ended one like FFmpeg's, gets the 403.
+  Only a refused stream is looked up again, never a failed lookup: YouTube answers many lookups in a
+  short time with "confirm you're not a bot". FFmpeg exiting with 0 and no frame means the start is
+  past the end of the song, which another lookup can't change.
+- **A stream that hangs is given up after `FIRST_FRAME_TIMEOUT` (10 s), not looked up again.** At full
+  volume the codec probe comes first and has the same limit; only a stream that answers the probe and
+  then hangs takes both. The player lock is held meanwhile. The probe is ours (`probe_codec`):
+  discord.py's logs a timeout with the stream URL, which contains the owner's IP address, and leaves
+  its FFmpeg running.
+- **`/stop` ends the lookups** after the one in progress, and nothing is said (`wanted`).
+- **A song that can't play is skipped, and the channel is told which one** (`tell_unplayable`). It
+  never became `current`, so it is not in the history, autoplay doesn't follow it and a loop drops it.
+  Autoplay's own picks are skipped without a message: nobody asked for them. A command says "now
+  playing" only if its song is `current` after the advance.
+- **Failures in a row share one message, and three for the same reason stop the attempts**
+  (`FailedSongs`, `FAILURES_IN_A_ROW`; the video id in yt-dlp's reason is ignored). YouTube is then
+  most likely refusing Amy, and going on would use up the queue. The queue is kept from the third song
+  on, and `/join` (also when she is already there) or `/play` goes on with it. The first two stay
+  skipped: three private videos put back would stop her at the same place for ever. A song that
+  starts, a stop or a queue that runs out begins a new count. The message names the songs (the last
+  `FAILED_TITLES_SHOWN`), and a run that goes on in another text channel gets a new message there.
+- **Telling the channel never holds up the queue**: it runs on its own, and Discord may be unreachable
+  for the same reason the song is.
+- **A lookup that finds nothing raises yt-dlp's reason.** `ignoreerrors` (which lets a list skip its
+  broken entries) swallows it, so `_YtdlErrors` keeps the last one: one line, addresses removed.
+- **A `watch`, `youtu.be`, `shorts` or `live` link queues one video, even with a playlist id in it.**
+  For `shorts` and `live`, `lookup_text` also drops the list: yt-dlp would play its first song instead.
   `music.is_playlist_url` is False for `watch?v=...&list=...` and `youtu.be/ID?list=...`, so
   pasting one doesn't queue the whole list.
 - **At 100% volume Opus passes straight through**; below that it must be decoded to PCM,
@@ -742,7 +787,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - It only resumes when people are in the channel. Otherwise the queue, and its position, waits
   for `/join` (`start_waiting_queue`) or `/play`, which reports the real queue position
   (`music.starts_immediately`). Every leave path goes through `cleanup_guild_music`, which
-  clears the snapshot too.
+  clears the snapshot too, except an idle leave with a queue kept after failures (see "The idle
+  timer").
 
 ## Voice
 
@@ -775,6 +821,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `player.request_pending()` from the "Searching" message on; `idle_disconnect` then starts a
   fresh timer instead of leaving, so a failed lookup still ends in an idle leave. The
   empty-channel timer does not wait: nobody is there to listen.
+- **The idle timer leaves a queue that was already waiting when it started**: only songs kept after
+  failures are, and nobody asked for them in 5 minutes. She keeps them for the next `/join` or
+  `/play` and saves them without a voice channel, so a restart doesn't bring her back. A song added
+  since the timer started still makes her stay.
 - **The two timers that make Amy leave decide under the voice lock**, not before waiting for it:
   `idle_disconnect` (nothing playing, queued or being said) and the empty-channel timer in
   `on_voice_state_update` (same channel, still nobody in it).
@@ -789,10 +839,58 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   song goes on where it was. `advance_playback` waits for a reconnect too
   (`voice.reconnect_settled`), before it takes the player lock: a `/skip` meanwhile must not reach
   its "not connected" reset, which empties the queue. A song still loading when voice drops goes
-  back to the front of the queue. Not covered: when discord.py itself drops the client (a kick, or
-  a resume that fails after close code 4015), the queue is still emptied.
+  back to the front of the queue. A kick still empties the queue.
+- **A network drop closes the main gateway too, and voice waits for it.** discord.py asks for voice
+  through the gateway; when that socket is closed, sending raises aiohttp's
+  `ClientConnectionResetError`, and any error but a timeout ends discord.py's retries for good. So
+  `AmyVoiceConnection._connect` runs those retries itself: it waits while `voice.gateway` is down
+  (`on_disconnect` until `on_resumed` or `on_ready`), then leaves and joins again, every
+  `RECONNECT_DELAY` until it works. The client, its player thread and the song stay the same.
+  - The two connections notice a drop in any order. Until the gateway does, what is sent through it
+    vanishes, so a try that is waiting for an answer ends when the gateway is lost
+    (`stop_waiting_for_an_answer`) instead of after 30 s.
+  - It always leaves first, because Discord may still have her in the channel and then sends no new
+    voice server. discord.py expects that leave to be confirmed; if she was already out, no
+    confirmation comes and it would take the next kick for it, so the flag is cleared once she is in.
+  - Close code 4015 gets the same treatment. discord.py's own resume waits for a state it can't
+    reach while it still counts as connected, then drops the client.
+  - Close code 4014 means a kick, a move or a dropped gateway session. If the gateway is down, is lost
+    meanwhile or came back with a new session, it is answered like any other drop
+    (`_potential_reconnect`), after `RECONNECT_DELAY`: a kick is reported within that time and ends the
+    retries. Otherwise discord.py handles it.
+  - After a long outage Discord starts a new session and discord.py forgets every voice client.
+    `voice.gateway` remembers them and `register_again` puts them back once the servers are known
+    (`on_ready`) and before every try. Until then "no voice client" means "still reconnecting"
+    (`voice.reconnect_settled`), not "left".
+  - A client that was replaced by a newer one (`is_replaced`) gives up, and neither its leave nor its
+    cleanup reaches Discord or discord.py's list: both work per server and would hit the new one.
+  - A kick stops the retries and an admin's move changes the channel they join. Discord reports both
+    before `on_resumed`. If Discord itself drops her from the channel in a long outage, that looks
+    like a kick.
+  - Two kicks can't be told from something else, and she comes back: one that is reported while her
+    own leave is unanswered (it may be the answer), and one during an outage that ends in a new
+    session (Discord doesn't report it at all). A kick after she is back is always respected.
+  - Everyone may have left meanwhile, without an event after a new session. So she checks for an
+    empty channel once she is back (`on_voice_returned`).
+- **A song that ends well before its known length was cut off, not finished** (`was_cut_off`): the
+  stream can end before, during or after a drop, or with no drop at all, so only the length decides.
+  The rest is played (`play_rest_of_current`). It needs `CUT_OFF_PROGRESS` seconds of play first, so a
+  stream that dies at once can't loop, and it ignores the last `CUT_OFF_MARGIN` seconds. If FFmpeg finds nothing
+  from there on (`NothingLeftToPlay`, a preview for example), the song was over and the next one starts. An HLS
+  stream starts over instead of saying so, so one song goes on at most `CUT_OFF_LIMIT` times; a new
+  song, `/seek`, `/replay` and `/filter` begin a new count.
+- **A song that can't be loaded while Discord can't be reached is not at fault.** It goes back to the
+  front of the queue and starts once Discord answers (`advance_once_online`), so an outage uses up no
+  songs and doesn't count as failures in a row. `voice.is_online` asks the gateway state first and
+  then opens a connection to discord.com, because the gateway can take a minute to notice. Autoplay
+  repeats a lookup that failed that way.
+- **A seek or filter whose source is ready while voice is down changes nothing** (`restart_at`):
+  stopping the old source then would lose the song, because the new one can't start.
+- **`/leave` works during a drop**, and a queue saved during one names the channel (both use
+  `joined_channel`). No snapshot is taken while she joins or leaves: she has no channel then.
 - **Voice still down after `voice.RECONNECT_LIMIT` seconds is given up** (`voice_watch_task`, then
-  `replace_lost_voice`). discord.py may never finish and never drops the client, and until then
+  `replace_lost_voice`), or at once when discord.py's runner has ended. The limit counts from when the
+  gateway came back. discord.py may never finish and never drops the client, and until then
   nothing can connect again. With someone listening and something to play, she joins the same
   channel once more and goes on from where voice dropped (`player.position()`, frozen since then); if
   joining fails, the queue is kept for the next `/join`. Otherwise she leaves as usual. Advances
@@ -810,8 +908,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   reaches it. A client that is already dropped only waits (up to `LEAVE_TIMEOUT`) until Discord shows
   Amy out of the channel, so that late news can't upset the next connection.
 - **At most one empty-channel timer waits per channel** (`voice_manager.empty_timers`). Every voice
-  event in the server can start one, and discord.py may never finish a reconnect (an `OSError`
-  while it opens the voice socket ends its poller for good), so they would pile up.
+  event in the server can start one, and a reconnect can take minutes, so they would pile up.
 - **`voice_gate` has its own short cooldown** (`check_voice_cooldown`), separate from the hourly
   chat limit, so `/join` can't be used to make Amy flap. The slash commands that call it (directly,
   or through `simple_music` unless `cooldown=False`) share that allowance with `/websearch`, and
@@ -1243,7 +1340,48 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   re-checked at play time in `resolve_stream_url`, since restored queues carry absolute paths
   from a previous run.
 - **`/dice` runs on the event loop**, so its limits are what stop a huge roll freezing the bot.
+- The web page that controls Amy: see [Dashboard](#dashboard).
 - Mentions and SSRF: see [Discord](#discord) and [Web search](#web-search) above.
+
+## Dashboard
+
+A web page that controls the bot is reachable by every site open in the same browser, so its access
+rules come first. `test_dashboard.py` guards each one.
+
+- **It listens on `dashboard.ADDRESS` (127.0.0.1) and no setting changes that.** `DASHBOARD_PORT` is
+  the only setting; 0 is off.
+- **`refusal` decides every request, in one middleware**, so a new route can't miss it. The `Host`
+  header must be exactly this address and port (a DNS-rebinding page sends its own name). Everything but the page itself
+  needs the key. Anything but GET also needs the page's own `Origin`; a missing one is refused.
+- **The key is random at each start and travels in the `Authorization` header.** The link carries it
+  after `#`, which browsers send to no server and put in no Referer; the page moves it to
+  `sessionStorage` and cleans the address bar. It is not a cookie because cookies on 127.0.0.1 are
+  shared by all ports, and because a browser attaches them by itself. `start` prints the link and
+  never logs it: this is the one `print` in the bot, because the log goes to a file.
+- **The page is one file with one inline script and one inline style**, which the
+  Content-Security-Policy allows by hash (`inline_hash`), so injected markup can't run. The page
+  builds its elements with `textContent` and `append` only. Song titles, server names and log
+  lines are written by strangers.
+- **The page never shows chat text or settings.** `RecentProblems` keeps WARNING and above without
+  tracebacks, and starts after the settings are parsed, whose warnings can show a number from `.env`.
+- **Its controls are the slash commands' own functions**: `set_chat_enabled` for `/toggle`, `ModelManager.switch`,
+  and `music_pause` and the others through `owner_context`, which stands for the server's owner. The volume limits
+  are read from `/volume` itself. A rule changed for a command is changed for the page.
+- **`dashboard_guild` never calls `player_for`.** That creates a player, and the snapshot task
+  would then save the empty queue over one that is still waiting to be restored.
+- **A broken page must not reach the bot.** `start` turns any failure into one warning, and the
+  middleware turns an exception into a logged 500.
+- **aiohttp's own logger is silenced (`unheard`).** It logs a request it can't parse, before
+  `refusal` sees it, with a traceback that can quote the key. Any web page could fill `amy.log` that way.
+- **Music off (`music_enabled`) is checked by `needs_music_on`** on every music handler, so buttons on
+  old cards are covered too. `/shush` is about her voice and stays. A lookup that was under way is
+  stopped in `player_to_queue_on`. `advance_playback` checks the switch under the player lock, because a song whose loading
+  failed goes back in the queue and would start once voice returns, with every command to stop it refused.
+  Switching off also deletes every saved queue, so a restore under way finds none.
+- **`tools/sandbox.py` runs the real bot on `_fakes.fake_discord` and `gateway_bot`**, the scenario suite's
+  setup. Commands go through the real command tree and clicks through discord.py's view store. A small parent
+  process holds the key and the temp folder, so "Kill and restart" really kills Amy's process.
+  The child ends when its stdin closes, so it can't outlive the parent.
 
 ## Tests
 

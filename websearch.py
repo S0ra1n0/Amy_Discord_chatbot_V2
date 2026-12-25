@@ -449,7 +449,7 @@ async def search(query: str, limit: int = DEFAULT_LIMIT,
             return []
         results = dedupe_by_domain(parse_results(resp.text, SEARCH_POOL), limit)
         if not results:
-            log.warning(f"Web search parsed 0 results for {query!r} "
+            log.warning("Web search parsed 0 results "
                         "(DuckDuckGo may have changed their markup)")
             return []
     except (httpx.HTTPError, asyncio.TimeoutError) as e:

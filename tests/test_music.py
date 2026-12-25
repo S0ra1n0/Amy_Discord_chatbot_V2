@@ -272,15 +272,6 @@ for _v, _want in [("off", music.LoopMode.OFF), ("track", music.LoopMode.TRACK),
     assert music.loop_mode_from(_v) is _want, "%r -> %s" % (_v, music.loop_mode_from(_v))
 print("loop_mode_from: OK (unknown values fall back to off)")
 
-# resume_position is one-shot: consumed by the first advance after a restore, so a later
-# track can't accidentally start partway through.
-_p = music.GuildPlayer(7)
-assert _p.resume_position == 0.0
-_p.resume_position = 61.5
-_p.reset()
-assert _p.resume_position == 0.0, "reset must clear a pending resume"
-print("resume_position: OK (defaults to 0, cleared by reset)")
-
 # ---- starts_immediately --------------------------------------------------------------
 # Whether a just-added track is the one that plays next. With a backlog ahead of it - a
 # queue restored after a restart - /play used to say "Loading <it>" while the backlog's
@@ -293,12 +284,19 @@ print("starts_immediately: OK (only alone-and-idle plays straight away)")
 
 # ---- Playback engine: seeking and stopping (review M6, L1, L2) -------------------------
 import asyncio as _aio
+import logging
+import subprocess
+import threading
+from types import SimpleNamespace
 
 
 class _Src:
     """Stands in for an FFmpeg source; records whether its process was cleaned up."""
     def __init__(self, label):
         self.label, self.cleaned = label, False
+
+    def read(self):
+        return b"sound"
 
     def cleanup(self):
         self.cleaned = True
@@ -308,6 +306,9 @@ class _VC:
     """Just enough of discord.VoiceClient for the engine: play/stop/pause and their state."""
     def __init__(self, playing=None, paused=False):
         self.playing, self.paused, self.stops = playing, paused, 0
+
+    def is_connected(self):
+        return True
 
     def is_playing(self):
         return self.playing is not None and not self.paused
@@ -425,15 +426,129 @@ try:
     # stop_all is the single place that stops; reset counts as a stop too.
     pl = music.GuildPlayer(4)
     pl.queue.extend([T("a"), T("b")])
-    pl.current, pl.loop_mode, pl.skip_requested, pl.resume_position = song, LoopMode.QUEUE, True, 9.0
+    pl.current, pl.loop_mode, pl.skip_requested = song, LoopMode.QUEUE, True
     gen = pl.generation
     pl.stop_all()
-    assert (list(pl.queue), pl.current, pl.loop_mode, pl.skip_requested, pl.resume_position) \
-        == ([], None, LoopMode.OFF, False, 0.0)
+    assert (list(pl.queue), pl.current, pl.loop_mode, pl.skip_requested) \
+        == ([], None, LoopMode.OFF, False)
     assert pl.generation == gen + 1
     pl.reset()
     assert pl.generation == gen + 2, "reset must also cancel in-flight starts"
     print("stop_all: OK (clears everything and bumps the generation)")
+
+    class _Frames(_Src):
+        def __init__(self, *frames):
+            super().__init__("frames")
+            self.frames = list(frames)
+
+        def read(self):
+            return self.frames.pop(0) if self.frames else b""
+
+    def _prepare(*sources, track=song):
+        looked_up, waiting = [], list(sources)
+
+        async def _resolve(wanted):
+            looked_up.append(wanted.title)
+            return "https://stream/x"
+
+        async def _build(*_args):
+            return waiting.pop(0)
+
+        music.resolve_stream_url, music.build_source = _resolve, _build
+        try:
+            return _aio.run(music.prepare_source(track, 1.0)), len(looked_up)
+        except music.lookup_errors() as e:
+            return e, len(looked_up)
+
+    refused, heads_only = _Frames(), _Frames(b"OpusHead1", b"OpusTags1")
+    good = _Frames(b"OpusHead1", b"OpusTags1", b"one", b"two")
+    got, lookups = _prepare(refused, heads_only, good)
+    assert got is good and lookups == 3, (got, lookups)
+    assert refused.cleaned and heads_only.cleaned and not good.cleaned
+    assert [good.read() for _ in range(3)] == [b"one", b"two", b""], "no frame may be lost or repeated"
+    silent = [_Frames() for _ in range(20)]
+    got, lookups = _prepare(*silent)
+    assert isinstance(got, ValueError) and lookups == music.STREAM_LOOKUPS, (got, lookups)
+    assert [s.cleaned for s in silent] == [n < lookups for n in range(20)]
+    got, lookups = _prepare(*[_Frames() for _ in range(20)],
+                            track=music.Track(title="a.mp3", query="a.mp3", is_local=True))
+    assert isinstance(got, ValueError) and lookups == 1, "a local file is not looked up again"
+
+    class _Hangs(_Src):
+        def __init__(self):
+            super().__init__("hangs")
+            self.released = threading.Event()
+
+        def read(self):
+            self.released.wait(5)
+            return b"too late"
+
+        def cleanup(self):
+            self.cleaned = True
+            self.released.set()
+
+    real_timeout, music.FIRST_FRAME_TIMEOUT = music.FIRST_FRAME_TIMEOUT, 0.05
+    try:
+        hanging = _Hangs()
+        got, lookups = _prepare(hanging)
+    finally:
+        music.FIRST_FRAME_TIMEOUT = real_timeout
+    assert isinstance(got, _aio.TimeoutError) and hanging.cleaned, got
+
+    for exit_code, expected in ((0, 1), (3436169992, music.STREAM_LOOKUPS)):
+        ended = [_Frames() for _ in range(20)]
+        for source in ended:
+            source._process = SimpleNamespace(wait=lambda _seconds: exit_code)
+        got, lookups = _prepare(*ended)
+        assert isinstance(got, ValueError) and lookups == expected, (exit_code, got, lookups)
+    for expected, position, changes in (
+            (True, 30, {}), (True, 189, {}), (False, 191, {}), (False, 200, {}), (False, 4, {}),
+            (False, 64, dict(seek_offset=60.0)), (True, 70, dict(seek_offset=60.0)),
+            (False, 30, dict(skip_requested=True)), (False, 30, dict(back_requested=True)),
+            (False, 30, dict(current=music.Track(title="t", query="t"))),
+            (False, 30, dict(current=music.Track(title="t", query="t", duration=200, is_local=True))),
+            (False, 30, dict(current=None))):
+        player = music.GuildPlayer(1)
+        player.current = music.Track(title="t", query="t", duration=200)
+        for name, value in changes.items():
+            setattr(player, name, value)
+        player.started_at = music.time.monotonic() - position + player.seek_offset
+        assert player.was_cut_off() is expected, (expected, position, changes)
+    print("was_cut_off: OK (well before the known length, unless skipped)")
+    print("prepare_source: OK (a stream without sound is looked up again, and never starts)")
+
+    def _hangs(args, **options):
+        raise subprocess.TimeoutExpired(args, options["timeout"])
+
+    real_run = subprocess.run
+    try:
+        for said, expected in (
+                (b"  Duration: 00:03:33.08, start: -0.007000, bitrate: 128 kb/s\r\n"
+                 b"  Stream #0:0(eng): Audio: opus, 48000 Hz, stereo, fltp (default)", ("opus", 512)),
+                (b"bitrate: 1536 kb/s\n  Stream #0:0: Audio: pcm_s16le", ("pcm_s16le", 1536)),
+                (b"Server returned 403 Forbidden (access denied)", (None, None))):
+            subprocess.run = lambda *_args, **_options: SimpleNamespace(stdout=said)
+            got = music.probe_codec("https://stream/x", "ffmpeg")
+            assert got == expected, (got, expected)
+    finally:
+        subprocess.run = real_run
+    print("probe_codec: OK (codec and bitrate read, nothing for a refused stream)")
+
+    logged = []
+    listener = logging.Handler()
+    listener.emit = lambda record: logged.append(logging.Formatter().format(record))
+    logging.getLogger().addHandler(listener)
+    real_run, subprocess.run = subprocess.run, _hangs
+    try:
+        got = _aio.run(_real_build("https://stream/SECRET", 1.0, "ffmpeg"))
+    except (_aio.TimeoutError, music.discord.ClientException) as e:
+        got = e
+    finally:
+        subprocess.run = real_run
+        logging.getLogger().removeHandler(listener)
+    assert isinstance(got, _aio.TimeoutError), ("a stream that hangs was opened a second time", got)
+    assert not any("SECRET" in line for line in logged), logged
+    print("build_source: OK (a stream that hangs ends there, and its address is not logged)")
 finally:
     music.resolve_stream_url, music.build_source = _real_resolve, _real_build
 

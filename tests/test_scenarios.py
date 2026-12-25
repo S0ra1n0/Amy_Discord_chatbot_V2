@@ -1,4 +1,5 @@
 import asyncio
+import http.server
 import io
 import json
 import os
@@ -15,7 +16,6 @@ sys.path.insert(0, PROJ)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import discord
-import ollama
 import yt_dlp
 
 import elevenlabs_tts
@@ -23,8 +23,9 @@ import music
 import speech
 import voice
 from _check import check, fails, finish
-from _fakes import (HANGS, Interaction, NoDelay, SentMessage, fake_voice_socket, gateway_bot,
-                    isolate_db, load_bot, socket_problems, text_of)
+from _fakes import (HANGS, Interaction, SentMessage, chat_model, fake_discord, forbidden_lookups,
+                    gateway_bot, hosts, isolate_db, load_bot, piper_voice, processes,
+                    set_environment, socket_problems, text_of)
 from mixer import audioop
 
 SONG, SONG_TITLE = "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "Never Gonna Give You Up"
@@ -32,14 +33,14 @@ SECOND, SECOND_TITLE = "https://youtu.be/jNQXAC9IVRw", "Me at the zoo"
 CLOUD, CLOUD_TITLE = "https://soundcloud.com/forss/flickermood", "Flickermood"
 GUILD, ROOM, CHAT, LISTENER = 500, 779, 77, 99
 FRAMES = 50
+OUTAGE = 15
 RATE = 2000
 AUDIBLE, SILENT = 300, 20
 FIRST_LIFE = "first-life"
-FORBIDDEN = ("elevenlabs", "discord")
 VOICE_CAN = discord.Permissions(view_channel=True, connect=True, speak=True)
 
-hosts, sent, cards, references, not_tested, processes = [], [], [], {}, [], []
-_getaddrinfo, _Popen = socket.getaddrinfo, subprocess.Popen
+sent, cards, references, not_tested = [], [], {}, []
+refusals = []
 amy = guild = None
 
 
@@ -47,22 +48,27 @@ class GaveUp(Exception):
     pass
 
 
-class TrackedPopen(_Popen):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        processes.append(self)
+class Refuses(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_error(403)
+
+    def log_message(self, *args):
+        pass
 
 
-def guarded_getaddrinfo(host, *args, **kwargs):
-    name = (host.decode() if isinstance(host, bytes) else str(host)).lower()
-    hosts.append(name)
-    if any(word in name for word in FORBIDDEN):
-        raise OSError("this suite never contacts " + name)
-    return _getaddrinfo(host, *args, **kwargs)
+def refuse_streams():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Refuses)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    look_up = music._ytdl_extract
 
+    def sometimes_refused(query):
+        info = look_up(query)
+        if refusals:
+            refusals.pop()
+            info["url"] = "http://127.0.0.1:%d/videoplayback" % server.server_port
+        return info
 
-def forbidden_lookups():
-    return [name for name in hosts if any(word in name for word in FORBIDDEN)]
+    music._ytdl_extract = sometimes_refused
 
 
 def capture_packet(client, opus):
@@ -75,53 +81,12 @@ async def post_card(channel, content=None, *, embed=None, view=None):
     return cards[-1]
 
 
-def fake_discord():
-    socket.getaddrinfo, subprocess.Popen = guarded_getaddrinfo, TrackedPopen
-    discord.voice_state.ExponentialBackoff = NoDelay
-    discord.voice_state.DiscordVoiceWebSocket.from_connection_state = fake_voice_socket
-    discord.VoiceClient._get_voice_packet = capture_packet
-    discord.TextChannel.send = post_card
-
-
-def main_checkout():
-    common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                            cwd=PROJ, capture_output=True, text=True).stdout.strip()
-    return os.path.dirname(common) if common else PROJ
-
-
-def piper_voice():
-    beside_main = os.path.join(main_checkout(), os.path.relpath(speech.PIPER_MODEL, PROJ))
-    for path in (os.getenv("PIPER_VOICE"), speech.PIPER_MODEL, beside_main):
-        if path and speech.piper_install_problem(path) is None:
-            return path
-    return None
-
-
-def chat_model():
-    try:
-        loaded = [m.model for m in ollama.ps().models]
-        installed = [m.model for m in ollama.list().models]
-    except (ConnectionError, OSError, ollama.ResponseError):
-        return None, False
-    wanted = os.getenv("OLLAMA_MODEL") or "qwen3.5:2b"
-    if loaded:
-        return loaded[0], True
-    return (wanted if wanted in installed else next(iter(installed), None)), False
-
-
 def reachable(host):
     try:
         socket.create_connection((host, 443), 5).close()
         return True
     except OSError:
         return False
-
-
-def set_environment(**settings):
-    for name in list(os.environ):
-        if name.startswith("ELEVENLABS_") or name in ("GUILD_ID", "MUSIC_DIR", "WEB_SEARCH"):
-            del os.environ[name]
-    os.environ.update(DISCORD_TOKEN="dummy-not-a-real-token", TTS_ENGINE="piper", **settings)
 
 
 def pcm(start, end=None):
@@ -183,11 +148,19 @@ def voice_over_song(url, since, start):
 
 
 def load_reference(url):
-    try:
-        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "format": "bestaudio"}) as ydl:
-            references[url] = low_rate("-i", ydl.extract_info(url, download=False)["url"], "-t", "90")
-    except (yt_dlp.utils.YoutubeDLError, subprocess.SubprocessError) as e:
-        check("%s can be fetched to compare with" % url, False, repr(e))
+    problem = None
+    for _ in range(6):
+        try:
+            with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "format": "bestaudio"}) as ydl:
+                stream = ydl.extract_info(url, download=False)["url"]
+            references[url] = low_rate("-i", stream, "-t", "90")
+            return
+        except subprocess.SubprocessError as e:
+            problem = e
+        except yt_dlp.utils.YoutubeDLError as e:
+            problem = e
+            break
+    check("%s can be fetched to compare with" % url, False, repr(problem))
 
 
 async def wait(label, happened, seconds):
@@ -342,6 +315,37 @@ async def pauses_speaks_and_resumes(can_speak):
     check("/resume answers", "Resumed" in reply, reply)
     start = await hear("the song is heard again after /resume", SONG, resumed)
     check("...from where it was paused", near(start, stopped_at, 1), (start, stopped_at))
+    since = len(sent)
+    reply = await use(amy.slash_volume, 30)
+    check("/volume answers", "Volume set to **30%**" in reply, reply)
+    quieter = await hear("...and the playing song goes on at 30%", SONG, since, 0.3)
+    reached = start + (since - resumed) / FRAMES
+    check("...from where it was", near(quieter, reached, 2), (quieter, reached))
+    await use(amy.slash_volume, 100)
+
+
+async def looks_refused_streams_up_again():
+    await stop_song()
+    since, refusals[:] = len(sent), [SONG] * 3
+    await use(amy.slash_play, SONG)
+    await hear("a song is heard although its first two streams are refused", SONG, since)
+    check("...after its own lookup and two more", not refusals, refusals)
+    refusals[:] = [SONG]
+    reply, since = await use(amy.slash_seek, "0:30"), len(sent)
+    check("/seek answers", "Jumped" in reply, reply)
+    start = await hear("...and /seek works although the first stream is refused", SONG, since)
+    check("...at the right spot", near(start, 30, 1.5), start)
+    await use(amy.slash_play, SECOND)
+    await use(amy.slash_loop, amy.app_commands.Choice(name="track", value="track"))
+    refusals[:] = [SECOND] * music.STREAM_LOOKUPS
+    shown = len(cards)
+    await use(amy.slash_skip)
+    await wait("a song whose streams are all refused ends the music", lambda: (
+        not refusals and player().current is None and not player().lock.locked()), 25)
+    told = text_of(None, SimpleNamespace(sent=cards[shown:]))
+    check("...and the channel is told which one",
+          told.count("I couldn't play **%s**, so I skipped it." % SECOND_TITLE) == 1, told)
+    await use(amy.slash_loop, amy.app_commands.Choice(name="off", value="off"))
 
 
 async def play_until_a_drop(problems, volume=1.0, right_after_a_tick=False):
@@ -374,6 +378,28 @@ async def survives_a_short_drop():
           near(shown_at, heard_at, 1.5), (shown_at, heard_at))
 
 
+async def survives_a_network_drop(gateway):
+    since = await start_song(SECOND)
+    client = guild.voice_client
+    begun = await hear("the song is heard before the network drops", SONG, since)
+    await wait("...for six seconds", lambda: len(sent) - since > 6 * FRAMES, 10)
+    gateway.goes_silent()
+    client.ws.drop(1006)
+    await wait("...then everything drops", lambda: not client.is_connected(), 5)
+    dropped = len(sent)
+    stopped_at = begun + (dropped - since) / FRAMES
+    await wait("...and what she asks Discord for gets no answer", lambda: gateway.vanished, 5)
+    gateway.goes_down()
+    await asyncio.sleep(OUTAGE)
+    check("nothing is sent during %d s without a network" % OUTAGE, len(sent) == dropped)
+    gateway.comes_back()
+    await wait("voice is back within 5 seconds of the gateway", client.is_connected, 5)
+    start = await hear("...with the same song", SONG, dropped)
+    check("...from where it was", near(start, stopped_at, 1), (start, stopped_at))
+    check("...on the same connection", guild.voice_client is client)
+    check("...with the queue intact", queued_titles() == [SECOND_TITLE], queued_titles())
+
+
 async def replaces_a_lost_connection():
     half = 0.5
     await use(amy.slash_volume, int(100 * half))
@@ -389,6 +415,16 @@ async def replaces_a_lost_connection():
     check("...only on the new connection",
           {sender for _, sender, _ in sent[dropped:]} == {guild.voice_client})
     check("...with the queue intact", queued_titles() == [SECOND_TITLE], queued_titles())
+    await use(amy.slash_volume, 100)
+
+
+async def keeps_the_volume_set_before_joining():
+    await use(amy.slash_leave)
+    reply = await use(amy.slash_volume, 40)
+    check("/volume answers while Amy is in no channel", "Volume set to **40%**" in reply, reply)
+    since = len(sent)
+    await use(amy.slash_play, SONG)
+    await hear("...and the song that brings her in is heard at 40%", SONG, since, 0.4)
     await use(amy.slash_volume, 100)
 
 
@@ -496,6 +532,7 @@ async def scenarios(can_play, can_speak, can_chat):
         life, *_ = await asyncio.gather(asyncio.to_thread(live_and_get_killed),
                                         *(asyncio.to_thread(load_reference, url) for url in can_play))
     await start_bot()
+    refuse_streams()
     with gateway_bot(amy, owner_id=LISTENER, permissions=VOICE_CAN.value) as (guild, gateway):
         gateway.moves(LISTENER, ROOM)
         try:
@@ -504,8 +541,11 @@ async def scenarios(can_play, can_speak, can_chat):
                 await run("2 music", plays_queues_skips_and_goes_back(can_speak))
                 await run("3 links", opens_only_known_links(CLOUD in can_play))
                 await run("4 pause", pauses_speaks_and_resumes(can_speak))
+                await run("7 refused streams", looks_refused_streams_up_again())
                 await run("6a short voice drop", survives_a_short_drop())
+                await run("6c network drop", survives_a_network_drop(gateway))
                 await run("6b lost voice", replaces_a_lost_connection())
+                await run("2 music, volume set before joining", keeps_the_volume_set_before_joining())
                 if can_speak:
                     await run("2 music, joining by /play", first_song_survives_her_voice())
         finally:
@@ -545,7 +585,7 @@ def main():
     play = music.find_ffmpeg() is not None and youtube
     for ready, what in (
             (model, "1 chat (no Ollama model)"),
-            (play, "2-6 music (no FFmpeg)" if youtube else "2-6 music (YouTube unreachable)"),
+            (play, "2-7 music (no FFmpeg)" if youtube else "2-7 music (YouTube unreachable)"),
             (cloud or not play, "3 SoundCloud link (unreachable)"),
             (voice_file or not play, "2 and 4 with Amy speaking (no Piper voice)")):
         if not ready:
@@ -565,10 +605,10 @@ def main():
     if not_tested and not fails:
         print("SKIP, not tested: " + "; ".join(not_tested))
         sys.exit(77)
-    finish("ALL 6 SCENARIOS PASSED")
+    finish("ALL 7 SCENARIOS PASSED")
 
 
-fake_discord()
+fake_discord(capture_packet, post_card)
 if sys.argv[1:] == [FIRST_LIFE]:
     asyncio.run(first_life())
 else:

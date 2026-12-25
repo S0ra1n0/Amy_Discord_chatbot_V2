@@ -276,6 +276,21 @@ check("released, the music carries on from exactly where it was held",
       m.read() == next_packet and music.reads == reads_before + 1, music.reads - reads_before)
 
 print()
+print("=== shushed before the first held frame: the bot is still told to pause again ===")
+sq, calls = mixer.SpeechQueue(), []
+m = mixer.Mixer(FakeMusic(opus_packets(10, headers=False)), sq, on_hold_done=lambda: calls.append("done"))
+m.hold()
+sq.add([b"\x01" * mixer.FRAME_BYTES])
+m.read(), m.read()
+check("the first hold ends with one call", calls == ["done"], calls)
+m.hold_music = False
+sq.add([b"\x01" * mixer.FRAME_BYTES])
+m.hold()
+sq.clear()
+m.read(), m.read()
+check("a second hold cleared at once ends with its own call", calls == ["done", "done"], calls)
+
+print()
 print("=== hold_music after a mixing failure: a paused song stays paused ===")
 records.clear()
 calls = []
