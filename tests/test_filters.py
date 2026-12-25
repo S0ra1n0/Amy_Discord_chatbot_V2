@@ -592,6 +592,7 @@ def rebuild(gid, command, source=None, filter_before="off", paused=False, at=40.
         return "https://stream/x"
 
     async def build(url, volume, ffmpeg, start_at=0.0, filter_name="off"):
+        source.start_at = start_at
         return source
 
     music.resolve_stream_url, music.build_source = slow_resolve, build
@@ -613,7 +614,7 @@ def near_place(player, place):
 
 
 def dropped_frames_cover(player, source, rate):
-    return abs(40.0 + source.reads * 0.02 * rate - player.seek_offset) < 0.1
+    return abs(source.start_at + source.reads * 0.02 * rate - player.seek_offset) < 0.1
 
 
 def discarded(source):

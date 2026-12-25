@@ -604,9 +604,11 @@ async def restore_saved_queues() -> int:
 
 async def start_waiting_queue(guild: discord.Guild) -> int:
     player = music_manager.player_for(guild.id)
+    given_up = player.runs_given_up
     async with player.lock:
         vc = voice.get_voice_client(guild)
-        if player.current is not None or not player.queue or music.music_active(vc, player):
+        if (player.current is not None or not player.queue or music.music_active(vc, player)
+                or player.runs_given_up != given_up):
             return 0
         waiting = len(player.queue)
         player.cancel_idle()
@@ -1572,7 +1574,7 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
                 return
             if start_at and isinstance(e, music.NothingLeftToPlay):
                 player.current = next_track
-                player.retry = music.spawn(advance_playback(guild))
+                music.spawn(advance_playback(guild))
                 return
             if autoplayed and not started:
                 # Nothing the user asked for: try the next related song from the same
@@ -1592,9 +1594,10 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
                     failed.waiting = len(player.queue)
                 music.spawn(tell_unplayable(player.text_channel_id, failed))
                 if give_up:
+                    player.runs_given_up += 1
                     await finish_playback(guild, player)
                     return
-            player.retry = music.spawn(advance_playback(guild))
+            music.spawn(advance_playback(guild))
             return
 
 
@@ -1625,6 +1628,7 @@ async def advance_playback(guild: discord.Guild,
     if not await voice.reconnect_settled(guild):
         return
     player = music_manager.player_for(guild.id)
+    given_up = player.runs_given_up
     async with player.lock:
         vc = voice.get_voice_client(guild)
         if vc is None or not vc.is_connected():
@@ -1641,8 +1645,9 @@ async def advance_playback(guild: discord.Guild,
         if not music_enabled:
             player.stop_all()
             return await finish_playback(guild, player)
+        if player.runs_given_up != given_up:
+            return
 
-        player.take_over_retry()
         # This advance takes over from an autoplay lookup still in flight, if any. What it
         # then plays was asked for by a command that speaks for itself, so no "Up next".
         took_over = player.supersede_autoplay_lookup()

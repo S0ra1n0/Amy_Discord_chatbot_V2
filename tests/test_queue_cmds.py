@@ -1272,22 +1272,39 @@ check("an idle timer already running doesn't leave the connection that replaced 
       (_answers, p.current))
 
 
-def _asks_twice_during_a_run(ask):
+def _asks_while_loading(ask, nth):
     async def act(p, it):
-        await amy.voice_join(it, it.guild)
+        loading, reached = [], asyncio.Event()
+        resolve = amy.music.resolve_stream_url
+
+        async def slowly(track):
+            loading.append(track)
+            if len(loading) == nth:
+                reached.set()
+            await asyncio.sleep(0.03)
+            return await resolve(track)
+
+        amy.music.resolve_stream_url = slowly
+        run = asyncio.create_task(amy.advance_playback(it.guild))
+        await reached.wait()
         _answers.append(text_of(await ask(it), it))
+        await run
+        await asyncio.sleep(0.1)
+        _answers.append((p.idle_task is not None and not p.idle_task.done(), p.lock.locked()))
     return act
 
 
 for _command, _ask, _added in (
         ("/join", lambda it: amy.voice_join(it, it.guild), []),
         ("/play", _plays_another, ["e"])):
-    _answers.clear()
-    p, looked_up, told, _ = _play_through(list(_tens), set(), act=_asks_twice_during_a_run(_ask),
-                                          fails=lambda t: "refused")
-    check("a %s during a run of failures doesn't start a second run" % _command,
-          looked_up == _tens[:3] and [t.title for t in p.queue] == _tens[2:] + _added and len(told) == 1,
-          (looked_up, [t.title for t in p.queue], _answers))
+    for _nth in (1, 2, 3):
+        _answers.clear()
+        p, looked_up, told, _ = _play_through(list(_tens), set(), act=_asks_while_loading(_ask, _nth),
+                                              fails=lambda t: "refused")
+        check("a %s while failing song %d loads doesn't start a second run" % (_command, _nth),
+              looked_up == _tens[:3] and [t.title for t in p.queue] == _tens[2:] + _added and len(told) == 1,
+              (looked_up, [t.title for t in p.queue], told, _answers))
+        check("...and the leave timer runs", _answers[-1] == (True, False), _answers)
 
 
 async def _asks_for_one_at_a_time(p, it):
