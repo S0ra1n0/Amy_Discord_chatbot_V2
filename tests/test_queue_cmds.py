@@ -767,14 +767,14 @@ class _Passthrough(_discord.AudioSource):
         self.volume_built = volume
 
     def read(self):
-        return b""
+        return b"x"
 
 
 async def _vol_prepare(track, volume, start_at=0.0, filter_name="off", wanted=None):
     _vol_loads.append((track.title, volume, round(start_at)))
     if volume >= 0.99:
         return _Passthrough(volume)
-    return _discord.PCMVolumeTransformer(_discord.PCMAudio(io.BytesIO(b"")), volume=volume)
+    return _discord.PCMVolumeTransformer(_discord.PCMAudio(io.BytesIO(bytes(3840 * 500))), volume=volume)
 
 
 async def _vol_card(guild, paused=None):
