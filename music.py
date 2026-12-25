@@ -686,6 +686,12 @@ class FailedSongs:
         return len(latest) == FAILURES_IN_A_ROW and len(set(latest)) == 1
 
 
+class WaitingSong:
+    def __init__(self, count: int) -> None:
+        self.count = count
+        self.dropped_by: Optional[str] = None
+
+
 class GuildPlayer:
     def __init__(self, guild_id: int) -> None:
         self.guild_id = guild_id
@@ -720,6 +726,7 @@ class GuildPlayer:
         self.play_id: int = 0
         self.pending_requests: int = 0
         self.play_turns: Set["asyncio.Future[None]"] = set()
+        self.waiting_songs: Set[WaitingSong] = set()
         self.leaving: bool = False
         self.failed: FailedSongs = FailedSongs()
 
@@ -751,18 +758,41 @@ class GuildPlayer:
     @contextmanager
     def play_turn(self) -> Iterator[Callable[[], Coroutine[Any, Any, None]]]:
         earlier = set(self.play_turns)
-        turn = asyncio.get_running_loop().create_future()
+        loop = asyncio.get_running_loop()
+        turn = loop.create_future()
         self.play_turns.add(turn)
+
+        def release() -> None:
+            if not turn.done():
+                turn.set_result(None)
+                self.play_turns.discard(turn)
+
+        expiry = loop.call_later(PLAY_ORDER_WAIT, release)
 
         async def wait_for_earlier() -> None:
             if earlier:
-                await asyncio.wait(earlier, timeout=PLAY_ORDER_WAIT)
+                await asyncio.wait(earlier)
 
         try:
             yield wait_for_earlier
         finally:
-            turn.set_result(None)
-            self.play_turns.discard(turn)
+            expiry.cancel()
+            release()
+
+    @contextmanager
+    def waiting_song(self, count: int) -> Iterator[WaitingSong]:
+        song = WaitingSong(count)
+        self.waiting_songs.add(song)
+        try:
+            yield song
+        finally:
+            self.waiting_songs.discard(song)
+
+    def drop_waiting_songs(self, reason: str) -> int:
+        songs, self.waiting_songs = self.waiting_songs, set()
+        for song in songs:
+            song.dropped_by = reason
+        return sum(song.count for song in songs)
 
     def cancel_idle(self) -> None:
         if self.idle_task is not None and not self.idle_task.done():
@@ -842,6 +872,7 @@ class GuildPlayer:
         if self.current is not None and not (self.history and self.history[-1] is self.current):
             self.history.append(self.current)
         self.queue.clear()
+        self.drop_waiting_songs("stopped")
         self.loop_mode = LoopMode.OFF
         self.skip_requested = False
         self.back_requested = False

@@ -2497,6 +2497,7 @@ print("=== /play: songs queue in the order they were asked ===")
 _po_real = (amy.music.resolve_metadata, amy.music.resolve_playlist, amy.music.play_track,
             amy.refresh_now_playing, amy.music.find_ffmpeg, amy.announce,
             getattr(amy.music, "PLAY_ORDER_WAIT", None))
+_po_auto = (amy.music.should_autoplay, amy.autoplay_on, amy.autoplay_candidates)
 _po_gates, _po_fails = {}, set()
 
 
@@ -2544,6 +2545,24 @@ class _Ordering:
         task = asyncio.create_task(amy.music_play(amy.MusicContext.build(it, guild), query))
         self.asked[query] = (task, it)
         await _po_settle()
+
+    async def pick(self, name):
+        view = amy.SearchResults([make_track(amy, name)], USER, self.guild, query="q")
+        view.picker._values = ["0"]
+        it = Interaction(Member(USER, CH, name="userA"), self.guild)
+        self.asked[name] = (asyncio.create_task(view.picker.callback(it)), it)
+        await _po_settle()
+
+    async def clear(self):
+        it = Interaction(Member(OWNER, CH, name="boss"), self.guild)
+        out = await amy.music_clearqueue(amy.MusicContext.build(it, self.guild))
+        await _po_settle()
+        return text_of(out, it)
+
+    def playing_now(self):
+        self.player.current = make_track(amy, "playing")
+        self.player.started_at = 0.0
+        self.guild.voice_client.stopped = False
 
     async def found(self, query):
         _po_gates.setdefault(query, asyncio.Event()).set()
@@ -2605,21 +2624,120 @@ async def _po_first_dies():
 
 
 async def _po_hung():
+    amy.music.PLAY_ORDER_WAIT = 0.5
+    try:
+        s = _Ordering()
+        for name in ("first", "second", "third"):
+            await s.ask(name)
+        await s.found("third")
+        await s.found("second")
+        await asyncio.wait({s.asked["second"][0], s.asked["third"][0]}, timeout=5)
+        check("a very slow first lookup is passed, and the songs after it keep their order",
+              s.heard() == ["second", "third"], s.heard())
+        await s.found("first")
+        check("...and the slow song is queued when it arrives",
+              s.heard() == ["second", "third", "first"], s.heard())
+    finally:
+        amy.music.PLAY_ORDER_WAIT = _po_real[-1]
+
+
+async def _po_after_the_limit():
     amy.music.PLAY_ORDER_WAIT = 0.05
     try:
         s = _Ordering()
         await s.ask("first")
+        await asyncio.sleep(0.1)
         await s.ask("second")
         await s.found("second")
-        task = s.asked["second"][0]
-        await asyncio.wait({task}, timeout=5)
-        check("a very slow first lookup only holds the second song for a while",
-              task.done() and s.heard() == ["second"], s.heard())
+        check("a song asked after the limit does not wait at all",
+              s.heard() == ["second"], s.heard())
         await s.found("first")
-        check("...and the slow song is queued when it arrives",
-              s.heard() == ["second", "first"], s.heard())
     finally:
         amy.music.PLAY_ORDER_WAIT = _po_real[-1]
+
+
+async def _po_cleared():
+    s = _Ordering()
+    s.playing_now()
+    await s.ask("first")
+    await s.ask("second")
+    await s.found("second")
+    reply = await s.clear()
+    check("/clearqueue counts a song waiting for its turn, with nothing else queued",
+          "Cleared **1**" in reply, reply)
+    await s.found("first")
+    check("...and drops it, keeping the song playing and the one still being looked up",
+          s.heard() == ["playing", "first"] and not s.guild.voice_client.stopped, s.heard())
+    check("...and says so to who asked", "queue was cleared" in s.said("second"), s.said("second"))
+    check("...and counts it only once", "Cleared **1**" in await s.clear())
+
+
+async def _po_picks():
+    s = _Ordering()
+    await s.ask("first")
+    await s.ask("second")
+    await s.found("second")
+    await s.pick("picked")
+    await s.ask("last")
+    await s.found("last")
+    check("a /search pick waits behind the songs asked before it", s.heard() == [], s.heard())
+    await s.found("first")
+    check("...and keeps its place", s.heard() == ["first", "second", "picked", "last"], s.heard())
+
+
+async def _po_pick_dropped():
+    for drop, words in (("clear", "queue was cleared"), ("stop", "Playback was stopped")):
+        s = _Ordering()
+        await s.ask("first")
+        await s.pick("picked")
+        if drop == "clear":
+            await s.clear()
+        else:
+            amy.stop_playback(s.player, s.guild.voice_client)
+        await s.found("first")
+        check("/%s drops a waiting /search pick and says so" % drop,
+              "picked" not in s.heard() and words in s.said("picked"), (s.heard(), s.said("picked")))
+
+
+async def _po_song_ends(during_the_mix_lookup):
+    mix = asyncio.Event()
+
+    async def _related(last):
+        await mix.wait()
+        return [make_track(amy, "related")]
+
+    amy.music.should_autoplay = lambda **facts: facts["enabled"]
+    amy.autoplay_on, amy.autoplay_candidates = lambda guild_id: True, _related
+    try:
+        s = _Ordering()
+        s.playing_now()
+        await s.ask("first")
+        await s.ask("second")
+        if not during_the_mix_lookup:
+            await s.found("second")
+            mix.set()
+        s.guild.voice_client.stopped = True
+        ending = asyncio.create_task(amy.advance_playback(s.guild))
+        await _po_settle()
+        if during_the_mix_lookup:
+            await s.found("second")
+            mix.set()
+        await ending
+        check("autoplay stands aside for a waiting song (%s)"
+              % ("found during the Mix lookup" if during_the_mix_lookup else "already waiting"),
+              "related" not in s.heard(), s.heard())
+        await s.found("first")
+        check("...which then plays in its order", s.heard() == ["first", "second"], s.heard())
+    finally:
+        amy.music.should_autoplay, amy.autoplay_on, amy.autoplay_candidates = _po_auto
+
+
+async def _po_ends_waiting():
+    await _po_song_ends(False)
+
+
+async def _po_ends_during_the_mix():
+    await _po_song_ends(True)
 
 
 async def _po_stopped():
@@ -2664,7 +2782,8 @@ amy.music.play_track, amy.refresh_now_playing = _fake_play, _quiet
 amy.music.find_ffmpeg, amy.announce = lambda: "ffmpeg", lambda *a, **k: None
 try:
     for scenario in (_po_reversed, _po_first_fails, _po_middle_fails, _po_first_dies,
-                     _po_hung, _po_stopped,
+                     _po_hung, _po_after_the_limit, _po_stopped, _po_cleared, _po_picks,
+                     _po_pick_dropped, _po_ends_waiting, _po_ends_during_the_mix,
                      _po_playlist, _po_two_servers):
         asyncio.run(asyncio.wait_for(scenario(), 30))
 finally:
