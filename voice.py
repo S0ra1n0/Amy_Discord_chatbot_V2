@@ -167,6 +167,22 @@ class AmyVoiceConnection(VoiceConnectionState):
             return
         await super()._voice_disconnect()
 
+    async def _potential_reconnect(self) -> bool:
+        client = self.voice_client
+        session_was_dropped = isinstance(client, AmyVoiceClient) and client.in_new_session or not gateway.up
+        if not session_was_dropped:
+            try:
+                async with asyncio.timeout(None) as self.attempt:
+                    return await super()._potential_reconnect()
+            except asyncio.TimeoutError:
+                log.info("The gateway was lost while voice waited for a new server")
+            finally:
+                self.attempt = None
+        self.state = ConnectionFlowState.disconnected
+        await asyncio.sleep(RECONNECT_DELAY)
+        await self._connect(self.reconnect, self.timeout, True, False, True)
+        return True
+
     async def _connect(self, reconnect: bool, timeout: float, self_deaf: bool, self_mute: bool,
                        resume: bool) -> None:
         if not self._inside_runner():
@@ -186,6 +202,8 @@ class AmyVoiceConnection(VoiceConnectionState):
                 async with asyncio.timeout(None) as self.attempt:
                     await super()._connect(reconnect, timeout, self_deaf, self_mute, False)
                 self._expecting_disconnect = False
+                if isinstance(self.voice_client, AmyVoiceClient):
+                    self.voice_client.in_new_session = False
                 self.voice_client.client.dispatch("voice_returned", self.guild)
                 return
             except RECONNECT_ERRORS as e:
@@ -201,6 +219,7 @@ class AmyVoiceClient(discord.VoiceClient):
     lost_at: Optional[float] = None
     given_up: bool = False
     kicked: bool = False
+    in_new_session: bool = False
 
     def __init__(self, client: discord.Client, channel: Any) -> None:
         super().__init__(client, channel)
@@ -243,6 +262,8 @@ class AmyVoiceClient(discord.VoiceClient):
             self.given_up = True
         if self.given_up:
             return False
+        if self._state._get_voice_client(self.guild.id) is None:
+            self.in_new_session = True
         channel = self.client.get_channel(self.channel.id)
         if isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
             self.channel = channel

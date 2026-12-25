@@ -853,6 +853,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
     confirmation comes and it would take the next kick for it, so the flag is cleared once she is in.
   - Close code 4015 gets the same treatment. discord.py's own resume waits for a state it can't
     reach while it still counts as connected, then drops the client.
+  - Close code 4014 means a kick, a move or a dropped gateway session. If the gateway is down, is lost
+    meanwhile or came back with a new session, it is answered like any other drop
+    (`_potential_reconnect`), after `RECONNECT_DELAY`: a kick is reported within that time and ends the
+    retries. Otherwise discord.py handles it.
   - After a long outage Discord starts a new session and discord.py forgets every voice client.
     `voice.gateway` remembers them and `register_again` puts them back once the servers are known
     (`on_ready`) and before every try. Until then "no voice client" means "still reconnecting"
@@ -871,7 +875,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   stream can end before, during or after a drop, or with no drop at all, so only the length decides.
   The rest is played (`play_rest_of_current`). It needs `CUT_OFF_PROGRESS` seconds of play first, so a
   stream that dies at once can't loop, and it ignores the last `CUT_OFF_MARGIN` seconds. If FFmpeg finds nothing
-  from there on (`NothingLeftToPlay`, a preview for example), the song was over and the next one starts.
+  from there on (`NothingLeftToPlay`, a preview for example), the song was over and the next one starts. An HLS
+  stream starts over instead of saying so, so one song goes on at most `CUT_OFF_LIMIT` times; a new
+  song, `/seek`, `/replay` and `/filter` begin a new count.
 - **A song that can't be loaded while Discord can't be reached is not at fault.** It goes back to the
   front of the queue and starts once Discord answers (`advance_once_online`), so an outage uses up no
   songs and doesn't count as failures in a row. `voice.is_online` asks the gateway state first and
