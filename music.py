@@ -33,6 +33,7 @@ IDLE_DISCONNECT_DELAY: int = 300
 MAX_HISTORY: int = 20
 MAX_QUEUE_SIZE: int = 100
 MAX_PLAYLIST_TRACKS: int = 50
+PLAY_ORDER_WAIT: float = 30.0
 # Discord select menus take at most 25 options.
 SEARCH_RESULTS: int = 5
 QUEUE_PAGE_SIZE: int = 10
@@ -718,6 +719,7 @@ class GuildPlayer:
         self.skip_votes: Set[int] = set()
         self.play_id: int = 0
         self.pending_requests: int = 0
+        self.play_turns: Set["asyncio.Future[None]"] = set()
         self.leaving: bool = False
         self.failed: FailedSongs = FailedSongs()
 
@@ -745,6 +747,22 @@ class GuildPlayer:
             yield
         finally:
             self.pending_requests -= 1
+
+    @contextmanager
+    def play_turn(self) -> Iterator[Callable[[], Coroutine[Any, Any, None]]]:
+        earlier = set(self.play_turns)
+        turn = asyncio.get_running_loop().create_future()
+        self.play_turns.add(turn)
+
+        async def wait_for_earlier() -> None:
+            if earlier:
+                await asyncio.wait(earlier, timeout=PLAY_ORDER_WAIT)
+
+        try:
+            yield wait_for_earlier
+        finally:
+            turn.set_result(None)
+            self.play_turns.discard(turn)
 
     def cancel_idle(self) -> None:
         if self.idle_task is not None and not self.idle_task.done():

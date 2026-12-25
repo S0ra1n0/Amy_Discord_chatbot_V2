@@ -815,6 +815,13 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   she never rejoins after a deliberate leave unless asked again. If she left and is already back,
   the song goes to the new player, after `access_refusal` for her new channel (a kick keeps the
   player, so it brings no second check). The queue cap is re-checked there too (`QUEUE_FULL`).
+- **`/play` requests join the queue in the order they were asked.** Lookups run side by side;
+  only the adding waits. `music_play` takes a `play_turn` on the server's `GuildPlayer` before it
+  joins or looks anything up, holds it until its request is over, and `queue_after_lookup` waits
+  for every earlier turn, a failed one included. The wait ends after `PLAY_ORDER_WAIT` seconds, so
+  a hung lookup cannot hold the others: the later song is queued first. A `/stop` during that wait
+  drops the song (`STOPPED_BEFORE_QUEUEING`), as it would have cleared it from the queue. A
+  `/search` pick takes no turn.
 - **A `/leave` ends only the session it was asked to end**: if the player changed during its
   goodbye, another leave got there first and it does nothing.
 - **The idle timer never beats a `/play` in progress.** `music_play` holds
