@@ -176,6 +176,26 @@ async def shows_text_as_text():
         check("the page asks nothing of another site", not outside, outside)
 
 
+def speaks_both_languages():
+    page = dashboard.PAGE.read_text(encoding="utf-8")
+    labels, rest = re.search(r"const WORDS = (\{.*?\n\});\n(.*)", page, re.S).groups()
+    words, markup = json.loads(labels), page.split("<script>")[0]
+    english, vietnamese = words["en"], words["vi"]
+    check("English and Vietnamese have the same labels", list(words) == ["en", "vi"]
+          and english.keys() == vietnamese.keys(), english.keys() ^ vietnamese.keys())
+    check("...none of them empty", all(text.strip() for table in words.values() for text in table.values()))
+    fills = [name for name in english if name in vietnamese and sorted(re.findall(r"\{\w+\}", english[name]))
+             != sorted(re.findall(r"\{\w+\}", vietnamese[name]))]
+    check("...with the same values to fill in", not fills, fills)
+    named = set(re.findall(r'data-(?:t|name|hint)="(\w+)"', markup))
+    calls = re.findall(r"\b(?:t|notice)\(([^()]*)", rest) + re.findall(r'trouble = ("\w+")', rest)
+    asked = named.union(*(re.findall(r'"(\w+)"', call) for call in calls))
+    check("every label the page asks for exists", len(named) > 20 and asked <= english.keys(), asked - english.keys())
+    unused = sorted(english.keys() - asked)
+    check("no label is left over", not unused, unused)
+    check("the page starts in English", '<html lang="en">' in page and 'language = "en"' in rest)
+
+
 async def shows_no_secrets():
     in_call()
     chat = "a private chat message"
@@ -428,6 +448,8 @@ async def off_by_default():
 
 
 async def main():
+    print("=== speaks both languages ===")
+    speaks_both_languages()
     for part in (off_by_default, only_with_the_key, compares_in_constant_time, only_this_address,
                  changes_only_from_the_page, refuses_bad_bodies, shows_text_as_text, shows_no_secrets,
                  controls_match_the_commands, music_can_be_off, nothing_starts_while_music_is_off,
