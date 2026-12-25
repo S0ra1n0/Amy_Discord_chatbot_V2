@@ -669,8 +669,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `catch_up`). The old source plays on for the seconds the new one takes to load, so the new one
   drops frames until it reaches `player.position()`: track time, so a pause or voice drop drops
   nothing, and each new frame counts at the NEW filter's rate. `/seek` and `/replay` go to the
-  chosen place. A source that ends cleanly while catching up is played anyway, so the queue moves
-  on; one that breaks or takes `FIRST_FRAME_TIMEOUT` leaves the old source playing.
+  chosen place. A source that ends cleanly within `CUT_OFF_MARGIN` of the song's length (or of a song
+  with no known length) is played anyway, so the queue moves on. FFmpeg also exits 0 on a broken
+  stream, so an earlier end counts as broken; one that breaks or takes `FIRST_FRAME_TIMEOUT` leaves the old source playing.
 - **`player.generation` lets `/stop` beat a start that is still resolving.** `play_track` and
   `restart_at` capture it before the seconds-long resolve and give up (cleaning up the FFmpeg
   source) if it changed. **Every deliberate stop goes through `GuildPlayer.stop_all()`**,

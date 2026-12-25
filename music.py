@@ -1073,11 +1073,11 @@ def _discard(source: Optional[discord.AudioSource]) -> None:
 
 
 def _drop_heard_frames(source: discord.AudioSource, position: float, step: float,
-                       heard: Callable[[], float], wanted: Callable[[], bool]) -> float:
+                       heard: Callable[[], float], wanted: Callable[[], bool], end_from: float) -> float:
     dropped = 0
     while wanted() and position + dropped * step < heard():
         if not source.read():
-            if not _reached_the_end(source):
+            if position + dropped * step < end_from or not _reached_the_end(source):
                 raise ValueError("the new stream broke off")
             break
         dropped += 1
@@ -1085,11 +1085,11 @@ def _drop_heard_frames(source: discord.AudioSource, position: float, step: float
 
 
 async def _catch_up(source: discord.AudioSource, position: float, step: float,
-                    heard: Callable[[], float], wanted: Callable[[], bool]) -> float:
+                    heard: Callable[[], float], wanted: Callable[[], bool], end_from: float) -> float:
     caught_up = False
     try:
         position = await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(
-            None, _drop_heard_frames, source, position, step, heard, wanted), FIRST_FRAME_TIMEOUT)
+            None, _drop_heard_frames, source, position, step, heard, wanted, end_from), FIRST_FRAME_TIMEOUT)
         caught_up = True
     finally:
         if not caught_up:
@@ -1151,13 +1151,15 @@ async def restart_at(
     if player.skip_requested:
         log.info(f"Not seeking {track.title}: it was already skipped")
         return False
+
     def wanted() -> bool:
         return player.generation == generation and not player.skip_requested
 
     source = await prepare_source(track, player.volume, position, filter_name, wanted)
     if source is not None and catch_up:
         step = discord.opus.Encoder.FRAME_LENGTH / 1000 * filter_rate(filter_name)
-        position = await _catch_up(source, position, step, player.position, wanted)
+        end_from = track.duration - CUT_OFF_MARGIN if track.duration else 0.0
+        position = await _catch_up(source, position, step, player.position, wanted, end_from)
     if player.generation != generation:
         _discard(source)
         log.info(f"Not seeking {track.title}: playback was stopped while it loaded")

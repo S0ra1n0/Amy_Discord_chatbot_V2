@@ -568,10 +568,11 @@ class Loaded(discord.AudioSource):
         self.cleaned = True
 
 
-def rebuild(gid, command, source=None, filter_before="off", paused=False):
+def rebuild(gid, command, source=None, filter_before="off", paused=False, at=40.0, duration=600):
     p, it, vc = world(gid, who=OWNER)
+    p.current.duration = duration
     p.filter_name = p.active_filter = filter_before
-    p.mark_started(40.0, now=music.time.monotonic())
+    p.mark_started(at, now=music.time.monotonic())
     if paused:
         vc.pause()
         p.mark_paused()
@@ -643,11 +644,16 @@ try:
           started and discarded(src) == 0 and vc.is_paused() and 40.0 <= p.position() < 40.5,
           (p.position(), src.reads, vc.is_paused()))
 
-    p, vc, src, started, out = rebuild(9107, volume, source=Loaded(frames=20))
+    p, vc, src, started, out = rebuild(9107, volume, source=Loaded(frames=20), at=592.0)
     check("the song ending meanwhile: the ended source is swapped in, at the place it ended",
-          started and not src.cleaned and near_place(p, 40.4), (p.seek_offset, out))
+          started and not src.cleaned and near_place(p, 592.4), (p.seek_offset, out))
+    p, vc, src, started, out = rebuild(9113, volume, source=Loaded(frames=20))
+    check("a clean exit far from the end is a broken stream: the old one stays",
+          not started and not vc.stopped and src.cleaned and "still playing" in out, (out, src.cleaned))
+    p, vc, src, started, out = rebuild(9114, volume, source=Loaded(frames=20), duration=None)
+    check("...unless the song's length is unknown", started and near_place(p, 40.4), (p.seek_offset, out))
 
-    p, vc, src, started, out = rebuild(9108, volume, source=Loaded(frames=20, exit_code=1))
+    p, vc, src, started, out = rebuild(9108, volume, source=Loaded(frames=20, exit_code=1), at=592.0)
     check("the new stream breaking meanwhile: the old one stays",
           not started and not vc.stopped and src.cleaned and "still playing" in out, (out, src.cleaned))
 
