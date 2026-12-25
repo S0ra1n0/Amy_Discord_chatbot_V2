@@ -604,6 +604,10 @@ def near_place(player, place):
     return place <= player.seek_offset < place + 0.5
 
 
+def dropped_frames_cover(player, source, rate):
+    return abs(40.0 + source.reads * 0.02 * rate - player.seek_offset) < 0.1
+
+
 def discarded(source):
     return source.reads - 1
 
@@ -616,16 +620,16 @@ try:
     p, vc, src, started, out = rebuild(9101, volume)
     check("/volume from 100%: the song goes on from where it is heard", started and near_place(p, 43.0),
           (p.seek_offset, out))
-    check("...by dropping the frames heard meanwhile", discarded(src) >= 149, src.reads)
+    check("...by dropping the frames heard meanwhile", dropped_frames_cover(p, src, 1.0), (p.seek_offset, src.reads))
     check("...read off the event loop", threading.main_thread() not in src.threads, src.threads)
 
     p, vc, src, started, out = rebuild(9102, filtered("nightcore"))
     check("/filter to a faster rate: same place in track time", started and near_place(p, 43.0), (p.seek_offset, out))
-    check("...each new frame covering more of the track", discarded(src) >= 119, src.reads)
+    check("...each new frame covering more of the track", dropped_frames_cover(p, src, 1.25), (p.seek_offset, src.reads))
 
     p, vc, src, started, out = rebuild(9103, filtered("off"), filter_before="nightcore")
     check("/filter from a faster rate: the old rate set how far the song went",
-          started and near_place(p, 43.75) and discarded(src) >= 187, (p.seek_offset, src.reads))
+          started and near_place(p, 43.75) and dropped_frames_cover(p, src, 1.0), (p.seek_offset, src.reads))
 
     p, vc, src, started, out = rebuild(9104, lambda ctx: amy.music_seek(ctx, "1:30"))
     check("/seek goes to the chosen place", started and p.seek_offset == 90.0 and discarded(src) == 0,
@@ -671,7 +675,7 @@ try:
             released.set()
 
     music.FIRST_FRAME_TIMEOUT = 0.5
-    p, vc, src, started, out = rebuild(9112, volume, source=Hangs(at_read=lambda s: s.reads > 1 and released.wait(5)))
+    p, vc, src, started, out = rebuild(9112, volume, source=Hangs(at_read=lambda s: s.reads == 2 and released.wait(5)))
     check("a stream that hangs while catching up is given up and released",
           not started and src.cleaned and "still playing" in out, (started, src.cleaned, out))
 finally:
