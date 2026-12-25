@@ -1219,6 +1219,13 @@ class PlayerControls(discord.ui.View):
         await interaction.response.defer()
 
 
+async def show_on_menu(interaction: discord.Interaction, content: Optional[str]) -> None:
+    try:
+        await interaction.edit_original_response(content=content)
+    except discord.HTTPException as e:
+        logs.log_failure("Could not update the search menu", e, DISCORD_ERRORS, logging.WARNING)
+
+
 class SearchResults(discord.ui.View):
     """
     Dropdown of /search hits.
@@ -1241,6 +1248,7 @@ class SearchResults(discord.ui.View):
         self.requester_id = requester_id
         self.guild = guild
         self.query = query
+        self.pick_pending = False
         self.message: Optional[discord.Message] = None
 
         options = []
@@ -1279,11 +1287,19 @@ class SearchResults(discord.ui.View):
     async def picker(self, interaction: discord.Interaction,
                      select: discord.ui.Select) -> None:
         await interaction.response.defer()
-        with music_manager.player_for(self.guild.id).play_turn() as wait_for_earlier:
-            await self.queue_pick(interaction, select, wait_for_earlier)
+        if self.pick_pending:
+            await interaction.followup.send(
+                embed=ui.error_embed(PICK_PENDING), ephemeral=True)
+            return
+        self.pick_pending = True
+        try:
+            with music_manager.player_for(self.guild.id).play_turn() as wait_for_earlier:
+                await self.queue_pick(interaction, select, wait_for_earlier)
+        finally:
+            self.pick_pending = False
 
     async def queue_pick(self, interaction: discord.Interaction, select: discord.ui.Select,
-                         wait_for_earlier: Callable[[], Awaitable[None]]) -> None:
+                         wait_for_earlier: Callable[..., Awaitable[None]]) -> None:
         if not music_enabled:
             await interaction.followup.send(embed=ui.error_embed(MUSIC_OFF), ephemeral=True)
             return
@@ -1332,8 +1348,18 @@ class SearchResults(discord.ui.View):
                     embed=ui.error_embed(refusal), ephemeral=True)
                 return
 
+        waited = False
+
+        async def show_waiting() -> None:
+            nonlocal waited
+            waited = True
+            await show_on_menu(interaction, HOURGLASS + " **" + markup.escape_markdown(track.title)
+                               + "** is waiting for an earlier request...")
+
         with player.waiting_song(1) as song:
-            await wait_for_earlier()
+            await wait_for_earlier(show_waiting)
+            if waited:
+                await show_on_menu(interaction, None)
             async with voice_manager.lock_for(guild.id):
                 player, refusal = player_to_queue_on(guild, player, interaction.user.id, "search_pick")
                 if refusal is None and song.dropped_by is not None:
@@ -2004,6 +2030,7 @@ LEFT_BEFORE_QUEUEING = ("I was leaving the voice channel, so I didn't queue that
 STOPPED_BEFORE_QUEUEING = "Playback was stopped, so I didn't queue that."
 CLEARED_BEFORE_QUEUEING = "The queue was cleared, so I didn't queue that."
 DROPPED_WHILE_WAITING = {"stopped": STOPPED_BEFORE_QUEUEING, "cleared": CLEARED_BEFORE_QUEUEING}
+PICK_PENDING = "I'm still queueing your last pick from this list."
 QUEUE_FULL = f"The queue is full ({music.MAX_QUEUE_SIZE} tracks). Try again once it drains."
 SHUSH_OUTSIDER = "You need to be in my voice channel to do that."
 ADMIN_ONLY_MSG = "You don't have permission to use this command. (Admin only)"

@@ -2685,6 +2685,42 @@ async def _po_picks():
     check("...and keeps its place", s.heard() == ["first", "second", "picked", "last"], s.heard())
 
 
+async def _po_one_pick_per_menu():
+    s = _Ordering()
+    await s.pick("alone")
+    check("a pick with nothing to wait for says nothing about waiting",
+          not any(s.asked["alone"][1].original_edits), s.asked["alone"][1].original_edits)
+
+    s = _Ordering()
+    await s.ask("first")
+    view = amy.SearchResults([make_track(amy, "picked"), make_track(amy, "other")],
+                             USER, s.guild, query="q")
+
+    async def choose(index):
+        view.picker._values = [index]
+        it = Interaction(Member(USER, CH, name="userA"), s.guild)
+        task = asyncio.create_task(view.picker.callback(it))
+        await _po_settle()
+        return task, it
+
+    _, waiting = await choose("0")
+    check("a waiting pick says so on the menu",
+          "picked** is waiting" in str(waiting.original_edits[-1:]), waiting.original_edits)
+    _, extra = await choose("1")
+    check("a second pick from that menu is turned down privately",
+          amy.PICK_PENDING in text_of(None, extra) and extra.sent[-1].ephemeral, text_of(None, extra))
+    await s.clear()
+    await s.found("first")
+    check("a dropped pick takes the waiting note away and leaves the menu open",
+          waiting.original_edits[-1:] == [None] and not view.is_finished(), waiting.original_edits)
+    await s.ask("second")
+    await choose("1")
+    await choose("0")
+    await s.found("second")
+    check("...which can be used again, and queues one song",
+          s.heard() == ["first", "second", "other"], s.heard())
+
+
 async def _po_pick_dropped():
     for drop, words in (("clear", "queue was cleared"), ("stop", "Playback was stopped")):
         s = _Ordering()
@@ -2788,7 +2824,7 @@ amy.music.find_ffmpeg, amy.announce = lambda: "ffmpeg", lambda *a, **k: None
 try:
     for scenario in (_po_reversed, _po_first_fails, _po_middle_fails, _po_first_dies,
                      _po_hung, _po_after_the_limit, _po_stopped, _po_cleared, _po_picks,
-                     _po_pick_dropped, _po_ends_waiting, _po_ends_during_the_mix,
+                     _po_one_pick_per_menu, _po_pick_dropped, _po_ends_waiting, _po_ends_during_the_mix,
                      _po_playlist, _po_two_servers):
         asyncio.run(asyncio.wait_for(scenario(), 30))
 finally:

@@ -756,7 +756,7 @@ class GuildPlayer:
             self.pending_requests -= 1
 
     @contextmanager
-    def play_turn(self) -> Iterator[Callable[[], Coroutine[Any, Any, None]]]:
+    def play_turn(self) -> Iterator[Callable[..., Coroutine[Any, Any, None]]]:
         earlier = set(self.play_turns)
         loop = asyncio.get_running_loop()
         turn = loop.create_future()
@@ -769,9 +769,13 @@ class GuildPlayer:
 
         expiry = loop.call_later(PLAY_ORDER_WAIT, release)
 
-        async def wait_for_earlier() -> None:
-            if earlier:
-                await asyncio.wait(earlier)
+        async def wait_for_earlier(
+                on_wait: Optional[Callable[[], Coroutine[Any, Any, None]]] = None) -> None:
+            if all(done.done() for done in earlier):
+                return
+            if on_wait is not None:
+                await on_wait()
+            await asyncio.wait(earlier)
 
         try:
             yield wait_for_earlier

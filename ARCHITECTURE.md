@@ -819,7 +819,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   only the adding waits. `music_play` takes a `play_turn` on the server's `GuildPlayer` before it
   joins or looks anything up, and a `/search` pick takes one when it is clicked. Each holds it
   until its request is over and waits for every earlier turn, a failed one included, before it
-  queues. A turn also expires `PLAY_ORDER_WAIT` seconds after it was taken, so a hung lookup
+  queues. A menu takes one pick at a time (`PICK_PENDING`), and says on its message when the pick
+  has to wait. A turn also expires `PLAY_ORDER_WAIT` seconds after it was taken, so a hung lookup
   holds the server back once: later songs go ahead of it, still in their own order. A found song
   that is waiting is a `waiting_song`: `/stop` and `/clearqueue` drop it
   (`STOPPED_BEFORE_QUEUEING`, `CLEARED_BEFORE_QUEUEING`), as they would have cleared it from the
