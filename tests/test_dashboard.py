@@ -188,9 +188,10 @@ def speaks_both_languages():
              != sorted(re.findall(r"\{\w+\}", vietnamese[name]))]
     check("...with the same values to fill in", not fills, fills)
     named = set(re.findall(r'data-(?:t|name|hint)="(\w+)"', markup))
-    asked = named | set(re.findall(r'\b(?:t|notice)\("(\w+)"', rest))
+    calls = re.findall(r"\b(?:t|notice)\(([^()]*)", rest) + re.findall(r'trouble = ("\w+")', rest)
+    asked = named.union(*(re.findall(r'"(\w+)"', call) for call in calls))
     check("every label the page asks for exists", len(named) > 20 and asked <= english.keys(), asked - english.keys())
-    unused = [name for name in english if name not in named and '"%s"' % name not in rest]
+    unused = sorted(english.keys() - asked)
     check("no label is left over", not unused, unused)
     check("the page starts in English", '<html lang="en">' in page and 'language = "en"' in rest)
 

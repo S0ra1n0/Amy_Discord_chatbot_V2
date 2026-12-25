@@ -304,12 +304,12 @@ const WORDS = {
     "minutes": "đã chạy {minutes} phút",
     "hours": "đã chạy {hours} giờ {minutes} phút",
     "noAnswer": "Amy không trả lời. Có thể Amy đang khởi động lại. Đang thử lại.",
-    "noKey": "Trang này cần link trong cửa sổ console của Amy. Mỗi lần khởi động Amy tạo một link mới.",
+    "noKey": "Hãy mở trang bằng link trong cửa sổ console của Amy. Mỗi lần khởi động, Amy tạo một link mới.",
     "broken": "Trang của Amy gặp lỗi. Chi tiết nằm trong log. Đang thử lại.",
     "nothingSent": "Amy không trả lời. Có thể chưa có gì thay đổi.",
     "queue": "Hàng chờ",
     "queueEmpty": "Hàng chờ đang trống. Thêm bài trong Discord bằng /play.",
-    "nothing": "Chưa phát bài nào",
+    "nothing": "Không có bài nào đang phát",
     "pause": "Tạm dừng",
     "resume": "Phát tiếp",
     "skip": "Chuyển sang bài sau",
@@ -390,9 +390,9 @@ function setLanguage(chosen) {
   shownBefore.clear();
   if (state) {
     showManage();
-    showSandbox();
-    showModels();
-    if (commands) showOptions();
+    showSandbox().catch(console.error);
+    showModels().catch(console.error);
+    if (commands) showOptions(new FormData($("run")));
   }
   notice(trouble);
 }
@@ -419,7 +419,7 @@ function notice(name) {
   const shown = name && name !== "connecting";
   $("notice").hidden = !shown;
   setText($("notice"), shown ? t(name) : "");
-  for (const group of document.querySelectorAll("fieldset")) group.disabled = Boolean(name);
+  for (const group of document.querySelectorAll("fieldset, #server")) group.disabled = Boolean(name);
   if (name) {
     setText($("online"), t(shown ? "notConnected" : "connecting"));
     $("dot").classList.remove("on");
@@ -548,8 +548,8 @@ function showMessage(message) {
     return box;
   });
   const rows = message.components.map(row => el("div", { className: "row" }, ...row.components.map(p => showComponent(message, p))));
-  const node = el("div", { className: "message" },
-    el("strong", {}, message.author), message.private ? el("span", { className: "quiet" }, " " + t("private")) : "",
+  const node = el("div", { className: "message", lang: "en" },
+    el("strong", {}, message.author), message.private ? el("span", { className: "quiet", lang: language }, " " + t("private")) : "",
     el("br"), plain(message.content), ...embeds, ...rows);
   node.dataset.id = message.id;
   return node;
@@ -586,7 +586,7 @@ async function showSandbox() {
 }
 
 const command = () => commands.commands.find(c => c.name === $("command").value);
-function showOptions() {
+function showOptions(typed) {
   setText($("about"), command().description);
   $("options").replaceChildren(...command().options.map(o => {
     const choices = o.type === 8 ? commands.roles : o.type === 5 ? [["true", "true"], ["false", "false"]]
@@ -597,11 +597,12 @@ function showOptions() {
     if (o.type === 4) Object.assign(input, { min: o.min_value ?? "", max: o.max_value ?? "" });
     if (o.max_length) input.maxLength = o.max_length;
     Object.assign(input, { name: o.name, required: Boolean(o.required) });
-    return el("label", {}, `${o.name}${o.required ? "" : " " + t("optional")}: ${o.description}`, input);
+    if (typed?.has(o.name)) input.value = typed.get(o.name);
+    return el("label", { lang: "en" }, o.name, o.required ? "" : el("span", { lang: language }, " " + t("optional")), ": " + o.description, input);
   }));
 }
 
-$("command").addEventListener("change", showOptions);
+$("command").addEventListener("change", () => showOptions());
 $("run").addEventListener("submit", event => {
   event.preventDefault();
   const options = {};
