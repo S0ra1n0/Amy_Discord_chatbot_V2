@@ -1243,6 +1243,35 @@ check("/join while a song loads does not claim to start the queue",
       len(_answers) == 1 and "queued" not in _answers[0], _answers)
 
 
+async def _rejoins_as_the_idle_timer_ends(p, it):
+    old = it.guild.voice_client
+    old.guild = it.guild
+    old.channel = RealVoiceChannel(779, "Chung", [it.user])
+
+    async def connect(channel):
+        await asyncio.sleep(0.3)
+        it.guild.voice_client = VoiceClient(channel)
+        it.guild.voice_client.stopped = True
+
+    real = amy.voice.connect_to, amy.music.IDLE_DISCONNECT_DELAY
+    amy.voice.connect_to, amy.music.IDLE_DISCONNECT_DELAY = connect, 0.1
+    try:
+        p.idle_task = asyncio.create_task(amy.idle_disconnect(it.guild))
+        await asyncio.sleep(0)
+        await amy.replace_lost_voice(old)
+        await asyncio.sleep(0.1)
+        _answers.append((it.guild.voice_client is not old, it.guild.voice_client.disconnected))
+    finally:
+        amy.voice.connect_to, amy.music.IDLE_DISCONNECT_DELAY = real
+
+
+_answers.clear()
+p, _, _, _ = _play_through(["kept"], set(), act=_rejoins_as_the_idle_timer_ends)
+check("an idle timer already running doesn't leave the connection that replaced a lost one",
+      _answers == [(True, False)] and p.current is not None and p.current.title == "kept",
+      (_answers, p.current))
+
+
 async def _asks_for_one_at_a_time(p, it):
     for title, channel_id in (("x", 77), ("y", 88), ("z", 88)):
         p.text_channel_id = channel_id

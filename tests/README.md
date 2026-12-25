@@ -242,5 +242,6 @@ Several were written *after* a bug reached the running bot, and now stop it recu
 - `test_queue_cmds.py` - the saved position in a song belonged to the player, not to the song: after `/clearqueue`, `/remove 1` or `/shuffle` on a queue that waited to go on, another song started in its middle.
 - `test_queue_cmds.py` - a YouTube link that YouTube refused was answered "Only public YouTube and SoundCloud links work", and the now-playing card kept the old volume after `/volume`.
 - `test_filters.py`, `test_queue_mgmt.py` - found in the PR #40 review: without a network, updating the now-playing card raised out of `/volume` and out of a song's start, which then forgot what was playing; `/previous` could start a song in its middle.
+- `test_queue_cmds.py` - a leave timer that ran out while a lost voice connection was replaced disconnected the new one, with songs still queued.
 
 When fixing a bug, add the check that would have caught it.

@@ -914,7 +914,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   nothing can connect again. With someone listening and something to play, she joins the same
   channel once more and goes on from where voice dropped (`player.position()`, frozen since then); if
   joining fails, the queue is kept for the next `/join`. Otherwise she leaves as usual. Advances
-  from the old client's songs are ignored (`ended_on`).
+  from the old client's songs are ignored (`ended_on`). A leave timer already running is cancelled
+  first, so it can't disconnect the new client.
 - **`AmyVoiceClient.disconnect` stops discord.py's own retries first** (`give_up`: `_runner` and
   `_connector`). discord.py doesn't, and a retry left running rejoins a channel she left, or
   disconnects the client that replaced this one.

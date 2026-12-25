@@ -505,6 +505,7 @@ async def replace_lost_voice(vc: voice.AmyVoiceClient) -> None:
                 or (player.current is None and not player.queue)):
             await voice.leave_voice(guild, voice_manager, on_cleanup=cleanup_guild_music)
             return
+        player.cancel_idle()
         async with player.lock:
             await vc.disconnect(force=True)
             player.supersede_autoplay_lookup()
