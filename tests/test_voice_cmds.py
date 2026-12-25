@@ -1222,6 +1222,22 @@ async def _is_kicked_in_a_new_session(guild, vc, gateway):
     await asyncio.sleep(0.02)
     VoiceGateway.tell(gateway, None)
     await asyncio.sleep(0.5)
+    assert gateway.seen == [779, None, 779, None], gateway.seen
+    gateway.over = True
+
+
+async def _voice_closes_while_the_gateway_is_down(guild, vc, gateway):
+    gateway.goes_down()
+    await asyncio.sleep(0.05)
+    vc.ws.drop(4014)
+    await asyncio.sleep(0.1)
+    await gateway.starts_a_new_session()
+    await _wait_for(lambda: gateway.seen.count(779) > 1 and vc.is_connected(), 3)
+    joined = list(gateway.seen)
+    assert joined.count(779) == 2, joined
+    _the_voice_server_moves(guild, gateway)
+    await asyncio.sleep(0.4)
+    assert gateway.seen == joined, "a new voice server needs no new join"
     gateway.over = True
 
 
@@ -1658,6 +1674,8 @@ try:
                   ("voice", "new session", "during"), ("gateway", "new session", None),
                   ("gateway", "new session", "before"), ("gateway", "new session", "during"),
                   ("gateway", "new session", "after"))),
+            ("...also while the gateway is down, and a later server change is an ordinary one", [],
+             _voice_closes_while_the_gateway_is_down, None, _EndlessSong, first_goes_on),
             ("a kick in the new session is final, also when 4014 comes first", [],
              _is_kicked_in_a_new_session, None, _EndlessSong, gone),
             ("a kick that looks like her own lost leave brings her back, the next one is final", [],
