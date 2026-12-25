@@ -166,6 +166,9 @@ check("the last track finishing is recorded too (so /previous works once the que
 
 print()
 print("=== step_back ===")
+_half = music.Track(title="half", query="half", resume_at=30.0)
+music.step_back(None, deque([_half]), deque([_half]))
+check("the previous song starts from its beginning, even if it waited to go on", _half.resume_at == 0.0, _half.resume_at)
 h, q = deque([A, B]), deque([D])
 prev = music.step_back(C, q, h)
 check("goes to the most recent track", prev is B)

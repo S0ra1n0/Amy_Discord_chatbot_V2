@@ -240,5 +240,6 @@ Several were written *after* a bug reached the running bot, and now stop it recu
 - `test_voice_cmds.py`, `test_docs_audit.py` - CI 2026-12-25: a check interrupted the hanging voice socket after a fixed 0.1 s, too early on a slow machine; it now waits until the socket hangs. The runner shows every failed check, not only the end of a suite's output.
 - `test_queue_cmds.py` - the saved position in a song belonged to the player, not to the song: after `/clearqueue`, `/remove 1` or `/shuffle` on a queue that waited to go on, another song started in its middle.
 - `test_queue_cmds.py` - a YouTube link that YouTube refused was answered "Only public YouTube and SoundCloud links work", and the now-playing card kept the old volume after `/volume`.
+- `test_filters.py`, `test_queue_mgmt.py` - found in the PR #40 review: without a network, updating the now-playing card raised out of `/volume` and out of a song's start, which then forgot what was playing; `/previous` could start a song in its middle.
 
 When fixing a bug, add the check that would have caught it.

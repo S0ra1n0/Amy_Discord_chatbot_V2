@@ -161,6 +161,7 @@ def step_back(current: Optional[Track], queue: Deque[Track],
             break
     if current is not None:
         queue.appendleft(current)
+    prev.resume_at = 0.0
     queue.appendleft(prev)
     return prev
 

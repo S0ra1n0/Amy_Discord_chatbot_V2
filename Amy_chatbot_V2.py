@@ -1387,12 +1387,15 @@ async def refresh_now_playing(guild: discord.Guild, stopped: bool = False,
             return
         except discord.HTTPException:
             player.now_playing_msg = None  # deleted or unreachable; fall through
+        except DISCORD_ERRORS as e:
+            logs.log_failure("Could not update the now-playing card", e, DISCORD_ERRORS, logging.WARNING)
+            return
 
     try:
         player.now_playing_msg = await channel.send(
             embed=embed, view=view or discord.utils.MISSING)
-    except discord.HTTPException as e:
-        log.warning(f"Could not post now-playing message: {e}")
+    except DISCORD_ERRORS as e:
+        logs.log_failure("Could not post the now-playing card", e, DISCORD_ERRORS, logging.WARNING)
 #--------------------------------------
 
 #----Music Playback Engine------

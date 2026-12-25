@@ -308,6 +308,18 @@ try:
     asyncio.run(amy.refresh_now_playing(_ctx_it.guild))
     _card_ok(_msg.embed, "refresh_now_playing (edit in place)")
 
+    async def _unreachable(*_args, **_kwargs):
+        raise OSError("Cannot connect to host discord.com:443")
+
+    _msg.edit = _unreachable
+    asyncio.run(amy.refresh_now_playing(_ctx_it.guild))
+    check("a card that can't be updated without a network is kept for later",
+          amy.music_manager.player_for(_ctx_it.guild.id).now_playing_msg is _msg)
+    _real_send, _chan.send = _chan.send, _unreachable
+    amy.music_manager.player_for(_ctx_it.guild.id).now_playing_msg = None
+    asyncio.run(amy.refresh_now_playing(_ctx_it.guild))
+    _chan.send = _real_send
+
     _it_btn = Interaction(Member(USER, CH, name="userA"), _ctx_it.guild)
     _ctx_it.guild.voice_client._paused = True              # paused, so the button resumes
     _p.mark_paused()
