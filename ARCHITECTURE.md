@@ -661,10 +661,18 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   player, kept by `/stop`, cleared by `reset` (leaving), and not persisted.
 - **Build the new source before touching the old one.** `music.prepare_source` does the slow
   resolve and build; `restart_at` only calls `vc.stop()` once it has a source in hand. It
-  used to stop first, so a failed resolve dropped the track. It also re-pauses a paused track.
+  used to stop first, so a failed resolve dropped the track. It also re-pauses a paused track, reading that just before the swap so a
+  pause or resume pressed during the load stands.
   `vc.stop()` fires the old source's after-callback, so the caller holds `player.lock` across
   `restart_at`: after a successful restart the advance it queued finds the new source loaded
   and does nothing.
+- **A reload nobody asked to move catches up first** (`/filter`, `/volume`: `keep_place`, then
+  `catch_up`). The old source plays on for the seconds the new one takes to load, so the new one
+  drops frames until it reaches `player.position()`: track time, so a pause or voice drop drops
+  nothing, and each new frame counts at the NEW filter's rate. `/seek` and `/replay` go to the
+  chosen place. A source that ends cleanly within `CUT_OFF_MARGIN` of the song's length (or of a song
+  with no known length) is played anyway, so the queue moves on. FFmpeg also exits 0 on a broken
+  stream, so an earlier end counts as broken; one that breaks or takes `FIRST_FRAME_TIMEOUT` leaves the old source playing.
 - **`player.generation` lets `/stop` beat a start that is still resolving.** `play_track` and
   `restart_at` capture it before the seconds-long resolve and give up (cleaning up the FFmpeg
   source) if it changed. **Every deliberate stop goes through `GuildPlayer.stop_all()`**,

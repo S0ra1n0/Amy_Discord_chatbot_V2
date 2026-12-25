@@ -492,7 +492,7 @@ try:
 
     # restart_at can fail AFTER vc.stop() (starting the new source): the old source is gone, so
     # the message must not claim the track is still playing.
-    async def _seek_fails_after_stop(vc, player, track, after, position):
+    async def _seek_fails_after_stop(vc, player, track, after, position, catch_up=False):
         vc.stop()
         raise RuntimeError("ffmpeg gone")
     amy.music.restart_at = _seek_fails_after_stop
@@ -518,7 +518,7 @@ try:
     async def _record_refresh(guild, stopped=False, paused=False):
         seen["paused"] = paused
 
-    async def _seek_ok(vc, player, track, after, position):
+    async def _seek_ok(vc, player, track, after, position, catch_up=False):
         vc._paused = True                       # restart_at kept the track paused
         return True
 
@@ -563,7 +563,7 @@ _m7_saved = (amy.music.restart_at, amy.music.play_track, amy.refresh_now_playing
 _targets = []
 
 
-async def _record_restart(vc, player, track, after, position):
+async def _record_restart(vc, player, track, after, position, catch_up=False):
     _targets.append(position)
     return True
 
@@ -636,7 +636,7 @@ try:
         _popped.append(track.title)
         return True
 
-    async def _racy_restart(vc, player, track, after, position):
+    async def _racy_restart(vc, player, track, after, position, catch_up=False):
         vc.stopped = True                                   # old source stopped...
         asyncio.get_running_loop().create_task(amy.advance_playback(it.guild))  # ...callback
         await asyncio.sleep(0.02)                           # the seconds-long resolve
@@ -767,14 +767,14 @@ class _Passthrough(_discord.AudioSource):
         self.volume_built = volume
 
     def read(self):
-        return b""
+        return b"x"
 
 
 async def _vol_prepare(track, volume, start_at=0.0, filter_name="off", wanted=None):
     _vol_loads.append((track.title, volume, round(start_at)))
     if volume >= 0.99:
         return _Passthrough(volume)
-    return _discord.PCMVolumeTransformer(_discord.PCMAudio(io.BytesIO(b"")), volume=volume)
+    return _discord.PCMVolumeTransformer(_discord.PCMAudio(io.BytesIO(bytes(3840 * 500))), volume=volume)
 
 
 async def _vol_card(guild, paused=None):
