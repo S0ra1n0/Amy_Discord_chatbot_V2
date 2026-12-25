@@ -45,6 +45,7 @@ OPUS_PASSTHROUGH_THRESHOLD: float = 0.99
 SEEK_END_MARGIN: int = 2
 CUT_OFF_MARGIN: int = 10
 CUT_OFF_PROGRESS: int = 5
+CUT_OFF_LIMIT: int = 3
 STREAM_LOOKUPS: int = 4
 FIRST_FRAME_TIMEOUT: float = 10.0
 FAILURES_IN_A_ROW: int = 3
@@ -701,6 +702,8 @@ class GuildPlayer:
         self.filter_name: str = FILTER_OFF
         self.active_filter: str = FILTER_OFF
         self.resume_position: float = 0.0
+        self.times_cut_off: int = 0
+        self.waiting_for_network: bool = False
         self.generation: int = 0
         self.autoplay_lookup: Optional[object] = None
         self.skip_votes: Set[int] = set()
@@ -794,6 +797,7 @@ class GuildPlayer:
         track, position = self.current, self.position()
         return (track is not None and track.duration is not None and not track.is_local
                 and not self.skip_requested and not self.back_requested
+                and self.times_cut_off < CUT_OFF_LIMIT
                 and self.started_at is not None and position >= self.seek_offset + CUT_OFF_PROGRESS
                 and position < track.duration - CUT_OFF_MARGIN)
 
@@ -1089,6 +1093,8 @@ async def play_track(
         log.info(f"Not starting {track.title}: playback was stopped while it loaded")
         return False
     _start(voice_client, player, track, source, on_finished, start_at, filter_name)
+    if start_at == 0:
+        player.times_cut_off = 0
     player.new_play()
     return True
 
@@ -1122,6 +1128,7 @@ async def restart_at(
         raise discord.ClientException("voice dropped while the new source loaded")
     voice_client.stop()
     _start(voice_client, player, track, source, on_finished, position, filter_name)
+    player.times_cut_off = 0
     if was_paused:
         voice_client.pause()
         player.mark_paused()

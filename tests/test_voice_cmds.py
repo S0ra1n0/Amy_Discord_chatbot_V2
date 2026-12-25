@@ -948,7 +948,7 @@ def drops_while_playing(problems, meanwhile, songs, drop=_voice_drops, song=_End
                 _drops_while_loading.pop()
                 vc.ws.drop(4006)
                 await _wait_for(lambda: not vc.is_connected())
-            return song() if len(starts) == 1 else _EndlessSong()
+            return song() if len(starts) == 1 or song is _SongCutOff else _EndlessSong()
 
         def send(self, data, *, encode=True):
             sent.append(self)
@@ -1173,15 +1173,18 @@ def _cut_off(vc, seconds=30):
     song.cut.set()
 
 
-def _in_this_order(notices_first, returns, cut=None):
+def _in_this_order(notices_first, returns, cut=None, code=4006):
     async def drop(guild, vc, gateway):
         gateway.goes_silent()
         if cut == "before":
             _cut_off(vc)
             await asyncio.sleep(0.1)
         if notices_first == "voice":
-            vc.ws.drop(1006)
-            await _wait_for(lambda: 779 in gateway.vanished)
+            vc.ws.drop(1006 if code == 4006 else code)
+            if code == 4006:
+                await _wait_for(lambda: 779 in gateway.vanished)
+            else:
+                await asyncio.sleep(0.1)
         gateway.goes_down()
         if cut == "during":
             _cut_off(vc)
@@ -1193,9 +1196,10 @@ def _in_this_order(notices_first, returns, cut=None):
         if notices_first == "gateway":
             await asyncio.sleep(0.1)
             joins = gateway.seen.count(779)
-            vc.ws.drop(4006)
+            vc.ws.drop(code)
             await _wait_for(lambda: gateway.seen.count(779) > joins, 3)
         await _wait_for(lambda: vc.is_connected() and guild.voice_client is vc, 3)
+        assert gateway.seen.count(779) > 1, "she didn't join again"
         if cut == "after":
             _cut_off(vc)
         await asyncio.sleep(0.4)
@@ -1207,6 +1211,18 @@ def _in_this_order(notices_first, returns, cut=None):
 
 
 _calm = []
+
+
+async def _is_kicked_in_a_new_session(guild, vc, gateway):
+    gateway.goes_down()
+    await gateway.starts_a_new_session()
+    await asyncio.sleep(0.1)
+    gateway.seen.append(779)
+    vc.ws.drop(4014)
+    await asyncio.sleep(0.02)
+    VoiceGateway.tell(gateway, None)
+    await asyncio.sleep(0.5)
+    gateway.over = True
 
 
 async def _is_kicked_after_a_leave_that_vanished(guild, vc, gateway):
@@ -1257,6 +1273,70 @@ async def _speaks_through_the_outage(guild, vc, gateway):
     await _wait_for(lambda: ended)
 
 
+async def _ends_early_again_and_again(guild, vc, gateway):
+    player = amy.music_manager.player_for(500)
+    player.current.query = "https://youtu.be/first"
+
+    async def ends_at(seconds):
+        ended = vc.source
+        _cut_off(vc, seconds)
+        await _wait_for(lambda: vc.source not in (None, ended) and vc.is_playing(), 2)
+
+    for seconds in (12, 22, 32):
+        await ends_at(seconds)
+    interaction = Interaction(guild.get_member(USER), guild)
+    await amy.music_seek(amy.MusicContext.build(interaction, guild), "0:04")
+    for seconds in (12, 22, 32, 42, 12):
+        await ends_at(seconds)
+    gateway.over = True
+
+
+async def _waits_for_the_network(guild, vc, gateway, then):
+    player = amy.music_manager.player_for(500)
+    gateway.goes_silent()
+    _cut_off(vc)
+    await _wait_for(lambda: _failed_lookups[-1])
+    await asyncio.sleep(0.1)
+    await then(player)
+    gateway.network = True
+    await asyncio.sleep(0.5)
+    gateway.over = True
+
+
+async def _is_saved_and_skipped_while_waiting(guild, vc, gateway):
+    async def look(player):
+        amy.snapshot_player(500)
+        _while_waiting.append(round(amy.db.load_player_state(500)["resume_position"], -1))
+        ctx = amy.MusicContext.build(Interaction(guild.get_member(USER), guild), guild)
+        _while_waiting.append(text_of(await amy.music_skip(ctx)))
+
+    await _waits_for_the_network(guild, vc, gateway, look)
+    _while_waiting.append(text_of(amy.nothing_playing(SimpleNamespace(
+        queue=[1], lock=asyncio.Lock(), waiting_for_network=amy.music_manager.player_for(500).waiting_for_network))))
+
+
+async def _is_stopped_during_the_network_check(guild, vc, gateway):
+    player, real = amy.music_manager.player_for(500), amy.voice.discord_answers
+
+    async def checks_slowly():
+        if len(_stopped) == 0:
+            _stopped.append(True)
+            player.stop_all()
+        return False
+
+    amy.voice.discord_answers = checks_slowly
+    real_delay, amy.music.IDLE_DISCONNECT_DELAY = amy.music.IDLE_DISCONNECT_DELAY, 60
+    gateway.goes_silent()
+    _cut_off(vc)
+    await _wait_for(lambda: _stopped)
+    await asyncio.sleep(0.1)
+    amy.voice.discord_answers, gateway.network = real, True
+    await asyncio.sleep(0.5)
+    amy.music.IDLE_DISCONNECT_DELAY = real_delay
+    gateway.over = True
+
+
+_while_waiting, _stopped = [], []
 _ended_early = []
 
 
@@ -1570,6 +1650,16 @@ try:
                dict(first_goes_on, starts=[("first", 0), ("first", 30)] if cut else [("first", 0)]))
               for first in ("voice", "gateway") for returns in ("resume", "new session")
               for cut in (None, "before", "during", "after")),
+            *((f"voice closed with 4014, {first} notices first, {returns}, song cut off {cut or 'never'}", [],
+               _in_this_order(first, returns, cut, 4014), None, _SongCutOff,
+               dict(first_goes_on, starts=[("first", 0), ("first", 30)] if cut else [("first", 0)]))
+              for first, returns, cut in (
+                  ("voice", "resume", None), ("voice", "new session", None),
+                  ("voice", "new session", "during"), ("gateway", "new session", None),
+                  ("gateway", "new session", "before"), ("gateway", "new session", "during"),
+                  ("gateway", "new session", "after"))),
+            ("a kick in the new session is final, also when 4014 comes first", [],
+             _is_kicked_in_a_new_session, None, _EndlessSong, gone),
             ("a kick that looks like her own lost leave brings her back, the next one is final", [],
              _is_kicked_after_a_leave_that_vanished, None, _EndlessSong, gone),
             ("she leaves a channel that emptied during the outage", [],
@@ -1586,7 +1676,7 @@ try:
         except Exception as e:
             got = repr(e)
         verify(label, got == dict(expect, one_client=True), got)
-    verify("...and she doesn't leave and join again and again", len(_calm) == 17 and all(_calm), _calm)
+    verify("...and she doesn't leave and join again and again", len(_calm) == 24 and all(_calm), _calm)
     for label, songs, drop, expect in (
             ("a short network failure uses up no song", ["s%d" % i for i in range(5)],
              _in_this_order("gateway", "resume", "before"),
@@ -1597,6 +1687,17 @@ try:
             ("...unless there is nothing left of it", ["preview", "second"], _ends_early_without_a_drop,
              dict(first_goes_on, starts=[("preview", 0), ("preview", 30), ("second", 0)],
                   current="second", queue=[])),
+            ("...at most three times, and a seek or a new song begins a new count", ["first", "second"],
+             _ends_early_again_and_again,
+             dict(first_goes_on, starts=[("first", at) for at in (0, 10, 20, 30, 0, 10, 20, 30)]
+                  + [("second", 0), ("second", 10)],
+                  current="second", queue=[])),
+            ("a song that waits for the network is saved, and /skip says what she waits for",
+             ["first", "second"], _is_saved_and_skipped_while_waiting,
+             dict(first_goes_on, starts=[("first", 0), ("first", 30)])),
+            ("/stop while the network is checked is final", ["first", "second"],
+             _is_stopped_during_the_network_check,
+             dict(playing=False, starts=[("first", 0)], current=None, queue=[], voice="connected")),
             ("two reports of the same gateway loss are fine", ["first", "second"],
              _gateway_is_lost_twice_at_once, first_goes_on),
             ("an old client that notices late leaves the new one alone", ["first", "second"],
@@ -1614,6 +1715,9 @@ try:
         except Exception as e:
             got = repr(e)
         verify(label, got == dict(expect, one_client=True), got)
+    verify("...the saved position and what /skip says are right", len(_while_waiting) == 3
+           and _while_waiting[0] == 30 and "by itself" in _while_waiting[1]
+           and "/join" not in _while_waiting[1] and "/join" in _while_waiting[2], _while_waiting)
     verify("...which then counts as played, without a message",
            _ended_early == [([], []), (["preview"], [])], _ended_early)
     verify("a song that can't be looked up without a network is tried once, then waits",

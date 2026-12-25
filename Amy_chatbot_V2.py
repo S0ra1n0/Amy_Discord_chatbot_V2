@@ -456,7 +456,8 @@ def snapshot_player(guild_id: int) -> None:
             volume=player.volume,
             voice_channel_id=channel.id if channel else None,
             text_channel_id=player.text_channel_id,
-            resume_position=player.position() if player.current is not None else 0.0,
+            resume_position=(player.position() if player.current is not None
+                             else player.resume_position),
         )
     except Exception:       # boundary: a failed save must not stop playback or the snapshot tick
         log.warning(f"Could not save the queue for guild {guild_id}", exc_info=True)
@@ -1492,7 +1493,12 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
         except Exception as e:      # any failure skips this track, never the whole queue
             logs.log_failure(f"Could not play '{next_track.title}'", e,
                         music.lookup_errors() + DISCORD_ERRORS)
-            if not started and not (vc.is_connected() and await voice.is_online()):
+            generation = player.generation
+            online = started or vc.is_connected() and await voice.is_online()
+            if player.generation != generation:
+                await finish_playback(guild, player)
+                return
+            if not online:
                 player.queue.appendleft(next_track)
                 player.resume_position = start_at
                 player.current = None
@@ -1527,7 +1533,12 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
 
 
 async def advance_once_online(guild: discord.Guild) -> None:
-    await voice.had_to_wait_for_the_network()
+    player = music_manager.player_for(guild.id)
+    player.waiting_for_network = True
+    try:
+        await voice.had_to_wait_for_the_network()
+    finally:
+        player.waiting_for_network = False
     await advance_playback(guild)
 
 
@@ -1568,6 +1579,7 @@ async def advance_playback(guild: discord.Guild,
         if player.was_cut_off():
             log.info("The song ended too early - playing the rest")
             player.play_rest_of_current()
+            player.times_cut_off += 1
 
         # A user-requested skip overrides TRACK loop for this one advance; a /previous has
         # already arranged the queue. Both are one-shot.
@@ -2382,6 +2394,8 @@ async def recheck_skip_vote(guild: discord.Guild) -> bool:
 
 
 def nothing_playing(player: music.GuildPlayer) -> Reply:
+    if player.queue and player.waiting_for_network:
+        return _error("I'm waiting for the network. The next song starts by itself once it is back.")
     if player.queue and not player.lock.locked():
         return _error(f"Nothing is playing, but {len(player.queue)} song(s) are waiting: "
                       "use `/join` to start them.")
