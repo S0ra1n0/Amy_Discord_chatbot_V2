@@ -2665,12 +2665,12 @@ async def _po_cleared():
     reply = await s.clear()
     check("/clearqueue counts a song waiting for its turn, with nothing else queued",
           "Cleared **1**" in reply, reply)
+    again = await s.clear()
+    check("...and counts it only once", "already empty" in again, again)
     await s.found("first")
     check("...and drops it, keeping the song playing and the one still being looked up",
           s.heard() == ["playing", "first"] and not s.guild.voice_client.stopped, s.heard())
     check("...and says so to who asked", "queue was cleared" in s.said("second"), s.said("second"))
-    check("...and counts it only once", "Cleared **1**" in await s.clear())
-
 
 async def _po_picks():
     s = _Ordering()
@@ -2701,10 +2701,13 @@ async def _po_pick_dropped():
 
 async def _po_song_ends(during_the_mix_lookup):
     mix = asyncio.Event()
+    looked_up = []
 
     async def _related(last):
+        looked_up.append(last.title)
         await mix.wait()
-        return [make_track(amy, "related")]
+        return [amy.music.Track(title="related", query="https://youtu.be/zzzzzzzzzzz",
+                                duration=60, requested_by="Autoplay")]
 
     amy.music.should_autoplay = lambda **facts: facts["enabled"]
     amy.autoplay_on, amy.autoplay_candidates = lambda guild_id: True, _related
@@ -2726,6 +2729,8 @@ async def _po_song_ends(during_the_mix_lookup):
         check("autoplay stands aside for a waiting song (%s)"
               % ("found during the Mix lookup" if during_the_mix_lookup else "already waiting"),
               "related" not in s.heard(), s.heard())
+        if not during_the_mix_lookup:
+            check("...without asking YouTube for one", looked_up == [], looked_up)
         await s.found("first")
         check("...which then plays in its order", s.heard() == ["first", "second"], s.heard())
     finally:
