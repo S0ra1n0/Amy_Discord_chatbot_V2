@@ -655,7 +655,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   identical `/filter` at once restart once. Idle (or a non-http track) only stores the preset and
   speaks the `filter_later` line, never the "changed" one. A restart that fails or is overtaken by
   `/stop` puts `filter_name` back; because `restart_at` can fail after `vc.stop()`, the failure
-  reply checks `music_active` and says playback stopped instead of "still playing". A filter forces
+  reply checks `music_active` and then says playback stopped, or that the song goes on
+  (`was_cut_off`), instead of "still playing". A filter forces
   the PCM path in `build_source` (opus passthrough can't change samples). Filters touch the music
   source only, so Amy's voice, mixed in by the `Mixer`, is never filtered. The filter is per
   player, kept by `/stop`, cleared by `reset` (leaving), and not persisted.
@@ -673,6 +674,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   chosen place. A source that ends cleanly within `CUT_OFF_MARGIN` of the song's length (or of a song
   with no known length) is played anyway, so the queue moves on. FFmpeg also exits 0 on a broken
   stream, so an earlier end counts as broken; one that breaks or takes `FIRST_FRAME_TIMEOUT` leaves the old source playing.
+- **The clock stops when the sound does.** `_start` wraps the after-callback and keeps the place
+  where that source ended (`GuildPlayer.source_end`), which `position` then returns. The advance may
+  wait seconds for the lock, held by a rebuild that fails, and would otherwise go on too late. That
+  rebuild's reply says the song goes on when `was_cut_off` says so.
 - **`player.generation` lets `/stop` beat a start that is still resolving.** `play_track` and
   `restart_at` capture it before the seconds-long resolve and give up (cleaning up the FFmpeg
   source) if it changed. **Every deliberate stop goes through `GuildPlayer.stop_all()`**,

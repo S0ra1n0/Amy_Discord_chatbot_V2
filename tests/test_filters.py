@@ -488,9 +488,14 @@ try:
     music.restart_at = fails_after_stop
     p, it, vc = world(9008)
     out = slash(it, "nightcore")
-    check("filter: failure after stop says playback stopped, not 'still playing'",
-          "stopped playing" in out and "still playing" not in out, out)
+    check("filter: failure after stop says the song goes on from there, not 'still playing'",
+          "where it broke off" in out and "still playing" not in out, out)
     check("...and the preset is put back", p.filter_name == "off", p.filter_name)
+    p, it, vc = world(9020)
+    p.current.duration = 41
+    out = slash(it, "nightcore")
+    check("...or that it stopped, when the song was as good as over",
+          "stopped playing" in out and "still playing" not in out, out)
     music.restart_at = fake_restart
 
     # a /filter while an advance is LOADING the next song (lock held, nothing audible yet): it
@@ -697,6 +702,47 @@ try:
     p, vc, src, started, out = rebuild(9112, volume, source=Hangs(at_read=lambda s: s.reads == 2 and released.wait(5)))
     check("a stream that hangs while catching up is given up and released",
           not started and src.cleaned and "still playing" in out, (started, src.cleaned, out))
+
+    def cut_off_while_loading(gid, command):
+        p, it, vc = world(gid, who=OWNER)
+        advanced = []
+
+        async def refused(track):
+            vc.stopped = True
+            vc.after(None)
+            p.started_at -= LOAD
+            raise ValueError("refused")
+
+        async def scenario():
+            after = music.make_after_callback(asyncio.get_running_loop(), lambda: advance(it.guild))
+            music._start(vc, p, p.current, Loaded(), after, 0.0)
+            p.started_at -= 20
+            music.resolve_stream_url = refused
+            result = await command(amy.MusicContext.build(it, it.guild))
+            for _ in range(500):
+                if advanced:
+                    break
+                await asyncio.sleep(0.01)
+            return result
+
+        async def advance(guild):
+            async with p.lock:
+                advanced.append((p.was_cut_off(), p.position()))
+
+        out = text_of(asyncio.run(scenario()))
+        ended_at = p.position()
+        p.mark_stopped()
+        check("a stop forgets where the last source ended", ended_at >= 20.0 and p.position() == 0.0,
+              (ended_at, p.position()))
+        return advanced, out
+
+    for gid, what, command in ((9117, "/volume", volume), (9118, "/seek", lambda ctx: amy.music_seek(ctx, "1:30")),
+                               (9119, "/filter", filtered("nightcore"))):
+        advanced, out = cut_off_while_loading(gid, command)
+        check("%s refused after the old stream broke off: the clock stopped with the sound" % what,
+              len(advanced) == 1 and advanced[0][0] and 20.0 <= advanced[0][1] < 20.5, (advanced, out))
+        check("...and the answer doesn't say the song stopped",
+              "stopped playing" not in out and "where it broke off" in out, out)
 finally:
     (music.resolve_stream_url, music.build_source, music.FIRST_FRAME_TIMEOUT,
      music.restart_at, amy.announce, amy.refresh_now_playing) = _fakes_real

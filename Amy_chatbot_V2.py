@@ -2657,6 +2657,9 @@ async def _restart_playing(
             if music.music_active(vc, player):
                 return _error(f"I couldn't {failed}, so **{markup.escape_markdown(track.title)}** is still playing "
                               "as it was.")
+            if player.was_cut_off():
+                return _error(f"I couldn't {failed}. **{markup.escape_markdown(track.title)}** goes on from "
+                              "where it broke off.")
             return _error(f"I couldn't {failed}, and **{markup.escape_markdown(track.title)}** stopped playing.")
         if not moved:
             if player.skip_requested:   # restart_at gave way to a skip (a /stop clears the flag)

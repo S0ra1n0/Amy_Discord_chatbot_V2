@@ -701,6 +701,7 @@ class GuildPlayer:
         self.volume: float = DEFAULT_VOLUME
         self.idle_task: Optional[asyncio.Task] = None
         self.retry: Optional[asyncio.Task] = None
+        self.source_end: List[float] = []
         self.lock: asyncio.Lock = asyncio.Lock()
         self.skip_requested: bool = False
         self.history: Deque[Track] = deque(maxlen=MAX_HISTORY)
@@ -854,9 +855,12 @@ class GuildPlayer:
         self.started_at = None
         self.paused_at = self.voice_lost_at = None
         self.seek_offset = 0.0
+        self.source_end = []
         self.active_filter = FILTER_OFF
 
     def position(self, now: Optional[float] = None) -> float:
+        if self.source_end:
+            return self.source_end[0]
         return elapsed_seconds(self.started_at, self.frozen_at, self.seek_offset,
                                time.monotonic() if now is None else now, self.rate)
 
@@ -1166,9 +1170,16 @@ def _start(voice_client: discord.VoiceClient, player: GuildPlayer, track: Track,
             player.speech_only = False
             voice_client.stop()
         source = mixer.Mixer(source, player.speech, player.duck, player.on_hold_done)
-    voice_client.play(source, after=on_finished)
+    source_end: List[float] = []
+
+    def finished(error: Optional[Exception]) -> None:
+        source_end.append(player.position())
+        on_finished(error)
+
+    voice_client.play(source, after=finished)
     player.active_filter = filter_name
     player.mark_started(start_at)
+    player.source_end = source_end
     log.info(f"Now playing: {track.title}"
              + (f" (from {format_duration(int(start_at))})" if start_at else "")
              + (f" [{filter_name}]" if filter_chain(filter_name) else ""))
