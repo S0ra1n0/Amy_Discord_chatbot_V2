@@ -661,7 +661,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   player, kept by `/stop`, cleared by `reset` (leaving), and not persisted.
 - **Build the new source before touching the old one.** `music.prepare_source` does the slow
   resolve and build; `restart_at` only calls `vc.stop()` once it has a source in hand. It
-  used to stop first, so a failed resolve dropped the track. It also re-pauses a paused track.
+  used to stop first, so a failed resolve dropped the track. It also re-pauses a paused track, reading that just before the swap so a
+  pause or resume pressed during the load stands.
   `vc.stop()` fires the old source's after-callback, so the caller holds `player.lock` across
   `restart_at`: after a successful restart the advance it queued finds the new source loaded
   and does nothing.

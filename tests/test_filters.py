@@ -568,7 +568,7 @@ class Loaded(discord.AudioSource):
         self.cleaned = True
 
 
-def rebuild(gid, command, source=None, filter_before="off", paused=False, at=40.0, duration=600):
+def rebuild(gid, command, source=None, filter_before="off", paused=False, at=40.0, duration=600, loading=None):
     p, it, vc = world(gid, who=OWNER)
     p.current.duration = duration
     p.filter_name = p.active_filter = filter_before
@@ -582,6 +582,8 @@ def rebuild(gid, command, source=None, filter_before="off", paused=False, at=40.
     async def slow_resolve(track):
         if p.frozen_at is None:
             p.started_at -= LOAD
+        if loading is not None:
+            loading(vc, p)
         return "https://stream/x"
 
     async def build(url, volume, ffmpeg, start_at=0.0, filter_name="off"):
@@ -657,6 +659,9 @@ try:
     check("the new stream breaking meanwhile: the old one stays",
           not started and not vc.stopped and src.cleaned and "still playing" in out, (out, src.cleaned))
 
+    def p_of(gid):
+        return amy.music_manager.player_for(gid)
+
     def at_frame_10(action):
         return lambda source: action(source) if source.reads == 10 else None
 
@@ -672,6 +677,14 @@ try:
         9111, volume, source=Loaded(at_read=at_frame_10(lambda s: setattr(s.vc, "disconnected", True))))
     check("voice dropping while catching up: nothing starts, the source is released",
           not started and src.cleaned, (started, src.cleaned, out))
+
+    p, vc, src, started, out = rebuild(
+        9115, volume, source=Loaded(at_read=at_frame_10(lambda s: music.pause_music(s.vc, p_of(9115)))))
+    check("a pause pressed while it loads stays after the swap", started and vc.is_paused()
+          and p.paused_at is not None, (started, vc.is_paused(), p.paused_at))
+    p, vc, src, started, out = rebuild(9116, volume, paused=True, loading=music.resume_music)
+    check("a resume pressed while it loads stays after the swap", started and not vc.is_paused()
+          and p.paused_at is None, (started, vc.is_paused(), p.paused_at))
 
     released = threading.Event()
 

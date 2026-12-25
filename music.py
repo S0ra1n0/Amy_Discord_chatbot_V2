@@ -1146,7 +1146,6 @@ async def restart_at(
     catch_up: bool = False,
 ) -> bool:
     generation = player.generation
-    was_paused = music_paused(voice_client)
     filter_name = player.filter_name
     if player.skip_requested:
         log.info(f"Not seeking {track.title}: it was already skipped")
@@ -1171,6 +1170,7 @@ async def restart_at(
     if not voice_client.is_connected():
         _discard(source)
         raise discord.ClientException("voice dropped while the new source loaded")
+    was_paused = music_paused(voice_client)
     voice_client.stop()
     _start(voice_client, player, track, source, on_finished, position, filter_name)
     player.times_cut_off = 0
