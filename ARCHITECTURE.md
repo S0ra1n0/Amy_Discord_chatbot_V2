@@ -1362,6 +1362,9 @@ rules come first. `test_dashboard.py` guards each one.
   Content-Security-Policy allows by hash (`inline_hash`), so injected markup can't run. The page
   builds its elements with `textContent` and `append` only. Song titles, server names and log
   lines are written by strangers.
+- **Every label of the page is in `WORDS`, in English and Vietnamese**, written as plain JSON so the test can
+  read it: markup names a label with `data-t`, `data-name` or `data-hint`, the script with `t("...")`. What the server
+  sends (replies, log lines, titles) is shown as it is, in an element marked `lang="en"` where Amy wrote it.
 - **The page never shows chat text or settings.** `RecentProblems` keeps WARNING and above without
   tracebacks, and starts after the settings are parsed, whose warnings can show a number from `.env`.
 - **Its controls are the slash commands' own functions**: `set_chat_enabled` for `/toggle`, `ModelManager.switch`,

@@ -836,13 +836,17 @@ Set `DASHBOARD_PORT=8765` in `.env` and restart Amy. Her console then shows a li
 `Dashboard: http://127.0.0.1:8765/#...`. Open that whole link on the same computer.
 
 The page shows whether Amy is online, how long she has been running, her voice channel, the song and
-its position, the queue, the chat model, the volume and recent warnings and errors. It can:
+its position, the queue, the chat model, the volume and recent warnings and errors. On a computer screen the
+queue, the settings and the warnings are side by side, with the player along the bottom. It can:
 
 - turn chat replies on or off (the same setting as `/toggle`)
 - turn music on or off. Off stops the song and clears the queue, and every music command answers that
   music is off, until you turn it on again here. Both switches survive a restart
-- pick the chat model (as `/model` does) and set the volume
+- pick the chat model (as `/model` does) and set the volume, also while she is in no voice channel
 - pause, resume, skip and stop
+
+The page is in English, with a switch to Vietnamese at the top that your browser remembers. It changes the
+page's own labels only: Amy's answers, log lines and song titles stay as they are.
 
 **Anyone who can open the link on this computer can control Amy**, with the rights of the server's
 owner. Don't share it or a screenshot of the console. The part after `#` is a key that Amy makes anew
