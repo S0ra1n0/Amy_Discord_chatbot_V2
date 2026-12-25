@@ -63,8 +63,18 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; padding:
 section { background: var(--card); border-radius: .9rem; padding: 1.15rem 1.25rem; }
 .side, #try { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
 .head { display: flex; align-items: baseline; gap: .5rem; margin-bottom: .7rem; }
-#queue li { display: flex; align-items: center; gap: .75rem; min-height: 2.9rem; padding: .3rem .25rem; }
+.list section { display: flex; flex-direction: column; }
+.tools { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; align-items: center; margin: .8rem 0 .5rem; padding-bottom: .8rem; border-bottom: 1px solid var(--line); }
+.tools label { display: flex; align-items: center; gap: .5rem; }
+.tools select { width: auto; }
+#queue li { display: flex; align-items: center; gap: .5rem; }
 #queue li + li { border-top: 1px solid var(--line); }
+#queue button { border: 0; background: none; }
+#queue button:hover:enabled { background: var(--raise); }
+#queue button:focus-visible { outline-offset: -2px; }
+#queue button:disabled { opacity: 1; }
+#queue .jump { flex: 1; min-width: 0; display: flex; align-items: center; gap: .75rem; padding: .3rem .25rem; text-align: left; }
+#queue .remove { width: 2.75rem; padding: 0; flex: none; font-size: 1.3rem; line-height: 1; color: var(--quiet); }
 #queue .place { min-width: 1.5rem; text-align: right; }
 #queue .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
@@ -93,10 +103,6 @@ footer { position: sticky; bottom: 0; background: var(--card); border-top: 1px s
 .transport button:hover:enabled { background: var(--raise); }
 .transport #pause, .transport #pause:hover:enabled { background: var(--accent); color: var(--on-accent); }
 .bar { display: flex; align-items: center; gap: .6rem; }
-progress { appearance: none; flex: 1; min-width: 0; height: .35rem; border: 0; border-radius: 1rem; overflow: hidden; background: var(--track); }
-progress::-webkit-progress-bar { background: var(--track); }
-progress::-webkit-progress-value { background: var(--accent); }
-progress::-moz-progress-bar { background: var(--accent); }
 .loud { display: flex; align-items: center; gap: .6rem; justify-self: end; width: min(100%, 14rem); }
 .loud output { min-width: 2.8rem; text-align: right; }
 input[type=range] { appearance: none; width: 100%; height: 1.75rem; background: none; margin: 0; cursor: pointer; border-radius: .4rem; }
@@ -126,6 +132,9 @@ input[type=range]::-moz-range-thumb { width: 1rem; height: 1rem; border: 0; bord
   body:not(.sandbox) { height: 100dvh; }
   body:not(.sandbox) main { grid-template-rows: minmax(0, 1fr); min-height: 0; }
   body:not(.sandbox) main > * { max-height: 100%; overflow: auto; }
+  body:not(.sandbox) main > .list { display: grid; grid-template-rows: minmax(0, 1fr); overflow: visible; }
+  body:not(.sandbox) .list section { min-height: 0; }
+  body:not(.sandbox) #queue { overflow: auto; }
 }
 @media (max-width: 47.99rem) {
   header { padding-inline: 1rem; }
@@ -153,14 +162,26 @@ input[type=range]::-moz-range-thumb { width: 1rem; height: 1rem; border: 0; bord
   <p id="notice" role="alert" hidden></p>
 </header>
 <main>
-  <section>
-    <div class="head"><h2 data-t="queue"></h2><span id="count" class="time"></span></div>
-    <p id="queue-empty" hidden class="quiet" data-t="queueEmpty"></p>
-    <ol id="queue"></ol>
-  </section>
+  <fieldset class="list" disabled>
+    <section>
+      <div class="head"><h2 data-t="queue"></h2><span id="count" class="time"></span></div>
+      <form id="add" class="row">
+        <input id="song" class="grow" maxlength="500" autocomplete="off" data-name="song" data-hint="songHint">
+        <button id="add-song" class="main" data-t="add"></button>
+      </form>
+      <div class="tools">
+        <button id="shuffle" type="button" data-t="shuffle"></button>
+        <label><span data-t="loop"></span> <select id="loop"><option value="off" data-t="off"></option><option value="track" data-t="loopTrack"></option><option value="queue" data-t="loopQueue"></option></select></label>
+        <label><span data-t="filter"></span> <select id="filter"><option value="off" data-t="off"></option><option value="bass boost" data-t="bassBoost"></option><option value="nightcore" data-t="nightcore"></option><option value="slowed" data-t="slowed"></option></select></label>
+      </div>
+      <p id="queue-empty" hidden class="quiet" data-t="queueEmpty"></p>
+      <ol id="queue"></ol>
+    </section>
+  </fieldset>
   <fieldset class="side" disabled>
     <section>
       <h2 data-t="settings"></h2>
+      <label class="setting"><span data-t="autoplay"></span><input id="autoplay" type="checkbox" role="switch"><span class="quiet" data-t="autoplayHint"></span></label>
       <label class="setting"><span data-t="chat"></span><input id="chat" type="checkbox" role="switch"><span class="quiet" data-t="chatHint"></span></label>
       <label class="setting"><span data-t="music"></span><input id="music" type="checkbox" role="switch"><span class="quiet" data-t="musicHint"></span></label>
       <label class="setting"><span data-t="model"></span><select id="model"></select><span id="model-note" class="quiet"></span></label>
@@ -212,13 +233,14 @@ input[type=range]::-moz-range-thumb { width: 1rem; height: 1rem; border: 0; bord
     <div>
       <div class="transport">
         <button id="stop" type="button" data-name="stop"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h12v12H6z"/></svg></button>
+        <button id="previous" type="button" data-name="previous"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2.4v14H6zM19 5v14l-9.4-7z"/></svg></button>
         <button id="pause" type="button" data-name="pause">
           <svg id="pause-icon" class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 5h4v14h-4zM13.5 5h4v14h-4z"/></svg>
           <svg id="resume-icon" hidden class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15L19.5 12z"/></svg>
         </button>
         <button id="skip" type="button" data-name="skip"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.6 5H18v14h-2.4zM5 5v14l9.4-7z"/></svg></button>
       </div>
-      <div class="bar"><span id="at" class="time"></span><progress id="bar" data-name="position"></progress><span id="length" class="time"></span></div>
+      <div class="bar"><span id="at" class="time"></span><input id="seek" type="range" min="0" value="0" data-name="position"><span id="length" class="time"></span></div>
     </div>
     <div class="loud">
       <svg class="icon line" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></svg>
@@ -247,16 +269,34 @@ const WORDS = {
     "broken": "Amy's page hit a problem. Her log has the details. Trying again.",
     "nothingSent": "Amy didn't answer. Nothing may have changed.",
     "queue": "Queue",
-    "queueEmpty": "The queue is empty. Add songs in Discord with /play.",
+    "queueEmpty": "The queue is empty. Add a song above, or in Discord with /play.",
+    "song": "Song name or link",
+    "songHint": "Song name, YouTube or SoundCloud link",
+    "add": "Add",
+    "searching": "Looking for the song.",
+    "jump": "Play {title} now and drop the songs before it",
+    "remove": "Remove {title}",
+    "shuffle": "Shuffle",
+    "loop": "Loop",
+    "off": "Off",
+    "loopTrack": "This song",
+    "loopQueue": "Whole queue",
+    "filter": "Filter",
+    "bassBoost": "Bass boost",
+    "nightcore": "Nightcore",
+    "slowed": "Slowed",
     "nothing": "Nothing is playing",
     "pause": "Pause",
     "resume": "Resume",
     "skip": "Skip to the next song",
+    "previous": "Back to the previous song",
     "stop": "Stop and clear the queue",
     "position": "Position in the song",
     "unknown": "unknown",
     "volume": "Volume",
     "settings": "Settings",
+    "autoplay": "Autoplay",
+    "autoplayHint": "When the queue ends, Amy goes on with similar songs.",
     "chat": "Chat replies",
     "chatHint": "Amy answers when someone writes to her.",
     "music": "Music",
@@ -308,16 +348,34 @@ const WORDS = {
     "broken": "Trang của Amy gặp lỗi. Chi tiết nằm trong log. Đang thử lại.",
     "nothingSent": "Amy không trả lời. Có thể chưa có gì thay đổi.",
     "queue": "Hàng chờ",
-    "queueEmpty": "Hàng chờ đang trống. Thêm bài trong Discord bằng /play.",
+    "queueEmpty": "Hàng chờ đang trống. Thêm bài ở trên, hoặc trong Discord bằng /play.",
+    "song": "Tên bài hoặc link",
+    "songHint": "Tên bài, link YouTube hoặc SoundCloud",
+    "add": "Thêm",
+    "searching": "Đang tìm bài.",
+    "jump": "Phát {title} ngay và bỏ các bài đứng trước",
+    "remove": "Xóa {title}",
+    "shuffle": "Trộn bài",
+    "loop": "Lặp lại",
+    "off": "Tắt",
+    "loopTrack": "Bài này",
+    "loopQueue": "Cả hàng chờ",
+    "filter": "Bộ lọc âm",
+    "bassBoost": "Tăng bass",
+    "nightcore": "Nightcore",
+    "slowed": "Chậm lại",
     "nothing": "Không có bài nào đang phát",
     "pause": "Tạm dừng",
     "resume": "Phát tiếp",
     "skip": "Chuyển sang bài sau",
+    "previous": "Quay lại bài trước",
     "stop": "Dừng và xóa hàng chờ",
     "position": "Vị trí trong bài",
     "unknown": "không rõ",
     "volume": "Âm lượng",
     "settings": "Cài đặt",
+    "autoplay": "Tự phát tiếp",
+    "autoplayHint": "Khi hết hàng chờ, Amy phát tiếp các bài tương tự.",
     "chat": "Trả lời chat",
     "chatHint": "Amy trả lời khi có người nhắn cho Amy.",
     "music": "Nhạc",
@@ -392,7 +450,7 @@ function setLanguage(chosen) {
     showManage();
     showSandbox().catch(console.error);
     showModels().catch(console.error);
-    if (commands) showOptions(new FormData($("run")));
+    if (commands) showOptions(new Map([...$("options").querySelectorAll("[name]")].map(input => [input.name, input.value])));
   }
   notice(trouble);
 }
@@ -442,7 +500,7 @@ async function send(name, data) {
 }
 
 const server = () => state && (state.guilds.find(g => g.id === $("server").value) || state.guilds[0]);
-const control = (name, value) => server() && send(name, { guild: server().id, value });
+const control = (name, value, title) => server() && send(name, { guild: server().id, value, title });
 
 function fill(select, values, current) {
   if (changed(select.id, values)) {
@@ -454,6 +512,54 @@ function fill(select, values, current) {
 function showLevel() {
   $("volume").style.setProperty("--fill", $("volume").value + "%");
   setText($("level"), $("volume").value + "%");
+}
+
+function showPlace() {
+  const bar = $("seek"), song = server()?.current;
+  bar.style.setProperty("--fill", song?.duration ? 100 * bar.value / bar.max + "%" : "0%");
+  bar.ariaValueText = song ? clock(bar.value) : "";
+  setText($("at"), song ? clock(bar.dataset.moving ? bar.value : song.position) : "");
+}
+
+function slider(id, show, wait, commit) {
+  const node = $(id);
+  let waiting = 0, commits = 0;
+  const release = () => { if (!waiting && !commits) delete node.dataset.moving; };
+  node.addEventListener("input", () => {
+    node.dataset.moving = "yes";
+    show();
+  });
+  node.addEventListener("change", () => {
+    clearTimeout(waiting);
+    waiting = setTimeout(async () => {
+      waiting = 0;
+      commits++;
+      await commit(Number(node.value));
+      commits--;
+      release();
+    }, wait);
+  });
+  for (const end of ["pointerup", "pointercancel", "blur"]) node.addEventListener(end, () => setTimeout(release));
+}
+
+function queueRow(track, i) {
+  const name = { title: track.title }, act = action => () => control(action, i + 1, track.title);
+  const jump = el("button", { type: "button", className: "jump", title: t("jump", name), ariaLabel: t("jump", name) },
+    el("span", { className: "place time" }, String(i + 1)), el("span", { className: "name" }, track.title),
+    el("span", { className: "time" }, track.duration ? clock(track.duration) : ""));
+  const remove = el("button", { type: "button", className: "remove", title: t("remove", name), ariaLabel: t("remove", name) }, "×");
+  jump.addEventListener("click", act("skipto"));
+  remove.addEventListener("click", act("remove"));
+  return el("li", {}, jump, remove);
+}
+
+function showQueue(queue) {
+  setText($("count"), queue.length ? String(queue.length) : "");
+  $("queue-empty").hidden = queue.length > 0;
+  if (!changed("queue", queue)) return;
+  const buttons = () => [...$("queue").querySelectorAll("button")], at = buttons().indexOf(document.activeElement);
+  $("queue").replaceChildren(...queue.map(queueRow));
+  if (at >= 0) (buttons()[Math.min(at, buttons().length - 2 + at % 2)] ?? $("song")).focus();
 }
 
 function showManage() {
@@ -472,14 +578,22 @@ function showManage() {
 
   setText($("title"), song ? song.title : t("nothing"));
   $("title").classList.toggle("quiet", !song);
-  setText($("at"), song ? clock(song.position) : "");
   setText($("length"), !song ? "" : song.duration ? clock(song.duration) : t("unknown"));
-  $("bar").max = song?.duration || 1;
-  $("bar").value = song?.duration ? Math.min(song.position, song.duration) : 0;
+  if (!$("seek").dataset.moving) {
+    $("seek").dataset.song = song?.title ?? "";
+    $("seek").max = song?.duration || 1;
+    $("seek").value = song?.duration ? Math.min(song.position, song.duration) : 0;
+    showPlace();
+  }
   const usable = Boolean(state.music && here?.channel), paused = Boolean(here?.paused);
   $("pause").disabled = $("skip").disabled = !usable || !song;
-  $("stop").disabled = !usable;
-  $("volume").disabled = !state.music || !here;
+  $("seek").disabled = !usable || !song?.duration;
+  $("stop").disabled = $("loop").disabled = $("filter").disabled = $("autoplay").disabled = !usable;
+  $("previous").disabled = !usable || !here.previous;
+  $("volume").disabled = $("song").disabled = $("add-song").disabled = !state.music || !here;
+  $("shuffle").disabled = !usable || here.queue.length < 2;
+  if (here && !busy.has("autoplay")) $("autoplay").checked = here.autoplay;
+  for (const name of ["loop", "filter"]) if (here && !busy.has(name) && $(name).value !== here[name]) $(name).value = here[name];
   $("pause").ariaLabel = $("pause").title = t(paused ? "resume" : "pause");
   $("pause-icon").toggleAttribute("hidden", paused);
   $("resume-icon").toggleAttribute("hidden", !paused);
@@ -487,14 +601,7 @@ function showManage() {
     $("volume").value = here.volume;
     showLevel();
   }
-  const queue = here?.queue || [];
-  setText($("count"), queue.length ? String(queue.length) : "");
-  $("queue-empty").hidden = queue.length > 0;
-  if (changed("queue", queue)) {
-    $("queue").replaceChildren(...queue.map((track, i) => el("li", {},
-      el("span", { className: "place time" }, String(i + 1)), el("span", { className: "name" }, track.title),
-      el("span", { className: "time" }, track.duration ? clock(track.duration) : ""))));
-  }
+  showQueue(here?.queue || []);
   $("problems-empty").hidden = state.problems.length > 0;
   if (changed("problems", state.problems)) {
     $("problems").replaceChildren(...state.problems.slice().reverse().map(p =>
@@ -592,7 +699,7 @@ function showOptions(typed) {
     const choices = o.type === 8 ? commands.roles : o.type === 5 ? [["true", "true"], ["false", "false"]]
       : o.choices?.map(c => [String(c.value), c.name]);
     const input = choices
-      ? el("select", {}, ...(o.required ? [] : [el("option", { value: "" }, t("notSet"))]), ...choices.map(([value, label]) => el("option", { value }, label)))
+      ? el("select", {}, ...(o.required ? [] : [el("option", { value: "", lang: language }, t("notSet"))]), ...choices.map(([value, label]) => el("option", { value }, label)))
       : el("input", { type: o.type === 4 ? "number" : "text", autocomplete: "off" });
     if (o.type === 4) Object.assign(input, { min: o.min_value ?? "", max: o.max_value ?? "" });
     if (o.max_length) input.maxLength = o.max_length;
@@ -662,7 +769,16 @@ async function listen() {
 }
 $("listen").addEventListener("click", () => listening ? listening.stop.abort() : listen());
 
-for (const name of ["skip", "stop"]) $(name).addEventListener("click", () => control(name));
+for (const name of ["skip", "stop", "previous", "shuffle"]) $(name).addEventListener("click", () => control(name));
+for (const name of ["loop", "filter"]) $(name).addEventListener("change", () => control(name, $(name).value));
+$("autoplay").addEventListener("change", () => control("autoplay", $("autoplay").checked));
+$("add").addEventListener("submit", async event => {
+  event.preventDefault();
+  const song = $("song").value.trim();
+  if (!song) return;
+  say(t("searching"), language);
+  if (await control("play", song) && $("song").value.trim() === song) $("song").value = "";
+});
 $("pause").addEventListener("click", () => control(server()?.paused ? "resume" : "pause"));
 for (const name of ["chat", "music"]) $(name).addEventListener("change", () => send(name, { value: $(name).checked }));
 $("model").addEventListener("change", () => {
@@ -670,14 +786,8 @@ $("model").addEventListener("change", () => {
   $("model").blur();
   send("model", { value: chosen });
 });
-$("volume").addEventListener("input", () => {
-  $("volume").dataset.moving = "yes";
-  showLevel();
-});
-$("volume").addEventListener("change", async () => {
-  await control("volume", Number($("volume").value));
-  delete $("volume").dataset.moving;
-});
+slider("volume", showLevel, 0, level => control("volume", level));
+slider("seek", showPlace, 400, place => control("seek", Math.min(place, Math.floor($("seek").max) - 1), $("seek").dataset.song));
 $("server").addEventListener("change", showManage);
 
 let refreshing = false;
