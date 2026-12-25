@@ -1243,6 +1243,70 @@ check("/join while a song loads does not claim to start the queue",
       len(_answers) == 1 and "queued" not in _answers[0], _answers)
 
 
+async def _rejoins_as_the_idle_timer_ends(p, it):
+    old = it.guild.voice_client
+    old.guild = it.guild
+    old.channel = RealVoiceChannel(779, "Chung", [it.user])
+
+    async def connect(channel):
+        await asyncio.sleep(0.3)
+        it.guild.voice_client = VoiceClient(channel)
+        it.guild.voice_client.stopped = True
+
+    real = amy.voice.connect_to, amy.music.IDLE_DISCONNECT_DELAY
+    amy.voice.connect_to, amy.music.IDLE_DISCONNECT_DELAY = connect, 0.1
+    try:
+        p.idle_task = asyncio.create_task(amy.idle_disconnect(it.guild))
+        await asyncio.sleep(0)
+        await amy.replace_lost_voice(old)
+        await asyncio.sleep(0.1)
+        _answers.append((it.guild.voice_client is not old, it.guild.voice_client.disconnected))
+    finally:
+        amy.voice.connect_to, amy.music.IDLE_DISCONNECT_DELAY = real
+
+
+_answers.clear()
+p, _, _, _ = _play_through(["kept"], set(), act=_rejoins_as_the_idle_timer_ends)
+check("an idle timer already running doesn't leave the connection that replaced a lost one",
+      _answers == [(True, False)] and p.current is not None and p.current.title == "kept",
+      (_answers, p.current))
+
+
+def _asks_while_loading(ask, nth):
+    async def act(p, it):
+        loading, reached = [], asyncio.Event()
+        resolve = amy.music.resolve_stream_url
+
+        async def slowly(track):
+            loading.append(track)
+            if len(loading) == nth:
+                reached.set()
+            await asyncio.sleep(0.03)
+            return await resolve(track)
+
+        amy.music.resolve_stream_url = slowly
+        run = asyncio.create_task(amy.advance_playback(it.guild))
+        await reached.wait()
+        _answers.append(text_of(await ask(it), it))
+        await run
+        await asyncio.sleep(0.1)
+        _answers.append((p.idle_task is not None and not p.idle_task.done(), p.lock.locked()))
+    return act
+
+
+for _command, _ask, _added in (
+        ("/join", lambda it: amy.voice_join(it, it.guild), []),
+        ("/play", _plays_another, ["e"])):
+    for _nth in (1, 2, 3):
+        _answers.clear()
+        p, looked_up, told, _ = _play_through(list(_tens), set(), act=_asks_while_loading(_ask, _nth),
+                                              fails=lambda t: "refused")
+        check("a %s while failing song %d loads doesn't start a second run" % (_command, _nth),
+              looked_up == _tens[:3] and [t.title for t in p.queue] == _tens[2:] + _added and len(told) == 1,
+              (looked_up, [t.title for t in p.queue], told, _answers))
+        check("...and the leave timer runs", _answers[-1] == (True, False), _answers)
+
+
 async def _asks_for_one_at_a_time(p, it):
     for title, channel_id in (("x", 77), ("y", 88), ("z", 88)):
         p.text_channel_id = channel_id

@@ -506,6 +506,7 @@ async def replace_lost_voice(vc: voice.AmyVoiceClient) -> None:
                 or (player.current is None and not player.queue)):
             await voice.leave_voice(guild, voice_manager, on_cleanup=cleanup_guild_music)
             return
+        player.cancel_idle()
         async with player.lock:
             await vc.disconnect(force=True)
             player.supersede_autoplay_lookup()
@@ -603,9 +604,11 @@ async def restore_saved_queues() -> int:
 
 async def start_waiting_queue(guild: discord.Guild) -> int:
     player = music_manager.player_for(guild.id)
+    given_up = player.runs_given_up
     async with player.lock:
         vc = voice.get_voice_client(guild)
-        if player.current is not None or not player.queue or music.music_active(vc, player):
+        if (player.current is not None or not player.queue or music.music_active(vc, player)
+                or player.runs_given_up != given_up):
             return 0
         waiting = len(player.queue)
         player.cancel_idle()
@@ -1591,6 +1594,7 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
                     failed.waiting = len(player.queue)
                 music.spawn(tell_unplayable(player.text_channel_id, failed))
                 if give_up:
+                    player.runs_given_up += 1
                     await finish_playback(guild, player)
                     return
             music.spawn(advance_playback(guild))
@@ -1624,6 +1628,7 @@ async def advance_playback(guild: discord.Guild,
     if not await voice.reconnect_settled(guild):
         return
     player = music_manager.player_for(guild.id)
+    given_up = player.runs_given_up
     async with player.lock:
         vc = voice.get_voice_client(guild)
         if vc is None or not vc.is_connected():
@@ -1640,6 +1645,8 @@ async def advance_playback(guild: discord.Guild,
         if not music_enabled:
             player.stop_all()
             return await finish_playback(guild, player)
+        if player.runs_given_up != given_up:
+            return
 
         # This advance takes over from an autoplay lookup still in flight, if any. What it
         # then plays was asked for by a command that speaks for itself, so no "Up next".
@@ -2656,6 +2663,9 @@ async def _restart_playing(
             if music.music_active(vc, player):
                 return _error(f"I couldn't {failed}, so **{markup.escape_markdown(track.title)}** is still playing "
                               "as it was.")
+            if player.was_cut_off():
+                return _error(f"I couldn't {failed}. **{markup.escape_markdown(track.title)}** goes on from "
+                              "where it broke off.")
             return _error(f"I couldn't {failed}, and **{markup.escape_markdown(track.title)}** stopped playing.")
         if not moved:
             if player.skip_requested:   # restart_at gave way to a skip (a /stop clears the flag)

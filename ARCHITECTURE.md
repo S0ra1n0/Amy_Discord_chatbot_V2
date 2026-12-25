@@ -655,7 +655,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   identical `/filter` at once restart once. Idle (or a non-http track) only stores the preset and
   speaks the `filter_later` line, never the "changed" one. A restart that fails or is overtaken by
   `/stop` puts `filter_name` back; because `restart_at` can fail after `vc.stop()`, the failure
-  reply checks `music_active` and says playback stopped instead of "still playing". A filter forces
+  reply checks `music_active` and then says playback stopped, or that the song goes on
+  (`was_cut_off`), instead of "still playing". A filter forces
   the PCM path in `build_source` (opus passthrough can't change samples). Filters touch the music
   source only, so Amy's voice, mixed in by the `Mixer`, is never filtered. The filter is per
   player, kept by `/stop`, cleared by `reset` (leaving), and not persisted.
@@ -673,6 +674,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   chosen place. A source that ends cleanly within `CUT_OFF_MARGIN` of the song's length (or of a song
   with no known length) is played anyway, so the queue moves on. FFmpeg also exits 0 on a broken
   stream, so an earlier end counts as broken; one that breaks or takes `FIRST_FRAME_TIMEOUT` leaves the old source playing.
+- **The clock stops when the sound does.** `_start` wraps the after-callback and keeps the place
+  where that source ended (`GuildPlayer.source_end`), which `position` then returns. The advance may
+  wait seconds for the lock, held by a rebuild that fails, and would otherwise go on too late. That
+  rebuild's reply says the song goes on when `was_cut_off` says so.
 - **`player.generation` lets `/stop` beat a start that is still resolving.** `play_track` and
   `restart_at` capture it before the seconds-long resolve and give up (cleaning up the FFmpeg
   source) if it changed. **Every deliberate stop goes through `GuildPlayer.stop_all()`**,
@@ -741,6 +746,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   skipped: three private videos put back would stop her at the same place for ever. A song that
   starts, a stop or a queue that runs out begins a new count. The message names the songs (the last
   `FAILED_TITLES_SHOWN`), and a run that goes on in another text channel gets a new message there.
+- **A run that gave up stays given up.** A `/join` or `/play` made during a run waits for the player lock and
+  then goes on in the same run (`player.failed` counts for all of them). One that was still waiting when the run gave up does
+  nothing (`runs_given_up`, read before the wait): the songs that just failed are first in the queue, and
+  a new count skipped twice as many of them.
 - **Telling the channel never holds up the queue**: it runs on its own, and Discord may be unreachable
   for the same reason the song is.
 - **A lookup that finds nothing raises yt-dlp's reason.** `ignoreerrors` (which lets a list skip its
@@ -914,7 +923,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   nothing can connect again. With someone listening and something to play, she joins the same
   channel once more and goes on from where voice dropped (`player.position()`, frozen since then); if
   joining fails, the queue is kept for the next `/join`. Otherwise she leaves as usual. Advances
-  from the old client's songs are ignored (`ended_on`).
+  from the old client's songs are ignored (`ended_on`). A leave timer already running is cancelled
+  first, so it can't disconnect the new client.
 - **`AmyVoiceClient.disconnect` stops discord.py's own retries first** (`give_up`: `_runner` and
   `_connector`). discord.py doesn't, and a retry left running rejoins a channel she left, or
   disconnects the client that replaced this one.
