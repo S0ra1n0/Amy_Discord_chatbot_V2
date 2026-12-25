@@ -804,7 +804,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   is replaced by its default.
 - It only resumes when people are in the channel. Otherwise the queue, and its position, waits
   for `/join` (`start_waiting_queue`) or `/play`, which reports the real queue position
-  (`music.starts_immediately`). Every leave path goes through `cleanup_guild_music`, which
+  (`music.starts_immediately`). `/join` starts it after releasing the voice lock, because
+  `advance_playback` can take seconds to resolve the first track. Every leave path goes through `cleanup_guild_music`, which
   clears the snapshot too, except an idle leave with a queue kept after failures (see "The idle
   timer").
 
@@ -1058,6 +1059,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   button. `PlayerControls` has no blanket `interaction_check` (a listener may click Shush but not
   Pause when a DJ role is set): `Previous` calls `music_previous`, which shares `go_back`; `Shush`
   asks the same `shush` action as `/shush` before `shush`.
+  `Stop` reads the track for its finished card before `music_stop`, which clears `current`.
+- **One now-playing message per server**, edited in place by `refresh_now_playing`, so a long queue
+  doesn't post a message per track. A new one is posted when the old one can't be edited any more.
 - Fast commands go through `simple_music(interaction, handler, *args)`; read-only ones pass
   `cooldown=False`. Slow ones (`/play`, `/search`, `/seek`, `/replay`) gate, defer, then call
   their handler themselves - `test_slash.py` reads each callback's source for the defer.
@@ -1081,7 +1085,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `CheckFailure` (`admin_only` and `voice_gate` have already replied through `deny()`), picks
   follow-up or response from `is_done()`, and swallows `HTTPException` for expired tokens.
 - **Persistent views need `timeout=None`, fixed `custom_id`s and `bot.add_view()` in
-  `on_ready`.** A default view dies after 180s, leaving dead buttons mid-song.
+  `on_ready`.** A default view dies after 180s, leaving dead buttons mid-song. Each `PlayerControls`
+  handler reads its state from the interaction's guild, so one instance serves every message and
+  the buttons keep working across a restart.
 - **A disabled component fails silently**: the client greys it out with a "not allowed" cursor
   and no error. Any view that disables itself must say why in the message. `SearchResults`
   times out after 180s and rewrites its footer to say it expired.
@@ -1233,6 +1239,13 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   ordinary stop), `tool_round_call` / `tool_call_query` / `tool_round_messages` (one search,
   never a loop) and `system_with_time`. `test_llm.py` pins them; `test_regression.py` drives
   the whole function over scripted streams.
+- **A further page that can't be sent stops the paging** (a rate limit, a missing permission). The
+  active message then holds a finished page, so it is not edited again (an error is sent as a new
+  message) and the whole reply is still stored. For the pass after a tool call, `LiveReply.restart`
+  leaves earlier pages as they are and pages the new answer from its own start in the active message.
+- **A chat search has two phases** (`websearch.search` with `with_content=False`, then `enrich`),
+  so the live message can say "Searching" and then "Reading": the result list arrives in about a
+  second, the pages take a few more.
 - **Amy only chats with people.** `on_message` asks `llm.should_chat(msg.is_system(),
   msg.author.bot, msg.content)` right after the own-message check, before the rate limit and
   the "Thinking..." reply: system messages (e.g. "X joined the server"; discord.py's own

@@ -625,15 +625,13 @@ def cleanup_guild_music(guild_id: int) -> None:
 
 
 #----Streaming Chat------
-STREAM_EDIT_INTERVAL: float = 1.5  # Seconds between Discord message edits during streaming
+STREAM_EDIT_INTERVAL: float = 1.5
 
 def stream_worker(loop: asyncio.AbstractEventLoop, chunk_queue: "asyncio.Queue[Optional[str]]",
                   state: llm.StreamState, convo: List[Dict[str, Any]], offer_tools: bool,
                   active: str, thinking: Optional[bool]) -> None:
-    """Pump one Ollama stream into the queue. Tool calls are captured, not queued."""
     try:
-        # Passed explicitly rather than via **kwargs: the ollama stubs are overloaded
-        # and a kwargs dict defeats overload matching.
+        # ollama's stubs are overloaded, so a kwargs dict defeats overload matching
         if offer_tools:
             stream = ollama.chat(model=active, messages=convo, stream=True,
                                  think=thinking,
@@ -649,39 +647,31 @@ def stream_worker(loop: asyncio.AbstractEventLoop, chunk_queue: "asyncio.Queue[O
             if calls:
                 state.tool_calls = list(calls)
             content = message['content']
-            # Remember why generation stopped, so an empty answer can be explained
             reason = chunk.get('done_reason')
             if reason:
                 state.done_reason = reason
             if not llm.post_to_loop(loop, chunk_queue.put_nowait, content):
                 log.debug("Event loop closed mid-reply (shutting down); stream dropped")
-                return      # the finally's sentinel is dropped the same way
+                return
     except httpx.ConnectError as e:
         log.warning(f"Ollama unavailable during stream: {e}")
         state.occurred = True
-    except Exception:       # thread boundary: the reply must still end, with the error shown
+    except Exception:       # boundary: the reply must still end, with the error shown
         log.exception("Streaming error")
         state.occurred = True
     finally:
-        llm.post_to_loop(loop, chunk_queue.put_nowait, None)  # Sentinel: stream done
+        llm.post_to_loop(loop, chunk_queue.put_nowait, None)
 
 
 class LiveReply:
-    """
-    The Discord side of one streamed reply: the message being edited, how much of the text is
-    already finalized into earlier messages, and the text so far. Every Discord edit of the
-    reply goes through here.
-    """
-
     def __init__(self, msg: discord.Message) -> None:
         self.active_msg = msg
-        self.committed_len = 0  # Length of display text already finalized into prior messages
+        self.committed_len = 0
         self.accumulated = ""
         self.last_edit = time.monotonic()
-        self.paging_broken = False  # A new page could not be sent: stop paging and stop touching messages
+        self.paging_broken = False
 
     async def flush_overflow(self, display: str) -> None:
-        """While pending text overflows the Discord limit, finalize the active message and start a new one."""
         if self.paging_broken:
             return
         for chunk in plan_overflow(display, self.committed_len):
@@ -693,14 +683,11 @@ class LiveReply:
             try:
                 self.active_msg = await self.active_msg.channel.send("⏳ Thinking...")
             except DISCORD_ERRORS as e:
-                # Rate limit or missing permission. The active message now holds a finished
-                # page, so leave it alone from here on; the rest of the reply is still stored.
                 log.warning(f"Could not send a further page of the reply: {e}")
                 self.paging_broken = True
                 return
 
     async def add_chunk(self, chunk: str) -> None:
-        """Take streamed text; at most once per STREAM_EDIT_INTERVAL page it and edit the live message."""
         self.accumulated += chunk
         now = time.monotonic()
         if now - self.last_edit >= STREAM_EDIT_INTERVAL:
@@ -714,21 +701,16 @@ class LiveReply:
                     pass
 
     async def set_status(self, text: str) -> None:
-        """Best-effort status line in the live message ("Searching the web...")."""
         try:
             await self.active_msg.edit(content=text)
         except DISCORD_ERRORS:
             pass
 
     def restart(self) -> None:
-        """Second pass: the first produced a tool call, not prose. Pages already sent for pass-one
-        prose stay as they are; the new answer pages from its own start in the active message,
-        so the window restarts at 0."""
         self.accumulated = ""
         self.committed_len = 0
 
     async def finish(self, final_response: str) -> None:
-        """The last page and the final edit of the live message."""
         await self.flush_overflow(final_response)
         if not self.paging_broken:
             try:
@@ -738,7 +720,7 @@ class LiveReply:
 
     async def show_error(self) -> None:
         try:
-            if self.paging_broken:      # the active message is a finished page: don't overwrite it
+            if self.paging_broken:
                 await self.active_msg.channel.send(CHAT_ERROR_MESSAGE)
             else:
                 await self.active_msg.edit(content=CHAT_ERROR_MESSAGE)
@@ -748,7 +730,6 @@ class LiveReply:
 
 async def consume_stream(loop: asyncio.AbstractEventLoop, state: llm.StreamState, live: LiveReply,
                          convo: List[Dict[str, Any]], offer_tools: bool) -> None:
-    """Run one streaming pass, editing the live message as tokens arrive."""
     chunk_queue: "asyncio.Queue[Optional[str]]" = asyncio.Queue()
     active = model_manager.current
     thinking = think_value(model_manager.think_mode_for(active))
@@ -759,28 +740,21 @@ async def consume_stream(loop: asyncio.AbstractEventLoop, state: llm.StreamState
         if chunk is None:
             break
         await live.add_chunk(chunk)
-    await future  # Re-raise any thread exception
+    await future
 
 
 async def web_search_round(live: LiveReply, messages: List[Dict[str, Any]], call: Any,
                            user_message: str) -> List[Dict[str, Any]]:
-    """Run the one search a tool call asked for and return the conversation for the second pass."""
     query = tool_call_query(call, user_message)
-    # Freshness is inferred from the query wording rather than asked of the model - a
-    # second tool parameter measurably cost search decisions (see websearch.py).
     recency = websearch.infer_recency(query)
     log.info(f"Web search requested: {query!r} (recency={recency or 'any'})")
 
     await live.set_status(f"🔍 Searching the web for **{query[:80]}**...")
 
-    # Two phases so the live message reflects what's actually happening: the result
-    # list arrives in about a second, reading the pages themselves takes a few more.
     results = await websearch.search(query, recency=recency, with_content=False)
     if results:
         await live.set_status(f"📖 Reading {len(results)} source(s) for **{query[:60]}**...")
         await websearch.enrich(results)
-    # tool_name ties the result back to the call. Without it the model treats the
-    # results as an unattributed blob and may insist it has no web access at all.
     return tool_round_messages(
         messages, call, websearch.WEB_SEARCH_TOOL["function"]["name"],
         websearch.format_for_model(query, results, recency=recency))
@@ -793,31 +767,21 @@ async def chat_streaming(
     discord_msg: discord.Message,
     people_note: str = "",
 ) -> Optional[str]:
-    """
-    Stream an Ollama response and progressively edit discord_msg as tokens arrive.
-    people_note (status of the tagged members) is appended to the model's copy of this turn's
-    user message only and is never stored: status goes stale.
-    Handles <think> blocks by showing 'Thinking...' until actual content begins.
-    Returns the final reply text (so it can also be spoken), or None if it failed.
-    """
     loop = asyncio.get_running_loop()
     state = llm.StreamState()
 
     question_id = db.store_message(server_id, channel_id, "user", user_message)
     answered = False
     try:
-        # Only the most recent turns are replayed; the full conversation stays in the database.
         history = db.get_messages(server_id, channel_id, limit=HISTORY_LIMIT)
         messages = llm.build_chat_messages(system_with_time(system_prompt, datetime.now()), history, people_note)
 
         live = LiveReply(discord_msg)
 
-        # Pass one. Tools are offered only when search is enabled; if the model asks to search
-        # we run it and stream a second pass with the findings appended.
         await consume_stream(loop, state, live, messages, offer_tools=WEB_SEARCH)
 
         call = tool_round_call(state.tool_calls, state.occurred)
-        if call is not None:                     # one search per message - no tool loops
+        if call is not None:
             messages = await web_search_round(live, messages, call, user_message)
             live.restart()
             state.clear_pass()
@@ -844,7 +808,6 @@ async def chat_streaming(
 
 #----Voice Command Handlers------
 async def voice_join(interaction: discord.Interaction, guild: discord.Guild) -> Union[str, Reply]:
-    """/join. Takes an already-narrowed, non-optional guild so every access is type-safe."""
     member = guild.get_member(interaction.user.id)
     state = member.voice if member else None
     if state is None or state.channel is None:
@@ -881,8 +844,7 @@ async def voice_join(interaction: discord.Interaction, guild: discord.Guild) -> 
                 await voice.connect_to(target)
                 verb = "Joined"
         except RuntimeError as e:
-            # discord.py raises this when a voice dependency is missing (PyNaCl or davey).
-            # Report what it actually said rather than guessing which one.
+            # discord.py raises RuntimeError when a voice dependency is missing (PyNaCl or davey)
             log.error(f"Voice connect failed: {e}")
             return Reply(embed=ui.error_embed(
                 f"Voice support isn't fully installed on my host: {e}\n"
@@ -892,9 +854,6 @@ async def voice_join(interaction: discord.Interaction, guild: discord.Guild) -> 
             log.error(f"Voice connect failed: {e}")
             return Reply(embed=ui.error_embed(f"I couldn't connect to **{target.name}**. Please try again."))
 
-    # A queue may be waiting with nothing playing: one restored quietly after a restart, or
-    # kept after songs that couldn't play. Joining is the moment to start it. Outside the voice lock, since
-    # advance_playback can take seconds to resolve the first track.
     player = music_manager.player_for(guild.id)
     if player.text_channel_id is None:
         player.text_channel_id = interaction.channel_id
@@ -908,13 +867,11 @@ async def voice_join(interaction: discord.Interaction, guild: discord.Guild) -> 
 
 async def voice_create(interaction: discord.Interaction, guild: discord.Guild,
                        name: str = "") -> Union[str, Reply]:
-    """/create. `name` is whitespace-collapsed, then sanitised (blank -> the default name)."""
     if not is_admin_member(interaction.guild, interaction.user.id):
         return Reply(embed=ui.error_embed("You don't have permission to use this command. (Admin only)"))
     if not guild.me.guild_permissions.manage_channels:
         return Reply(embed=ui.error_embed("I need the **Manage Channels** permission to create a voice channel."))
 
-    # Only guild text channels have a category to inherit
     category = interaction.channel.category if isinstance(interaction.channel, discord.TextChannel) else None
     name = voice.sanitize_channel_name(" ".join(name.split()))
 
@@ -937,15 +894,13 @@ async def voice_create(interaction: discord.Interaction, guild: discord.Guild,
                 await voice.move_to(vc, guild, channel)
             else:
                 await voice.connect_to(channel)
-        except Exception as e:  # broad on purpose: whatever failed, the channel must not be orphaned
+        except Exception as e:  # boundary: whatever failed, the channel must not be orphaned
             logs.log_failure("Could not join newly created channel", e, DISCORD_ERRORS)
-            # Channel exists but Amy couldn't join - don't orphan it
             try:
                 await channel.delete(reason="Amy could not join the channel she created")
             except discord.HTTPException:
                 pass
             if isinstance(e, RuntimeError):
-                # Missing voice dependency - say which, so it's actionable
                 return Reply(embed=ui.error_embed(
                     f"I created the channel but voice support isn't fully installed: {e}\n"
                     "Fix: `pip install \"discord.py[voice]\"` (channel removed again)"
@@ -959,7 +914,6 @@ async def voice_create(interaction: discord.Interaction, guild: discord.Guild,
 
 
 async def voice_leave(interaction: discord.Interaction, guild: discord.Guild) -> Union[str, Reply]:
-    """/leave."""
     vc = voice.get_voice_client(guild)
     current = voice.joined_channel(vc)
     if current is None:
@@ -971,7 +925,7 @@ async def voice_leave(interaction: discord.Interaction, guild: discord.Guild) ->
     player = music_manager.player_for(guild.id)
     player.leaving = True
     try:
-        await say_goodbye(guild)     # waits for it to play, at most GOODBYE_WAIT seconds
+        await say_goodbye(guild)
         async with voice_manager.lock_for(guild.id):
             left = None
             if music_manager.player_for(guild.id) is player:
@@ -985,24 +939,17 @@ async def voice_leave(interaction: discord.Interaction, guild: discord.Guild) ->
 #--------------------------------------
 
 #----Reply Emoji------
-# Written as escapes so the source stays ASCII-safe on Windows consoles
-SEARCH: str = "🔍"     # magnifying glass
-DENY: str = "🚫"       # prohibited
-HOURGLASS: str = "⏳"      # hourglass
-NEXT: str = "⏭"           # next track
+SEARCH: str = "🔍"
+DENY: str = "🚫"
+HOURGLASS: str = "⏳"
+NEXT: str = "⏭"
 #--------------------------------------
 
 #----Command Groups------
-# Harmless reads - exempt from the voice cooldown so checking the queue never costs a slot
 #--------------------------------------
 
 #----Player Buttons------
 def may_control_playback(guild: Optional[discord.Guild], user_id: int) -> bool:
-    """
-    "In Amy's voice channel, or an admin": what /leave asks. The music controls use the
-    finer access levels instead (member_level / access.py), which reduce to this same rule
-    when the server has no DJ role.
-    """
     if guild is None:
         return False
     if is_admin_member(guild, user_id):
@@ -1012,28 +959,21 @@ def may_control_playback(guild: Optional[discord.Guild], user_id: int) -> bool:
 
 def _in_channel(guild: discord.Guild, user_id: int,
                 channel: Optional[voice.VocalChannel]) -> bool:
-    """Whether this user is in `channel` (None: Amy is in no channel, so nobody is)."""
     member = guild.get_member(user_id)
     return bool(channel and member and member.voice and member.voice.channel
                 and member.voice.channel.id == channel.id)
 
 
 def in_call_with_amy(guild: discord.Guild, user_id: int) -> bool:
-    """Whether this user is in Amy's voice channel right now (who her replies are spoken to)."""
     return _in_channel(guild, user_id, voice.active_channel(voice.get_voice_client(guild)))
 
 
 #----DJ role and access levels------
-# The DJ role and the vote share are PER SERVER (`guild_settings`, keys in config.py). They are
-# read straight from SQLite on every use rather than through the cached flag lookup: that cache
-# holds booleans, and these are read once per control click, never per track advance.
 def vote_share(guild_id: int) -> str:
-    """The server's skip-vote share: half (the default), majority or two-thirds."""
     return config.parse_vote_share(db.get_guild_setting(guild_id, config.VOTE_SHARE_KEY))
 
 
 def saved_dj_role(guild: discord.Guild) -> Tuple[Optional[int], bool]:
-    """(the saved DJ role id or None, whether that role still exists in the server)."""
     saved = config.parse_role_id(db.get_guild_setting(guild.id, config.DJ_ROLE_KEY))
     if saved is None:
         return None, False
@@ -1041,28 +981,20 @@ def saved_dj_role(guild: discord.Guild) -> Tuple[Optional[int], bool]:
 
 
 def role_in_force(saved: Optional[int], exists: bool) -> Optional[int]:
-    """The DJ role in force from `saved_dj_role`'s pair: the saved id, unless it was deleted."""
     return saved if exists else None
 
 
 def dj_role_id(guild: discord.Guild) -> Optional[int]:
-    """The DJ role in force: the saved one, unless it was deleted (then there is none)."""
     return role_in_force(*saved_dj_role(guild))
 
 
 def _alone_in(guild: discord.Guild, user_id: int, channel: Optional[voice.VocalChannel]) -> bool:
-    """In `channel` (Amy's) and the only person (not a bot) there."""
     return (channel is not None and _in_channel(guild, user_id, channel)
             and voice.humans_in(channel) == 1)
 
 
 def level_in(guild: discord.Guild, user_id: int, role_id: Optional[int],
              channel: Optional[voice.VocalChannel]) -> Level:
-    """
-    member_level from facts the caller already has: the DJ role in force (`dj_role_id`) and
-    Amy's channel (None when she is in none). A caller that needs the role or the channel
-    again reads them once and passes them here, so one decision is one SQLite read.
-    """
     member = guild.get_member(user_id)
     has_role = bool(role_id is not None and member is not None
                     and any(r.id == role_id for r in member.roles))
@@ -1071,16 +1003,11 @@ def level_in(guild: discord.Guild, user_id: int, role_id: Optional[int],
 
 
 def member_level(guild: discord.Guild, user_id: int) -> Level:
-    """
-    The access level of a user right now (access.py has the rules; this gathers the facts).
-    Every music command and player button decides through it or `level_in`, so none can skip the check.
-    """
     return level_in(guild, user_id, dj_role_id(guild),
                     voice.active_channel(voice.get_voice_client(guild)))
 
 
 def dj_only_text(guild: discord.Guild, role_id: Optional[int]) -> str:
-    """Refusal for a listener. Names the DJ role in force `role_id` (escaped); never pings it."""
     role = guild.get_role(role_id or 0)
     suffix = f" (you need the **{markup.escape_markdown(role.name)}** role)" if role else ""
     return f"Only a DJ can do that{suffix}."
@@ -1088,11 +1015,6 @@ def dj_only_text(guild: discord.Guild, role_id: Optional[int]) -> str:
 
 def access_refusal(guild: discord.Guild, user_id: int, action: str,
                    outsider_text: str) -> Optional[str]:
-    """
-    None when the user may do `action`; otherwise the words to refuse with - `outsider_text`
-    for someone outside Amy's channel (each command keeps its own wording), the DJ line for
-    a listener.
-    """
     role_id = dj_role_id(guild)
     role_set = role_id is not None
     level = level_in(guild, user_id, role_id, voice.active_channel(voice.get_voice_client(guild)))
@@ -1101,33 +1023,18 @@ def access_refusal(guild: discord.Guild, user_id: int, action: str,
     if level < Level.LISTENER:
         return outsider_text
     if access.required_level(action, role_set) >= Level.ADMIN:
-        return ADMIN_ONLY_MSG       # a DJ role can't help: only an admin may
+        return ADMIN_ONLY_MSG
     return dj_only_text(guild, role_id)
 #----------------------------------------------
 
 
 class PlayerControls(discord.ui.View):
-    """
-    Buttons under the now-playing message.
-
-    Persistent: timeout=None with fixed custom_ids, registered once via bot.add_view().
-    A default View expires after 180s, which would leave dead buttons partway through a
-    song. Every handler resolves state from interaction.guild_id, so one instance serves
-    every message and the buttons keep working across a restart.
-    """
-
     def __init__(self, paused: bool = False) -> None:
         super().__init__(timeout=None)
-        # Reflect current state on the toggle rather than showing two buttons
         self.pause_button.label = "Resume" if paused else "Pause"
         self.pause_button.emoji = "▶" if paused else "⏸"
-        # Shush only means something when Amy can speak at all. Decided per process, so the
-        # view registered at startup and every card sent afterwards agree.
         if speaker is None:
             self.remove_item(self.shush_button)
-
-    # No blanket interaction_check: each button runs the command's own handler, which asks
-    # access.py for ITS action (a listener may Shush but not Pause, with a DJ role set).
 
     @discord.ui.button(label="Previous", emoji="⏮", style=discord.ButtonStyle.secondary,
                        custom_id="amy:previous")
@@ -1136,12 +1043,11 @@ class PlayerControls(discord.ui.View):
         guild = interaction.guild
         if guild is None:
             return
-        # The same handler as /previous (permission, then go_back)
         result = await music_previous(MusicContext.build(interaction, guild))
         if isinstance(result, Reply) and result.error:
             await send_reply(interaction, result, ephemeral=True)
             return
-        await interaction.response.defer()   # the now-playing card updates itself
+        await interaction.response.defer()
 
     @discord.ui.button(label="Pause", emoji="⏸", style=discord.ButtonStyle.secondary,
                        custom_id="amy:pause")
@@ -1152,8 +1058,6 @@ class PlayerControls(discord.ui.View):
             return
         ctx = MusicContext.build(interaction, guild)
         player = ctx.player
-        # The /pause and /resume handlers do the work (position clock, "held" music, the
-        # spoken line); the button only picks which one the current state calls for.
         paused_now = music.music_paused(ctx.vc)
         result = await (music_resume if paused_now else music_pause)(ctx, refresh=False)
         if isinstance(result, Reply) and result.error:
@@ -1176,15 +1080,14 @@ class PlayerControls(discord.ui.View):
         guild = interaction.guild
         if guild is None:
             return
-        # The same handler as /skip, so a rule added there applies to the button too.
         result = await music_skip(MusicContext.build(interaction, guild))
         if isinstance(result, Reply) and (result.error or result.private):
             await send_reply(interaction, result, ephemeral=True)
             return
-        if isinstance(result, Reply) and result.public:     # a skip vote: said in the channel
+        if isinstance(result, Reply) and result.public:
             await send_reply(interaction, result)
             return
-        await interaction.response.defer()   # the card updates itself when the queue advances
+        await interaction.response.defer()
 
     @discord.ui.button(label="Stop", emoji="⏹", style=discord.ButtonStyle.danger,
                        custom_id="amy:stop")
@@ -1194,8 +1097,7 @@ class PlayerControls(discord.ui.View):
         if guild is None:
             return
         ctx = MusicContext.build(interaction, guild)
-        finished = ctx.player.current or ctx.player.last_played   # stop_all clears `current`
-        # The same handler as /stop (stop and stay; it also drops the saved queue).
+        finished = ctx.player.current or ctx.player.last_played
         result = await music_stop(ctx)
         if isinstance(result, Reply) and result.error:
             await send_reply(interaction, result, ephemeral=True)
@@ -1213,7 +1115,7 @@ class PlayerControls(discord.ui.View):
         if guild is None:
             return
         refused = MusicContext.build(interaction, guild).refusal("shush", SHUSH_OUTSIDER)
-        if refused is not None:       # the same check as /shush (music_shush)
+        if refused is not None:
             await send_reply(interaction, refused, ephemeral=True)
             return
         if not shush(guild):
@@ -1231,18 +1133,6 @@ async def show_on_menu(interaction: discord.Interaction, content: Optional[str])
 
 
 class SearchResults(discord.ui.View):
-    """
-    Dropdown of /search hits.
-
-    Unlike PlayerControls this holds per-message state (the specific results), so it
-    cannot be a persistent view. It expires after SEARCH_TIMEOUT and disables itself.
-
-    The timeout used to be 60s, which ran out while people were still reading five titles.
-    A disabled select menu gives no error - Discord just greys it out and shows a
-    "not allowed" cursor - so it read as the bot being broken rather than as an expiry.
-    Hence the longer window and the footer that says what happened.
-    """
-
     SEARCH_TIMEOUT: float = 180.0
 
     def __init__(self, tracks, requester_id: int, guild: discord.Guild,
@@ -1265,7 +1155,6 @@ class SearchResults(discord.ui.View):
         self.picker.options = options
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        # Only whoever ran /search may choose from their own results
         if interaction.user.id == self.requester_id:
             return True
         await interaction.response.send_message(
@@ -1278,8 +1167,6 @@ class SearchResults(discord.ui.View):
         self.picker.disabled = True
         if self.message is None:
             return
-        # Replace the "Pick one from the menu below" footer as well. Leaving it in place
-        # tells the user to do something the greyed-out menu no longer allows.
         embed = ui.search_results_embed(self.query, self.tracks)
         embed.set_footer(text="This search expired — run /search again to pick a track.")
         try:
@@ -1317,7 +1204,6 @@ class SearchResults(discord.ui.View):
                 view=None)
             return
 
-        # The searcher must be in a voice channel, exactly as /play requires
         member = guild.get_member(interaction.user.id)
         state = member.voice if member else None
         joined_user = False
@@ -1337,15 +1223,13 @@ class SearchResults(discord.ui.View):
                 async with voice_manager.lock_for(guild.id):
                     joined_user = await voice.connect_unless_connected(guild, state.channel)
                 player = music_manager.player_for(guild.id)
-            except Exception as e:      # button boundary: the click must always be answered
+            except Exception as e:      # boundary: the click must always be answered
                 logs.log_failure("Voice connect failed during search pick", e,
                             VOICE_ERRORS)
                 await interaction.edit_original_response(
                     embed=ui.error_embed("I couldn't join your voice channel."), view=None)
                 return
         if not joined_user:
-            # Same rule and wording as /play: queueing needs you in Amy's channel (or admin)
-            # Private to the clicker: the shared results and menu stay, so they can join and retry
             refusal = access_refusal(guild, interaction.user.id, "search_pick", PLAY_OUTSIDER)
             if refusal is not None:
                 await interaction.followup.send(
@@ -1394,17 +1278,13 @@ class SearchResults(discord.ui.View):
 
         await interaction.edit_original_response(
             embed=ui.info_embed(f"Loading **{markup.escape_markdown(track.title)}**..."), view=None)
-        await advance_playback(guild)   # posts the now-playing card
+        await advance_playback(guild)
         if player.current is track:
             announce(guild, "play_now", title=track.title)
 
 
 async def refresh_now_playing(guild: discord.Guild, stopped: bool = False,
                               paused: bool = False) -> None:
-    """
-    Keep one now-playing message per guild, edited in place as tracks change, so a long
-    queue doesn't post a message per track. Posts a fresh one if the old is unreachable.
-    """
     player = music_manager.player_for(guild.id)
     channel = bot.get_channel(player.text_channel_id) if player.text_channel_id else None
     if not isinstance(channel, discord.TextChannel):
@@ -1425,7 +1305,7 @@ async def refresh_now_playing(guild: discord.Guild, stopped: bool = False,
             await player.now_playing_msg.edit(embed=embed, view=view)
             return
         except discord.HTTPException:
-            player.now_playing_msg = None  # deleted or unreachable; fall through
+            player.now_playing_msg = None
         except DISCORD_ERRORS as e:
             logs.log_failure("Could not update the now-playing card", e, DISCORD_ERRORS, logging.WARNING)
             return
