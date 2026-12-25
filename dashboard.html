@@ -8,135 +8,408 @@
 <style>
 :root {
   color-scheme: light dark;
-  --page: #f3f4f6; --card: #fff; --text: #1e1f24; --quiet: #5b5e69; --line: #d5d7de;
-  --info: #5865f2; --ok: #57f287; --warn: #fee75c; --error: #ed4245;
+  --page: #eceef3; --card: #fff; --raise: #f4f5f9; --text: #1b1d26; --quiet: #565b6e; --line: #d3d7e2; --edge: #7d8398;
+  --accent: #4752d9; --on-accent: #fff; --track: #c3c8d8; --off: #7d8398; --ok: #1f8a4c;
+  --warn: #7a4f00; --warn-back: #fdf1d3; --error: #a8201f; --error-back: #fde4e3;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --page: #1b1c20; --card: #26272d; --text: #ececf1; --quiet: #a9acb8; --line: #3d3f49; }
+  :root {
+    --page: #14161d; --card: #1d2029; --raise: #272b37; --text: #eceef6; --quiet: #a6abbf; --line: #343949; --edge: #70778f;
+    --accent: #97a1ff; --on-accent: #14161d; --track: #454b60; --off: #70778f; --ok: #5fd38d;
+    --warn: #f2c55c; --warn-back: #352c17; --error: #ff9d9a; --error-back: #3d2023;
+  }
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; background: var(--page); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
-header, main { max-width: 34rem; margin: 0 auto; padding: 1rem; }
-header { padding-bottom: 0; }
-body.sandbox header, body.sandbox main { max-width: 74rem; }
-h1 { font-size: 1.5rem; margin: 0; }
-h2 { font-size: 1rem; margin: 0 0 .75rem; }
-p { margin: 0; }
-section { background: var(--card); border: 1px solid var(--line); border-radius: .75rem; padding: 1rem; margin-bottom: 1rem; }
+::selection { background: var(--accent); color: var(--on-accent); }
+html { scroll-padding-bottom: 12rem; }
+body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.45 "Segoe UI", system-ui, sans-serif;
+  min-height: 100dvh; display: grid; grid-template: auto 1fr auto / minmax(0, 1fr); }
+h1, h2, p, ol, ul { margin: 0; padding: 0; }
+ol, ul { list-style: none; }
+h1 { font-size: 1.25rem; font-weight: 700; }
+h2 { font-size: 1.05rem; font-weight: 650; }
 fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
-button, input, select, textarea { font: inherit; color: inherit; }
-button, select, textarea, input:not([type=checkbox], [type=range]) {
-  background: var(--card); border: 1px solid var(--quiet); border-radius: .5rem; padding: .45rem .75rem; min-height: 2.75rem;
-}
-input:not([type=checkbox]), select, textarea { width: 100%; }
-button { cursor: pointer; }
-button.main { background: var(--info); border-color: var(--info); color: #fff; }
-:disabled { opacity: .55; cursor: default; }
-:focus-visible { outline: 3px solid var(--info); outline-offset: 2px; }
-input[type=checkbox] { width: 1.4rem; height: 1.4rem; accent-color: var(--info); flex: none; }
-input[type=range], progress { accent-color: var(--info); }
-progress { width: 100%; height: .5rem; }
-ol { margin: .5rem 0 0; padding-left: 1.6rem; }
-.quiet { color: var(--quiet); font-size: .9rem; }
+label { display: block; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; background: var(--raise); border: 1px solid var(--edge); border-radius: .55rem; padding: .4rem .9rem; min-height: 2.75rem; }
+button:hover:enabled { background: var(--line); }
+button.main, button.main:hover:enabled { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+input:not([type=checkbox], [type=range]), select { width: 100%; background: var(--raise); border: 1px solid var(--edge); border-radius: .55rem; min-height: 2.75rem; padding: .4rem .75rem; }
+::placeholder { color: var(--quiet); opacity: 1; }
+:is(button, input, select):disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.icon { width: 1.25rem; height: 1.25rem; flex: none; fill: currentColor; display: block; }
+.icon.line { fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.quiet { color: var(--quiet); font-size: .875rem; }
+.time { color: var(--quiet); font-size: .875rem; font-variant-numeric: tabular-nums; }
 .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 .row > .grow { flex: 1; min-width: 0; }
-.setting { display: flex; justify-content: space-between; align-items: center; gap: 1rem; min-height: 2.75rem; }
 .stack > * + * { margin-top: .75rem; }
-label { display: block; }
-.title { font-weight: 600; overflow-wrap: anywhere; }
-.dot { display: inline-block; width: .7rem; height: .7rem; border-radius: 50%; background: var(--error); border: 1px solid var(--quiet); }
+
+header { padding: .75rem 1.5rem; }
+.top { display: flex; align-items: center; gap: .5rem .75rem; }
+#online { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dot { width: .65rem; height: .65rem; border-radius: 50%; background: var(--error); flex: none; }
 .dot.on { background: var(--ok); }
-#notice { border-left: .3rem solid var(--warn); background: var(--card); padding: .6rem .8rem; margin-top: .75rem; }
-#said { min-height: 1.5rem; margin-top: .5rem; overflow-wrap: anywhere; white-space: pre-wrap; }
-#problems { list-style: none; padding: 0; margin: 0; max-height: 16rem; overflow: auto; }
-#problems li { border-left: .25rem solid var(--warn); padding: .1rem .6rem; margin-bottom: .5rem; overflow-wrap: anywhere; font-size: .9rem; }
-#problems li.ERROR, #problems li.CRITICAL { border-color: var(--error); }
-#feed { height: 28rem; overflow: auto; border: 1px solid var(--line); border-radius: .5rem; padding: .75rem; }
+#server { width: auto; max-width: 14rem; }
+.languages { display: flex; border: 1px solid var(--edge); border-radius: .55rem; overflow: hidden; flex: none; }
+.languages button { border: 0; border-radius: 0; min-height: 2.5rem; padding: .3rem .75rem; background: var(--card); font-size: .875rem; }
+.languages button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); }
+.languages button:focus-visible { outline-offset: -4px; outline-color: currentColor; }
+#notice { background: var(--warn-back); color: var(--warn); border-radius: .55rem; padding: .6rem .9rem; margin-top: .75rem; font-weight: 600; }
+
+main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; padding: 0 1.5rem 1.5rem; align-items: start; }
+section { background: var(--card); border-radius: .9rem; padding: 1.15rem 1.25rem; }
+.side, #try { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+.head { display: flex; align-items: baseline; gap: .5rem; margin-bottom: .7rem; }
+.list section { display: flex; flex-direction: column; }
+.tools { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; align-items: center; margin: .8rem 0 .5rem; padding-bottom: .8rem; border-bottom: 1px solid var(--line); }
+.tools label { display: flex; align-items: center; gap: .5rem; }
+.tools select { width: auto; }
+#queue li { display: flex; align-items: center; gap: .5rem; }
+#queue li + li { border-top: 1px solid var(--line); }
+#queue button { border: 0; background: none; }
+#queue button:hover:enabled { background: var(--raise); }
+#queue button:focus-visible { outline-offset: -2px; }
+#queue button:disabled { opacity: 1; }
+#queue .jump { flex: 1; min-width: 0; display: flex; align-items: center; gap: .75rem; padding: .3rem .25rem; text-align: left; }
+#queue .remove { width: 2.75rem; padding: 0; flex: none; font-size: 1.3rem; line-height: 1; color: var(--quiet); }
+#queue .place { min-width: 1.5rem; text-align: right; }
+#queue .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+.setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .1rem 1rem; align-items: center; padding: .65rem 0; }
+.setting + .setting { border-top: 1px solid var(--line); }
+.setting .quiet { grid-column: 1; }
+.setting input { grid-row: 1; grid-column: 2; }
+.setting select { width: 11rem; }
+input[role=switch] { appearance: none; width: 2.75rem; height: 1.55rem; border-radius: 1rem; background: var(--off); position: relative; cursor: pointer; margin: 0; transition: background .18s; }
+input[role=switch]::after { content: ""; position: absolute; top: .2rem; left: .2rem; width: 1.15rem; height: 1.15rem; border-radius: 50%; background: #fff; transition: translate .18s cubic-bezier(.2, .8, .2, 1); }
+input[role=switch]:checked { background: var(--accent); }
+input[role=switch]:checked::after { translate: 1.2rem 0; background: var(--on-accent); }
+#problems li { background: var(--warn-back); border-radius: .5rem; padding: .5rem .7rem; font-size: .9rem; display: flex; gap: .6rem; overflow-wrap: anywhere; }
+#problems li + li { margin-top: .4rem; }
+#problems li > :last-child { min-width: 0; }
+#problems .time { color: var(--warn); flex: none; }
+#problems li.ERROR, #problems li.CRITICAL { background: var(--error-back); }
+#problems li.ERROR .time, #problems li.CRITICAL .time { color: var(--error); }
+
+footer { position: sticky; bottom: 0; background: var(--card); border-top: 1px solid var(--line); padding: .7rem 1.5rem .8rem; }
+.player { display: grid; grid-template-columns: minmax(0, 1fr) minmax(20rem, 1.5fr) minmax(0, 1fr); gap: 1.5rem; align-items: center; }
+#title { font-weight: 650; font-size: 1.05rem; overflow-wrap: anywhere; }
+#said { min-height: 1.3rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+.transport { display: flex; justify-content: center; align-items: center; gap: .5rem; margin-bottom: .3rem; }
+.transport button { width: 2.75rem; padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center; background: none; }
+.transport button:hover:enabled { background: var(--raise); }
+.transport #pause, .transport #pause:hover:enabled { background: var(--accent); color: var(--on-accent); }
+.bar { display: flex; align-items: center; gap: .6rem; }
+.loud { display: flex; align-items: center; gap: .6rem; justify-self: end; width: min(100%, 14rem); }
+.loud output { min-width: 2.8rem; text-align: right; }
+input[type=range] { appearance: none; width: 100%; height: 1.75rem; background: none; margin: 0; cursor: pointer; border-radius: .4rem; }
+input[type=range]::-webkit-slider-runnable-track { height: .35rem; border-radius: 1rem; background: linear-gradient(to right, var(--accent) var(--fill, 0%), var(--track) var(--fill, 0%)); }
+input[type=range]::-webkit-slider-thumb { appearance: none; width: 1rem; height: 1rem; margin-top: -.325rem; border-radius: 50%; background: var(--accent); }
+input[type=range]::-moz-range-track { height: .35rem; border-radius: 1rem; background: var(--track); }
+input[type=range]::-moz-range-progress { height: .35rem; border-radius: 1rem; background: var(--accent); }
+input[type=range]::-moz-range-thumb { width: 1rem; height: 1rem; border: 0; border-radius: 50%; background: var(--accent); }
+
+#feed { height: 24rem; overflow: auto; border: 1px solid var(--line); border-radius: .55rem; padding: .75rem; }
 .message { margin-bottom: .9rem; overflow-wrap: anywhere; white-space: pre-wrap; }
 .message > .row { margin-top: .4rem; }
-.embed { border-left: .25rem solid var(--line); padding: .2rem .7rem; margin-top: .3rem; }
+.message select { width: auto; max-width: 100%; }
+.embed { background: var(--raise); border: 1px solid var(--line); border-radius: .55rem; padding: .5rem .75rem; margin-top: .3rem; }
+.embed .title { font-weight: 600; }
 .fields { display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; }
+
 @media (min-width: 60rem) {
-  body.sandbox main { display: grid; grid-template-columns: 24rem 1fr; gap: 1rem; align-items: start; }
+  main { grid-template-columns: minmax(0, 1fr) 23rem; }
+  #try { grid-column: 1 / -1; }
 }
+@media (min-width: 85rem) {
+  body.sandbox main { grid-template-columns: minmax(0, 1fr) 21rem minmax(0, 1.2fr); }
+  #try { grid-column: auto; }
+}
+@media (min-width: 60rem) and (min-height: 38rem) {
+  body:not(.sandbox) { height: 100dvh; }
+  body:not(.sandbox) main { grid-template-rows: minmax(0, 1fr); min-height: 0; }
+  body:not(.sandbox) main > * { max-height: 100%; overflow: auto; }
+  body:not(.sandbox) main > .list { display: grid; grid-template-rows: minmax(0, 1fr); overflow: visible; }
+  body:not(.sandbox) .list section { min-height: 0; }
+  body:not(.sandbox) #queue { overflow: auto; }
+}
+@media (max-width: 47.99rem) {
+  header { padding-inline: 1rem; }
+  main { padding-inline: 1rem; }
+  .top { flex-wrap: wrap; }
+  #online { order: 1; flex-basis: 100%; }
+  .languages { margin-left: auto; }
+  footer { padding: .6rem 1rem; }
+  .player { grid-template-columns: minmax(0, 1fr); gap: .3rem; }
+  #title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .loud { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
 <body>
 <header>
-  <div class="row"><h1>Amy</h1><span class="dot" id="dot"></span><span id="online">Connecting</span></div>
+  <div class="top">
+    <h1>Amy</h1><span class="dot" id="dot"></span><p id="online" class="quiet"></p>
+    <select id="server" data-name="server" hidden></select>
+    <div class="languages" role="group" data-name="language">
+      <button type="button" data-language="en" lang="en">English</button><button type="button" data-language="vi" lang="vi">Tiếng Việt</button>
+    </div>
+  </div>
   <p id="notice" role="alert" hidden></p>
-  <p id="said" role="status" class="quiet"></p>
 </header>
 <main>
-  <fieldset id="manage" disabled>
-    <section class="stack">
-      <h2>Now playing</h2>
-      <label id="server-row" hidden>Server <select id="server"></select></label>
-      <p id="channel" class="quiet">Loading</p>
-      <div id="song" hidden>
-        <p id="title" class="title"></p>
-        <progress id="bar" aria-label="Position in the song"></progress>
-        <p id="position" class="quiet"></p>
+  <fieldset class="list" disabled>
+    <section>
+      <div class="head"><h2 data-t="queue"></h2><span id="count" class="time"></span></div>
+      <form id="add" class="row">
+        <input id="song" class="grow" maxlength="500" autocomplete="off" data-name="song" data-hint="songHint">
+        <button id="add-song" class="main" data-t="add"></button>
+      </form>
+      <div class="tools">
+        <button id="shuffle" type="button" data-t="shuffle"></button>
+        <label><span data-t="loop"></span> <select id="loop"><option value="off" data-t="off"></option><option value="track" data-t="loopTrack"></option><option value="queue" data-t="loopQueue"></option></select></label>
+        <label><span data-t="filter"></span> <select id="filter"><option value="off" data-t="off"></option><option value="bass boost" data-t="bassBoost"></option><option value="nightcore" data-t="nightcore"></option><option value="slowed" data-t="slowed"></option></select></label>
       </div>
-      <p id="silent">Nothing is playing.</p>
-      <div class="row">
-        <button id="pause" type="button">Pause</button>
-        <button id="skip" type="button">Skip</button>
-        <button id="stop" type="button">Stop</button>
-      </div>
-      <label>Volume <output id="level"></output>
-        <input id="volume" type="range" min="0" max="100" step="5"></label>
-      <div><h2 id="queue-name">Queue</h2><p id="queue-empty" class="quiet">The queue is empty.</p><ol id="queue"></ol></div>
+      <p id="queue-empty" hidden class="quiet" data-t="queueEmpty"></p>
+      <ol id="queue"></ol>
     </section>
-    <section class="stack">
-      <h2>Settings</h2>
-      <label class="setting">Chat replies <input id="chat" type="checkbox" role="switch"></label>
-      <label class="setting"><span>Music<br><span class="quiet">Turning it off stops the song and clears the queue.</span></span>
-        <input id="music" type="checkbox" role="switch"></label>
-      <label>Chat model <select id="model"></select></label>
-      <p id="model-note" class="quiet"></p>
+  </fieldset>
+  <fieldset class="side" disabled>
+    <section>
+      <h2 data-t="settings"></h2>
+      <label class="setting"><span data-t="autoplay"></span><input id="autoplay" type="checkbox" role="switch"><span class="quiet" data-t="autoplayHint"></span></label>
+      <label class="setting"><span data-t="chat"></span><input id="chat" type="checkbox" role="switch"><span class="quiet" data-t="chatHint"></span></label>
+      <label class="setting"><span data-t="music"></span><input id="music" type="checkbox" role="switch"><span class="quiet" data-t="musicHint"></span></label>
+      <label class="setting"><span data-t="model"></span><select id="model"></select><span id="model-note" class="quiet"></span></label>
     </section>
     <section>
-      <h2>Recent warnings and errors</h2>
-      <p id="problems-empty" class="quiet">None since Amy started.</p>
-      <ul id="problems" tabindex="0" aria-label="Recent warnings and errors"></ul>
+      <div class="head"><h2 data-t="problems"></h2></div>
+      <p id="problems-empty" hidden class="quiet" data-t="problemsEmpty"></p>
+      <ul id="problems" lang="en"></ul>
     </section>
   </fieldset>
   <fieldset id="try" hidden disabled>
     <section class="stack">
-      <h2>Try Amy</h2>
-      <p class="quiet">Nothing here reaches Discord. You are the server's owner.</p>
-      <div id="feed" role="log" tabindex="0" aria-label="Chat channel"></div>
+      <h2 data-t="tryAmy"></h2>
+      <p class="quiet" data-t="tryHint"></p>
+      <div id="feed" role="log" tabindex="0" data-name="feed"></div>
       <form id="say" class="row">
-        <input id="text" class="grow" maxlength="2000" placeholder="Message Amy" aria-label="Message Amy" autocomplete="off">
-        <button class="main">Send</button>
+        <input id="text" class="grow" maxlength="2000" data-hint="messageAmy" data-name="messageAmy" autocomplete="off">
+        <button class="main" data-t="send"></button>
       </form>
       <form id="run" class="stack">
-        <label>Slash command <select id="command"></select></label>
-        <p id="about" class="quiet"></p>
+        <label><span data-t="command"></span> <select id="command"></select></label>
+        <p id="about" class="quiet" lang="en"></p>
         <div id="options" class="stack"></div>
-        <button class="main">Run command</button>
+        <button class="main" data-t="run"></button>
       </form>
     </section>
     <section class="stack">
-      <h2>Voice call</h2>
-      <label>You are in <select id="call"></select></label>
-      <button id="listen" type="button" aria-pressed="false">Listen to the call</button>
+      <h2 data-t="call"></h2>
+      <label><span data-t="youAreIn"></span> <select id="call"></select></label>
+      <button id="listen" type="button" aria-pressed="false"></button>
     </section>
-    <section class="stack">
-      <h2>Cause trouble</h2>
+    <section>
+      <div class="head"><h2 data-t="trouble"></h2></div>
       <div class="row">
-        <button type="button" data-trouble="drop">Drop the voice connection briefly</button>
-        <button type="button" data-trouble="network" id="network">Cut the network</button>
-        <button type="button" data-trouble="refuse">Refuse the next stream</button>
-        <button type="button" data-trouble="restart">Kill and restart Amy</button>
+        <button type="button" data-trouble="drop" data-t="drop"></button>
+        <button type="button" data-trouble="network" id="network"></button>
+        <button type="button" data-trouble="refuse" data-t="refuse"></button>
+        <button type="button" data-trouble="restart" data-t="restart"></button>
       </div>
     </section>
   </fieldset>
 </main>
+<footer>
+  <fieldset class="player" disabled>
+    <div>
+      <p id="title"></p>
+      <p id="said" class="quiet" role="status" lang="en"></p>
+    </div>
+    <div>
+      <div class="transport">
+        <button id="stop" type="button" data-name="stop"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h12v12H6z"/></svg></button>
+        <button id="previous" type="button" data-name="previous"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2.4v14H6zM19 5v14l-9.4-7z"/></svg></button>
+        <button id="pause" type="button" data-name="pause">
+          <svg id="pause-icon" class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 5h4v14h-4zM13.5 5h4v14h-4z"/></svg>
+          <svg id="resume-icon" hidden class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15L19.5 12z"/></svg>
+        </button>
+        <button id="skip" type="button" data-name="skip"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.6 5H18v14h-2.4zM5 5v14l9.4-7z"/></svg></button>
+      </div>
+      <div class="bar"><span id="at" class="time"></span><input id="seek" type="range" min="0" value="0" data-name="position"><span id="length" class="time"></span></div>
+    </div>
+    <div class="loud">
+      <svg class="icon line" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></svg>
+      <input id="volume" type="range" min="0" max="100" step="5" data-name="volume"><output id="level" class="time"></output>
+    </div>
+  </fieldset>
+</footer>
 <script>
 "use strict";
+const WORDS = {
+  "en": {
+    "server": "Server",
+    "language": "Language",
+    "connecting": "Connecting",
+    "notConnected": "Not connected",
+    "online": "Online",
+    "offline": "Offline, reconnecting to Discord",
+    "noServer": "not in any server yet",
+    "noChannel": "not in a voice channel",
+    "inChannel": "in {channel}",
+    "rejoining": "reconnecting to {channel}",
+    "minutes": "running for {minutes} min",
+    "hours": "running for {hours} h {minutes} min",
+    "noAnswer": "Amy isn't answering. She may be restarting. Trying again.",
+    "noKey": "This page needs the link from Amy's console. She makes a new one at each start.",
+    "broken": "Amy's page hit a problem. Her log has the details. Trying again.",
+    "nothingSent": "Amy didn't answer. Nothing may have changed.",
+    "queue": "Queue",
+    "queueEmpty": "The queue is empty. Add a song above, or in Discord with /play.",
+    "song": "Song name or link",
+    "songHint": "Song name, YouTube or SoundCloud link",
+    "add": "Add",
+    "searching": "Looking for the song.",
+    "jump": "Play {title} now and drop the songs before it",
+    "remove": "Remove {title}",
+    "shuffle": "Shuffle",
+    "loop": "Loop",
+    "off": "Off",
+    "loopTrack": "This song",
+    "loopQueue": "Whole queue",
+    "filter": "Filter",
+    "bassBoost": "Bass boost",
+    "nightcore": "Nightcore",
+    "slowed": "Slowed",
+    "nothing": "Nothing is playing",
+    "pause": "Pause",
+    "resume": "Resume",
+    "skip": "Skip to the next song",
+    "previous": "Back to the previous song",
+    "stop": "Stop and clear the queue",
+    "position": "Position in the song",
+    "unknown": "unknown",
+    "volume": "Volume",
+    "settings": "Settings",
+    "autoplay": "Autoplay",
+    "autoplayHint": "When the queue ends, Amy goes on with similar songs.",
+    "chat": "Chat replies",
+    "chatHint": "Amy answers when someone writes to her.",
+    "music": "Music",
+    "musicHint": "Turning it off stops the song and clears the queue.",
+    "model": "Chat model",
+    "switching": "Switching. A big model can take a minute or more.",
+    "noModels": "Ollama isn't answering, so the installed models can't be listed.",
+    "problems": "Recent warnings and errors",
+    "problemsEmpty": "None since Amy started.",
+    "tryAmy": "Try Amy",
+    "tryHint": "Nothing here reaches Discord. You are the server's owner.",
+    "feed": "Chat channel",
+    "feedEmpty": "No messages yet. Write to Amy or run a command below.",
+    "private": "(only you can see this)",
+    "choose": "Choose",
+    "messageAmy": "Message Amy",
+    "send": "Send",
+    "command": "Slash command",
+    "optional": "(optional)",
+    "notSet": "(not set)",
+    "run": "Run command",
+    "call": "Voice call",
+    "youAreIn": "You are in",
+    "noCall": "no voice channel",
+    "listen": "Listen to the call",
+    "stopListening": "Stop listening",
+    "trouble": "Cause trouble",
+    "drop": "Drop the voice connection briefly",
+    "cutNetwork": "Cut the network",
+    "networkBack": "Bring the network back",
+    "refuse": "Refuse the next stream",
+    "restart": "Kill and restart Amy"
+  },
+  "vi": {
+    "server": "Server",
+    "language": "Ngôn ngữ",
+    "connecting": "Đang kết nối",
+    "notConnected": "Chưa kết nối",
+    "online": "Đang hoạt động",
+    "offline": "Mất kết nối, đang nối lại với Discord",
+    "noServer": "chưa ở server nào",
+    "noChannel": "chưa vào kênh thoại",
+    "inChannel": "trong kênh {channel}",
+    "rejoining": "đang nối lại kênh {channel}",
+    "minutes": "đã chạy {minutes} phút",
+    "hours": "đã chạy {hours} giờ {minutes} phút",
+    "noAnswer": "Amy không trả lời. Có thể Amy đang khởi động lại. Đang thử lại.",
+    "noKey": "Hãy mở trang bằng link trong cửa sổ console của Amy. Mỗi lần khởi động, Amy tạo một link mới.",
+    "broken": "Trang của Amy gặp lỗi. Chi tiết nằm trong log. Đang thử lại.",
+    "nothingSent": "Amy không trả lời. Có thể chưa có gì thay đổi.",
+    "queue": "Hàng chờ",
+    "queueEmpty": "Hàng chờ đang trống. Thêm bài ở trên, hoặc trong Discord bằng /play.",
+    "song": "Tên bài hoặc link",
+    "songHint": "Tên bài, link YouTube hoặc SoundCloud",
+    "add": "Thêm",
+    "searching": "Đang tìm bài.",
+    "jump": "Phát {title} ngay và bỏ các bài đứng trước",
+    "remove": "Xóa {title}",
+    "shuffle": "Trộn bài",
+    "loop": "Lặp lại",
+    "off": "Tắt",
+    "loopTrack": "Bài này",
+    "loopQueue": "Cả hàng chờ",
+    "filter": "Bộ lọc âm",
+    "bassBoost": "Tăng bass",
+    "nightcore": "Nightcore",
+    "slowed": "Chậm lại",
+    "nothing": "Không có bài nào đang phát",
+    "pause": "Tạm dừng",
+    "resume": "Phát tiếp",
+    "skip": "Chuyển sang bài sau",
+    "previous": "Quay lại bài trước",
+    "stop": "Dừng và xóa hàng chờ",
+    "position": "Vị trí trong bài",
+    "unknown": "không rõ",
+    "volume": "Âm lượng",
+    "settings": "Cài đặt",
+    "autoplay": "Tự phát tiếp",
+    "autoplayHint": "Khi hết hàng chờ, Amy phát tiếp các bài tương tự.",
+    "chat": "Trả lời chat",
+    "chatHint": "Amy trả lời khi có người nhắn cho Amy.",
+    "music": "Nhạc",
+    "musicHint": "Tắt mục này sẽ dừng bài và xóa hàng chờ.",
+    "model": "Model chat",
+    "switching": "Đang đổi. Model lớn có thể mất một phút hoặc lâu hơn.",
+    "noModels": "Ollama không trả lời nên chưa liệt kê được các model đã cài.",
+    "problems": "Cảnh báo và lỗi gần đây",
+    "problemsEmpty": "Chưa có gì từ lúc Amy khởi động.",
+    "tryAmy": "Thử Amy",
+    "tryHint": "Không có gì ở đây được gửi lên Discord. Bạn là chủ server.",
+    "feed": "Kênh chat",
+    "feedEmpty": "Chưa có tin nhắn. Nhắn cho Amy hoặc chạy một lệnh ở dưới.",
+    "private": "(chỉ bạn thấy tin này)",
+    "choose": "Chọn",
+    "messageAmy": "Nhắn cho Amy",
+    "send": "Gửi",
+    "command": "Lệnh slash",
+    "optional": "(không bắt buộc)",
+    "notSet": "(chưa đặt)",
+    "run": "Chạy lệnh",
+    "call": "Cuộc gọi thoại",
+    "youAreIn": "Bạn đang ở",
+    "noCall": "không ở kênh nào",
+    "listen": "Nghe cuộc gọi",
+    "stopListening": "Ngừng nghe",
+    "trouble": "Gây sự cố",
+    "drop": "Ngắt kết nối thoại trong chốc lát",
+    "cutNetwork": "Ngắt mạng",
+    "networkBack": "Nối lại mạng",
+    "refuse": "Từ chối luồng nhạc kế tiếp",
+    "restart": "Tắt đột ngột rồi bật lại Amy"
+  }
+};
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), props);
@@ -160,7 +433,32 @@ const changed = (name, value) => {
   return true;
 };
 
-let state = null, busy = new Set();
+let state = null, busy = new Set(), language = "en", trouble = "connecting";
+
+const t = (name, values = {}) => WORDS[language][name].replace(/\{(\w+)\}/g, (_, value) => values[value]);
+
+function setLanguage(chosen) {
+  language = chosen;
+  document.documentElement.lang = chosen;
+  for (const node of document.querySelectorAll("[data-t]")) setText(node, t(node.dataset.t));
+  for (const node of document.querySelectorAll("[data-name]")) node.ariaLabel = node.title = t(node.dataset.name);
+  for (const node of document.querySelectorAll("[data-hint]")) node.placeholder = t(node.dataset.hint);
+  for (const node of document.querySelectorAll("[data-language]")) node.ariaPressed = String(node.dataset.language === chosen);
+  showListening();
+  shownBefore.clear();
+  if (state) {
+    showManage();
+    showSandbox().catch(console.error);
+    showModels().catch(console.error);
+    if (commands) showOptions(new Map([...$("options").querySelectorAll("[name]")].map(input => [input.name, input.value])));
+  }
+  notice(trouble);
+}
+
+function say(text, lang = "en") {
+  $("said").lang = lang;
+  setText($("said"), text);
+}
 
 function takeKey() {
   if (location.hash.length < 2) return;
@@ -174,12 +472,14 @@ async function ask(name, data) {
   return fetch("/api/" + name, options);
 }
 
-function notice(text) {
-  $("notice").hidden = !text;
-  setText($("notice"), text);
-  $("manage").disabled = $("try").disabled = Boolean(text);
-  if (text) {
-    setText($("online"), "Not connected");
+function notice(name) {
+  trouble = name;
+  const shown = name && name !== "connecting";
+  $("notice").hidden = !shown;
+  setText($("notice"), shown ? t(name) : "");
+  for (const group of document.querySelectorAll("fieldset, #server")) group.disabled = Boolean(name);
+  if (name) {
+    setText($("online"), t(shown ? "notConnected" : "connecting"));
     $("dot").classList.remove("on");
   }
 }
@@ -188,10 +488,10 @@ async function send(name, data) {
   busy.add(name);
   try {
     const answer = await (await ask(name, data)).json();
-    setText($("said"), plain(answer.text));
+    say(plain(answer.text));
     return answer.ok;
   } catch {
-    setText($("said"), "Amy didn't answer. Nothing may have changed.");
+    say(t("nothingSent"), language);
     return false;
   } finally {
     busy.delete(name);
@@ -200,7 +500,7 @@ async function send(name, data) {
 }
 
 const server = () => state && (state.guilds.find(g => g.id === $("server").value) || state.guilds[0]);
-const control = (name, value) => server() && send(name, { guild: server().id, value });
+const control = (name, value, title) => server() && send(name, { guild: server().id, value, title });
 
 function fill(select, values, current) {
   if (changed(select.id, values)) {
@@ -209,47 +509,105 @@ function fill(select, values, current) {
   if (select.value !== current && document.activeElement !== select) select.value = current;
 }
 
+function showLevel() {
+  $("volume").style.setProperty("--fill", $("volume").value + "%");
+  setText($("level"), $("volume").value + "%");
+}
+
+function showPlace() {
+  const bar = $("seek"), song = server()?.current;
+  bar.style.setProperty("--fill", song?.duration ? 100 * bar.value / bar.max + "%" : "0%");
+  bar.ariaValueText = song ? clock(bar.value) : "";
+  setText($("at"), song ? clock(moving.seek() ? bar.value : song.position) : "");
+}
+
+function slider(id, show, wait, commit) {
+  const node = $(id);
+  let held = false, waiting = 0, commits = 0;
+  node.addEventListener("pointerdown", () => { held = true; });
+  for (const end of ["pointerup", "pointercancel", "blur"]) node.addEventListener(end, () => setTimeout(() => { held = false; }));
+  node.addEventListener("input", show);
+  node.addEventListener("change", () => {
+    clearTimeout(waiting);
+    waiting = setTimeout(async () => {
+      waiting = 0;
+      commits++;
+      await commit(Number(node.value));
+      commits--;
+    }, wait);
+  });
+  return () => {
+    if (node.matches(":disabled")) held = false;
+    return held || waiting > 0 || commits > 0;
+  };
+}
+
+function queueRow(track, i) {
+  const name = { title: track.title }, act = action => () => control(action, i + 1, track.title);
+  const jump = el("button", { type: "button", className: "jump", title: t("jump", name), ariaLabel: t("jump", name) },
+    el("span", { className: "place time" }, String(i + 1)), el("span", { className: "name" }, track.title),
+    el("span", { className: "time" }, track.duration ? clock(track.duration) : ""));
+  const remove = el("button", { type: "button", className: "remove", title: t("remove", name), ariaLabel: t("remove", name) }, "×");
+  jump.addEventListener("click", act("skipto"));
+  remove.addEventListener("click", act("remove"));
+  return el("li", {}, jump, remove);
+}
+
+function showQueue(queue, usable) {
+  setText($("count"), queue.length ? String(queue.length) : "");
+  $("queue-empty").hidden = queue.length > 0;
+  if (!changed("queue", [queue, usable])) return;
+  const buttons = () => [...$("queue").querySelectorAll("button")], at = buttons().indexOf(document.activeElement);
+  $("queue").replaceChildren(...queue.map(queueRow));
+  for (const button of buttons()) button.disabled = !usable;
+  if (at >= 0) (buttons()[Math.min(at, buttons().length - 2 + at % 2)] ?? $("song")).focus();
+}
+
 function showManage() {
+  $("server").hidden = state.guilds.length < 2;
+  fill($("server"), state.guilds.map(g => [g.id, g.name]), $("server").value || state.guilds[0]?.id);
+  const here = server(), song = here?.current;
+  const up = Math.floor(state.uptime / 60), hours = Math.floor(up / 60), minutes = up % 60;
   $("dot").classList.toggle("on", state.online);
-  const up = Math.floor(state.uptime / 60);
-  setText($("online"), `${state.online ? "Online" : "Offline: reconnecting to Discord"}, running for ${
-    up >= 60 ? Math.floor(up / 60) + " h " : ""}${up % 60} min`);
+  setText($("online"), [
+    t(state.online ? "online" : "offline"),
+    !here ? t("noServer") : !here.channel ? t("noChannel") : t(here.reconnecting ? "rejoining" : "inChannel", here),
+    t(hours ? "hours" : "minutes", { hours, minutes }),
+  ].join(", "));
   if (!busy.has("chat")) $("chat").checked = state.chat;
   if (!busy.has("music")) $("music").checked = state.music;
 
-  $("server-row").hidden = state.guilds.length < 2;
-  fill($("server"), state.guilds.map(g => [g.id, g.name]), $("server").value || state.guilds[0]?.id);
-  const here = server(), song = here?.current;
-  setText($("channel"), !here ? "Amy isn't in any server yet."
-    : !here.channel ? "Not in a voice channel."
-    : `In ${here.channel}${here.reconnecting ? ", reconnecting" : ""}.`);
-  $("song").hidden = !song;
-  $("silent").hidden = Boolean(song);
-  if (song) {
-    setText($("title"), song.title);
-    setText($("position"), `${clock(song.position)} of ${song.duration ? clock(song.duration) : "unknown"}${here.paused ? ", paused" : ""}`);
-    $("bar").max = song.duration || 1;
-    $("bar").value = song.duration ? Math.min(song.position, song.duration) : 0;
+  setText($("title"), song ? song.title : t("nothing"));
+  $("title").classList.toggle("quiet", !song);
+  setText($("length"), !song ? "" : song.duration ? clock(song.duration) : t("unknown"));
+  if (!moving.seek()) {
+    $("seek").dataset.song = song?.title ?? "";
+    $("seek").max = song?.duration || 1;
+    $("seek").value = song?.duration ? Math.min(song.position, song.duration) : 0;
+    showPlace();
   }
-  const usable = Boolean(state.music && here?.channel);
+  const usable = Boolean(state.music && here?.channel), paused = Boolean(here?.paused);
   $("pause").disabled = $("skip").disabled = !usable || !song;
-  $("stop").disabled = $("volume").disabled = !usable;
-  setText($("pause"), here?.paused ? "Resume" : "Pause");
-  if (here && !busy.has("volume") && !$("volume").dataset.moving) {
+  $("seek").disabled = !usable || !song?.duration;
+  $("stop").disabled = $("loop").disabled = $("filter").disabled = $("autoplay").disabled = !usable;
+  $("previous").disabled = !usable || !here.previous;
+  $("volume").disabled = $("song").disabled = $("add-song").disabled = !state.music || !here;
+  $("shuffle").disabled = !usable || here.queue.length < 2;
+  if (here && !busy.has("autoplay")) $("autoplay").checked = here.autoplay;
+  for (const name of ["loop", "filter"]) if (here && !busy.has(name) && $(name).value !== here[name]) $(name).value = here[name];
+  $("pause").ariaLabel = $("pause").title = t(paused ? "resume" : "pause");
+  $("pause-icon").toggleAttribute("hidden", paused);
+  $("resume-icon").toggleAttribute("hidden", !paused);
+  if (here && !moving.volume()) {
     $("volume").value = here.volume;
-    setText($("level"), here.volume + "%");
+    showLevel();
   }
-  const queue = here?.queue || [];
-  setText($("queue-name"), queue.length ? `Queue (${queue.length})` : "Queue");
-  $("queue-empty").hidden = queue.length > 0;
-  if (changed("queue", queue)) {
-    $("queue").replaceChildren(...queue.map(t => el("li", {}, t.title + (t.duration ? ` (${clock(t.duration)})` : ""))));
-  }
+  showQueue(here?.queue || [], usable);
   $("problems-empty").hidden = state.problems.length > 0;
-  $("problems").hidden = !state.problems.length;
   if (changed("problems", state.problems)) {
     $("problems").replaceChildren(...state.problems.slice().reverse().map(p =>
-      el("li", { className: p.level }, new Date(p.time * 1000).toLocaleTimeString() + " " + p.text)));
+      el("li", { className: p.level }, el("span", { className: "time" }, new Date(p.time * 1000).toLocaleTimeString(language)),
+        el("span", {}, p.text))));
   }
 }
 
@@ -266,16 +624,15 @@ async function showModels() {
   const names = models.includes(state.model) ? models : [state.model, ...models];
   if (!busy.has("model")) fill($("model"), names.map(n => [n, n]), state.model);
   $("model").disabled = !models.length || busy.has("model");
-  setText($("model-note"), busy.has("model") ? "Switching. A big model can take a minute or more."
-    : models.length ? "" : "Ollama isn't answering, so the installed models can't be listed.");
+  setText($("model-note"), busy.has("model") ? t("switching") : models.length ? "" : t("noModels"));
 }
 
 function showComponent(message, part) {
   const press = values => send("press", { message: message.id, custom_id: part.custom_id, type: part.type, values });
   if (part.type === 3) {
     const choices = part.options.map(o => el("option", { value: o.value }, o.label + (o.description ? ` (${o.description})` : "")));
-    const menu = el("select", { disabled: Boolean(part.disabled), ariaLabel: part.placeholder || "Choose" },
-      el("option", { value: "" }, part.placeholder || "Choose"), ...choices);
+    const menu = el("select", { disabled: Boolean(part.disabled), ariaLabel: part.placeholder || t("choose") },
+      el("option", { value: "" }, part.placeholder || t("choose")), ...choices);
     menu.addEventListener("change", () => menu.value && press([menu.value]));
     return menu;
   }
@@ -299,8 +656,8 @@ function showMessage(message) {
     return box;
   });
   const rows = message.components.map(row => el("div", { className: "row" }, ...row.components.map(p => showComponent(message, p))));
-  const node = el("div", { className: "message" },
-    el("strong", {}, message.author), message.private ? el("span", { className: "quiet" }, " (only you can see this)") : "",
+  const node = el("div", { className: "message", lang: "en" },
+    el("strong", {}, message.author), message.private ? el("span", { className: "quiet", lang: language }, " " + t("private")) : "",
     el("br"), plain(message.content), ...embeds, ...rows);
   node.dataset.id = message.id;
   return node;
@@ -312,7 +669,7 @@ function showFeed(messages) {
   const old = new Map([...feed.children].map(node => [node.dataset.id, node]));
   const focused = document.activeElement?.dataset?.part, inside = document.activeElement?.closest?.(".message")?.dataset.id;
   const nodes = messages.map(m => changed("message " + m.id, m) || !old.has(m.id) ? showMessage(m) : old.get(m.id));
-  feed.replaceChildren(...(nodes.length ? nodes : [el("p", { className: "quiet" }, "No messages yet. Write to Amy or run a command below.")]));
+  feed.replaceChildren(...(nodes.length ? nodes : [el("p", { className: "quiet" }, t("feedEmpty"))]));
   if (focused && document.activeElement === document.body) {
     [...feed.children].find(n => n.dataset.id === inside)?.querySelector(`[data-part="${CSS.escape(focused)}"]`)?.focus();
   }
@@ -326,8 +683,8 @@ async function showSandbox() {
   $("try").hidden = !sandbox;
   if (!sandbox) return;
   showFeed(sandbox.messages);
-  fill($("call"), [["", "no voice channel"], ...sandbox.calls], sandbox.call);
-  setText($("network"), sandbox.network ? "Cut the network" : "Bring the network back");
+  fill($("call"), [["", t("noCall")], ...sandbox.calls], sandbox.call);
+  setText($("network"), t(sandbox.network ? "cutNetwork" : "networkBack"));
   if (!commands) {
     commands = await (await ask("commands")).json();
     $("command").replaceChildren(...commands.commands.map(c => el("option", { value: c.name }, "/" + c.name)));
@@ -337,22 +694,23 @@ async function showSandbox() {
 }
 
 const command = () => commands.commands.find(c => c.name === $("command").value);
-function showOptions() {
+function showOptions(typed) {
   setText($("about"), command().description);
   $("options").replaceChildren(...command().options.map(o => {
     const choices = o.type === 8 ? commands.roles : o.type === 5 ? [["true", "true"], ["false", "false"]]
       : o.choices?.map(c => [String(c.value), c.name]);
     const input = choices
-      ? el("select", {}, ...(o.required ? [] : [el("option", { value: "" }, "(not set)")]), ...choices.map(([value, label]) => el("option", { value }, label)))
+      ? el("select", {}, ...(o.required ? [] : [el("option", { value: "", lang: language }, t("notSet"))]), ...choices.map(([value, label]) => el("option", { value }, label)))
       : el("input", { type: o.type === 4 ? "number" : "text", autocomplete: "off" });
     if (o.type === 4) Object.assign(input, { min: o.min_value ?? "", max: o.max_value ?? "" });
     if (o.max_length) input.maxLength = o.max_length;
     Object.assign(input, { name: o.name, required: Boolean(o.required) });
-    return el("label", {}, `${o.name}${o.required ? "" : " (optional)"}: ${o.description}`, input);
+    if (typed?.has(o.name)) input.value = typed.get(o.name);
+    return el("label", { lang: "en" }, o.name, o.required ? "" : el("span", { lang: language }, " " + t("optional")), ": " + o.description, input);
   }));
 }
 
-$("command").addEventListener("change", showOptions);
+$("command").addEventListener("change", () => showOptions());
 $("run").addEventListener("submit", event => {
   event.preventDefault();
   const options = {};
@@ -371,12 +729,15 @@ $("call").addEventListener("change", () => send("call", { value: $("call").value
 document.querySelectorAll("[data-trouble]").forEach(b => b.addEventListener("click", () => send(b.dataset.trouble, {})));
 
 let listening = null;
+function showListening() {
+  $("listen").setAttribute("aria-pressed", String(Boolean(listening)));
+  setText($("listen"), t(listening ? "stopListening" : "listen"));
+}
 const FRAME = 3840, RATE = 48000;
 async function listen() {
   const sound = new AudioContext({ sampleRate: RATE }), stop = new AbortController();
   listening = { sound, stop };
-  $("listen").setAttribute("aria-pressed", "true");
-  setText($("listen"), "Stop listening");
+  showListening();
   try {
     const answer = await fetch("/api/audio", { signal: stop.signal, headers: { Authorization: "Bearer " + sessionStorage.getItem("key") } });
     const reader = answer.body.getReader();
@@ -405,12 +766,23 @@ async function listen() {
   } catch { }
   sound.close();
   listening = null;
-  $("listen").setAttribute("aria-pressed", "false");
-  setText($("listen"), "Listen to the call");
+  showListening();
 }
 $("listen").addEventListener("click", () => listening ? listening.stop.abort() : listen());
 
-for (const name of ["skip", "stop"]) $(name).addEventListener("click", () => control(name));
+for (const name of ["skip", "stop", "previous", "shuffle"]) $(name).addEventListener("click", () => control(name));
+for (const name of ["loop", "filter"]) $(name).addEventListener("change", () => control(name, $(name).value));
+$("autoplay").addEventListener("change", () => control("autoplay", $("autoplay").checked));
+const adding = new Set();
+$("add").addEventListener("submit", async event => {
+  event.preventDefault();
+  const song = $("song").value.trim();
+  if (!song || adding.has(song)) return;
+  adding.add(song);
+  say(t("searching"), language);
+  if (await control("play", song) && $("song").value.trim() === song) $("song").value = "";
+  adding.delete(song);
+});
 $("pause").addEventListener("click", () => control(server()?.paused ? "resume" : "pause"));
 for (const name of ["chat", "music"]) $(name).addEventListener("change", () => send(name, { value: $(name).checked }));
 $("model").addEventListener("change", () => {
@@ -418,14 +790,10 @@ $("model").addEventListener("change", () => {
   $("model").blur();
   send("model", { value: chosen });
 });
-$("volume").addEventListener("input", () => {
-  $("volume").dataset.moving = "yes";
-  setText($("level"), $("volume").value + "%");
-});
-$("volume").addEventListener("change", async () => {
-  await control("volume", Number($("volume").value));
-  delete $("volume").dataset.moving;
-});
+const moving = {
+  volume: slider("volume", showLevel, 0, level => control("volume", level)),
+  seek: slider("seek", showPlace, 400, place => control("seek", Math.min(place, Math.floor($("seek").max) - 1), $("seek").dataset.song)),
+};
 $("server").addEventListener("change", showManage);
 
 let refreshing = false;
@@ -435,11 +803,11 @@ async function refresh() {
   try {
     const answer = await ask("state").catch(() => null);
     if (!answer) {
-      notice("Amy isn't answering. She may be restarting. Trying again.");
+      notice("noAnswer");
     } else if (answer.status === 403) {
-      notice("This page needs the link from Amy's console. She makes a new one at each start.");
+      notice("noKey");
     } else if (!answer.ok) {
-      notice("Amy's page hit a problem. Her log has the details. Trying again.");
+      notice("broken");
     } else {
       state = await answer.json();
       notice("");
@@ -452,6 +820,14 @@ async function refresh() {
   }
   refreshing = false;
 }
+
+for (const button of document.querySelectorAll("[data-language]")) button.addEventListener("click", () => {
+  setLanguage(button.dataset.language);
+  try { localStorage.setItem("language", language); } catch { }
+});
+let saved = null;
+try { saved = localStorage.getItem("language"); } catch { }
+setLanguage(Object.hasOwn(WORDS, saved) ? saved : "en");
 
 takeKey();
 addEventListener("hashchange", () => { takeKey(); refresh(); });

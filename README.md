@@ -657,6 +657,7 @@ naming it, without printing either value.
 
 - `ADMIN_ROLE_NAME` is the name of the Discord role that grants admin access to bot commands. It defaults to `Admin` if not set.
 - `WEB_SEARCH` enables Amy's web search. On by default; set `false` (or `no`/`off`/`0`) to disable it entirely. An unrecognised value keeps search **on** and logs a warning — it used to be read as off, so a typo like `ture` quietly disabled search.
+- Amy has no reminders, alarms or calendar, and is told to say so. The small default model sometimes promises a reminder anyway, mostly in Vietnamese: don't rely on it.
 - `OLLAMA_MODEL` is the model Amy talks with. Defaults to **`qwen3.5:2b`**, also when the value doesn't look like a model name (with a warning). Whatever an admin last chose with `/model` overrides this, and is remembered across restarts.
 - `OLLAMA_THINK` sets the **default** handling of a model's reasoning phase: `false` (the default), `true`, or `auto`. This is not one-size-fits-all — see [Reasoning modes](#reasoning-modes). On `qwen3.5:2b`, `false` answers in 2.3s; `true` made it spend its whole token budget thinking and return an empty answer. A mode that `/model` recorded for a particular model takes precedence over this setting for that model — run `/model <name>` again to re-check it. An unrecognised value logs a warning and uses `false`.
 - `GUILD_ID` is your server's ID. Slash commands register to that guild and appear **instantly**; leave it blank to register globally, which can take up to an hour to propagate. Enable Developer Mode in Discord, then right-click your server → Copy Server ID.
@@ -836,13 +837,23 @@ Set `DASHBOARD_PORT=8765` in `.env` and restart Amy. Her console then shows a li
 `Dashboard: http://127.0.0.1:8765/#...`. Open that whole link on the same computer.
 
 The page shows whether Amy is online, how long she has been running, her voice channel, the song and
-its position, the queue, the chat model, the volume and recent warnings and errors. It can:
+its position, the queue, the chat model, the volume and recent warnings and errors. On a computer screen the
+queue, the settings and the warnings are side by side, with the player along the bottom. It can:
 
 - turn chat replies on or off (the same setting as `/toggle`)
 - turn music on or off. Off stops the song and clears the queue, and every music command answers that
   music is off, until you turn it on again here. Both switches survive a restart
-- pick the chat model (as `/model` does) and set the volume
-- pause, resume, skip and stop
+- pick the chat model (as `/model` does) and set the volume, also while she is in no voice channel
+- pause, resume, skip, go back to the previous song and stop, and jump within a song by dragging its position bar
+- add a song or a playlist by name or link, as `/play` does. If Amy is in no voice channel she joins the one the
+  server's owner is in. Her player card goes to the channel she last used for music; if there is none, only the page shows the song
+- remove a queued song with ×, or click it to play it now, which drops the songs before it, as `/skipto` does
+- shuffle the queue, and set loop, the audio filter and autoplay, while Amy is in a voice channel
+
+`amy.log` notes which control was used on the page, by name only.
+
+The page is in English, with a switch to Vietnamese at the top that your browser remembers. It changes the
+page's own labels only: Amy's answers, log lines and song titles stay as they are.
 
 **Anyone who can open the link on this computer can control Amy**, with the rights of the server's
 owner. Don't share it or a screenshot of the console. The part after `#` is a key that Amy makes anew

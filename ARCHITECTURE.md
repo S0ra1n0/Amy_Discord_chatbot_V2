@@ -1289,7 +1289,10 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   unconditionally; with `WEB_SEARCH=false` Amy answered current-events questions from memory
   9 times out of 9 without saying she couldn't check. `build_system_prompt` assembles it.
   The same goes for actions: chat can't run slash commands, so `BASE_SYSTEM_PROMPT` tells her
-  to name the command (e.g. `/play`) rather than claim it's done, and claims no reminders.
+  to name the command (e.g. `/play`) rather than claim it's done, and says outright that she can't remind anyone or
+  keep a calendar. Leaving that unsaid was not enough: `qwen3.5:4b` promised a reminder in 4 of 4 runs, and in 0 of 8
+  with the line. "At a later time" matters: without it she added "I cannot remind you" to "remind me what I said". `qwen3.5:2b` still promises one in some runs, mostly in Vietnamese. Quoting a Vietnamese refusal
+  in the prompt made both models answer English requests in Vietnamese.
 - **Don't tell the model it has no internet.** "You do not know current events" made it say
   it couldn't access the web in 2 of 5 runs while holding search results. Saying it has a
   working search tool: 0 of 5.
@@ -1391,11 +1394,20 @@ rules come first. `test_dashboard.py` guards each one.
   Content-Security-Policy allows by hash (`inline_hash`), so injected markup can't run. The page
   builds its elements with `textContent` and `append` only. Song titles, server names and log
   lines are written by strangers.
+- **Every label of the page is in `WORDS`, in English and Vietnamese**, written as plain JSON so the test can
+  read it: markup names a label with `data-t`, `data-name` or `data-hint`, the script with `t("...")`. What the server
+  sends (replies, log lines, titles) is shown as it is, in an element marked `lang="en"` where Amy wrote it.
 - **The page never shows chat text or settings.** `RecentProblems` keeps WARNING and above without
   tracebacks, and starts after the settings are parsed, whose warnings can show a number from `.env`.
 - **Its controls are the slash commands' own functions**: `set_chat_enabled` for `/toggle`, `ModelManager.switch`,
   and `music_pause` and the others through `owner_context`, which stands for the server's owner. The volume limits
   are read from `/volume` itself. A rule changed for a command is changed for the page.
+- **A control that names a song sends its title too** (`dashboard_song`, `dashboard_seek`). The page can be a second
+  old, so a position alone could remove or skip to the wrong song.
+- **`PageInteraction.channel_id` is the player's own `text_channel_id`, read when it is used.** `/play` stores the channel
+  it was called from, and the page has none. A copy made before the lookup would undo a `/play` made in Discord meanwhile.
+  `PageStatus` stands in for the status message `/play` edits.
+- **A page action is logged by its name only.** What was typed is private.
 - **`dashboard_guild` never calls `player_for`.** That creates a player, and the snapshot task
   would then save the empty queue over one that is still waiting to be restored.
 - **A broken page must not reach the bot.** `start` turns any failure into one warning, and the

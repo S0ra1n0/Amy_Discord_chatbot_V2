@@ -311,6 +311,9 @@ assert amy.system_prompt == (_on if amy.WEB_SEARCH else _off),     "the live pro
 _base = amy.BASE_SYSTEM_PROMPT.lower()
 assert "execute commands" not in _base and "reminder" not in _base, \
     "the prompt must not promise actions chat can't perform"
+assert ("you cannot remind anyone at a later time, set alarms, or keep a calendar or task list, "
+        "and no slash command does either") in _base and "organized" not in _base, \
+    "the prompt must say she keeps no calendar and sends no reminders"
 assert "cannot run bot actions" in _base and "/play" in _base, \
     "the prompt must send her to the slash command instead"
 print("system prompt: OK (claims match the tools actually offered)")
