@@ -1281,8 +1281,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   9 times out of 9 without saying she couldn't check. `build_system_prompt` assembles it.
   The same goes for actions: chat can't run slash commands, so `BASE_SYSTEM_PROMPT` tells her
   to name the command (e.g. `/play`) rather than claim it's done, and says outright that she can't remind anyone or
-  keep a calendar. Leaving that unsaid was not enough: `qwen3.5:4b` promised a reminder in 4 of 4 runs, and in 0 of 6
-  with the line. `qwen3.5:2b` still promises one in some runs, mostly in Vietnamese. Quoting a Vietnamese refusal
+  keep a calendar. Leaving that unsaid was not enough: `qwen3.5:4b` promised a reminder in 4 of 4 runs, and in 0 of 8
+  with the line. "At a later time" matters: without it she added "I cannot remind you" to "remind me what I said". `qwen3.5:2b` still promises one in some runs, mostly in Vietnamese. Quoting a Vietnamese refusal
   in the prompt made both models answer English requests in Vietnamese.
 - **Don't tell the model it has no internet.** "You do not know current events" made it say
   it couldn't access the web in 2 of 5 runs while holding search results. Saying it has a
