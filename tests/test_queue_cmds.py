@@ -329,6 +329,41 @@ try:
     check("M2: a second READY during a restore starts no second pass",
           _started.count(4402) == 1, _started)
 
+    # A page action or a command can make an empty player before the restore runs.
+    amy._queues_restored = False
+    amy.music_manager.cleanup(4402)
+    _snapshot(4402, ["saved"])
+
+    async def _nothing(*_args, **_kwargs):
+        await asyncio.sleep(0.02)
+        return []
+
+    async def _starts_with_an_empty_player():
+        amy.music_manager.player_for(4402)
+        await amy.on_ready()
+        await asyncio.sleep(0.05)
+        for task in (amy.snapshot_queues_task, amy.voice_watch_task, amy.prune_old_messages_task):
+            task.cancel()
+
+    _real_start = (amy.bot.change_presence, amy.tree.sync, amy.tree.fetch_commands, amy.bot.add_view,
+                   amy.model_manager.start_startup_check, amy.voice.sweep_orphan_channels, amy.speaker)
+    (amy.bot.change_presence, amy.tree.sync, amy.tree.fetch_commands, amy.bot.add_view,
+     amy.model_manager.start_startup_check, amy.voice.sweep_orphan_channels, amy.speaker) = (
+        _nothing, _nothing, _nothing, lambda *_: None, lambda: None, _nothing, None)
+    try:
+        asyncio.run(_starts_with_an_empty_player())
+    finally:
+        (amy.bot.change_presence, amy.tree.sync, amy.tree.fetch_commands, amy.bot.add_view,
+         amy.model_manager.start_startup_check, amy.voice.sweep_orphan_channels, amy.speaker) = _real_start
+    check("an empty player made during startup doesn't cost the saved queue",
+          [t.title for t in amy.music_manager.player_for(4402).queue] == ["saved"],
+          list(amy.music_manager.player_for(4402).queue))
+    check("...and the snapshots run once it is back", [t["title"] for t in (
+          _safe_db.load_player_state(4402) or {"tracks": []})["tracks"]] == ["saved"],
+          _safe_db.load_player_state(4402))
+    amy.music_manager.cleanup(4402)
+    _safe_db.clear_player_state(4402)
+
     # M3: /join must pick up a queue that is waiting with nothing playing. The docs promised
     # this; the code only connected and went quiet.
     _join_guild = {}
@@ -1305,6 +1340,30 @@ for _command, _ask, _added in (
               looked_up == _tens[:3] and [t.title for t in p.queue] == _tens[2:] + _added and len(told) == 1,
               (looked_up, [t.title for t in p.queue], told, _answers))
         check("...and the leave timer runs", _answers[-1] == (True, False), _answers)
+
+
+async def _starts_during_a_drop(p, it):
+    async def slowly(guild):
+        await asyncio.sleep(0.06)
+        return True
+
+    async def starts(i):
+        amy.voice.reconnect_settled = slowly
+        try:
+            await amy.advance_playback(i.guild)
+        finally:
+            amy.voice.reconnect_settled = real
+        return ""
+
+    real = amy.voice.reconnect_settled
+    await _asks_while_loading(starts, 3)(p, it)
+
+
+_answers.clear()
+p, looked_up, told, _ = _play_through(list(_tens), set(), act=_starts_during_a_drop, fails=lambda t: "refused")
+check("...nor does one that waits for voice to come back while the last one fails",
+      looked_up == _tens[:3] and [t.title for t in p.queue] == _tens[2:] and len(told) == 1,
+      (looked_up, [t.title for t in p.queue], told, _answers))
 
 
 async def _asks_for_one_at_a_time(p, it):

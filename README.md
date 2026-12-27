@@ -388,7 +388,8 @@ playlist someone just queued.
 
 What comes back: the pending queue in order, the track that was playing, the loop mode, the
 volume, and **how far into the current track she had got** — so she picks up mid-song rather
-than restarting it. Worst case you lose 20 seconds of position.
+than restarting it. Worst case you lose 20 seconds of position. A command such as `/volume` used
+while she is still starting doesn't cost the saved queue.
 
 Whether she *resumes* depends on who is still there:
 
@@ -846,7 +847,8 @@ queue, the settings and the warnings are side by side, with the player along the
 - pick the chat model (as `/model` does) and set the volume, also while she is in no voice channel
 - pause, resume, skip, go back to the previous song and stop, and jump within a song by dragging its position bar
 - add a song or a playlist by name or link, as `/play` does. If Amy is in no voice channel she joins the one the
-  server's owner is in. Her player card goes to the channel she last used for music; if there is none, only the page shows the song
+  server's owner is in. Her player card goes to the channel she last used for music; if there is none, only the page shows the song.
+  Without a network the song stays in the queue and starts by itself later; the page says so
 - remove a queued song with ×, or click it to play it now, which drops the songs before it, as `/skipto` does
 - shuffle the queue, and set loop, the audio filter and autoplay, while Amy is in a voice channel
 

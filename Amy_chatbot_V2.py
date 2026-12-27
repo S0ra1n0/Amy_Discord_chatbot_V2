@@ -1450,6 +1450,7 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
                 next_track.resume_at = start_at
                 player.queue.appendleft(next_track)
                 player.current = None
+                player.waiting_for_network = True
                 music.spawn(advance_once_online(guild))
                 return
             if start_at and isinstance(e, music.NothingLeftToPlay):
@@ -1483,7 +1484,6 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
 
 async def advance_once_online(guild: discord.Guild) -> None:
     player = music_manager.player_for(guild.id)
-    player.waiting_for_network = True
     try:
         await voice.had_to_wait_for_the_network()
     finally:
@@ -1505,10 +1505,10 @@ async def advance_playback(guild: discord.Guild,
     """
     if isinstance(ended_on, voice.AmyVoiceClient) and ended_on.given_up:
         return
+    given_up = music_manager.player_for(guild.id).runs_given_up
     if not await voice.reconnect_settled(guild):
         return
     player = music_manager.player_for(guild.id)
-    given_up = player.runs_given_up
     async with player.lock:
         vc = voice.get_voice_client(guild)
         if vc is None or not vc.is_connected():
@@ -3744,6 +3744,9 @@ async def dashboard_play(data: Dict[str, Any]) -> Dict[str, Any]:
     player = music_manager.players.get(dashboard_server(data).id)
     if answer["text"] or player is not None and player.current is not None:
         return answer
+    if player is not None and player.queue and player.waiting_for_network:
+        waiting = nothing_playing(player).embed
+        return {"ok": True, "text": waiting.description if waiting else ""}
     return {"ok": False, "text": "That song didn't start."}
 
 
@@ -3827,10 +3830,6 @@ async def on_ready() -> None:
         prune_old_messages_task.start()
         log.info(f"Auto-prune task started (prunes messages older than {DB_PRUNE_DAYS} days, every 24h)")
 
-    if not snapshot_queues_task.is_running():
-        snapshot_queues_task.start()
-        log.info(f"Queue snapshots every {SNAPSHOT_INTERVAL}s")
-
     if not voice_watch_task.is_running():
         voice_watch_task.start()
 
@@ -3868,6 +3867,10 @@ async def on_ready() -> None:
     # sweep so a channel she created and is about to delete isn't rejoined. Guarded to run
     # once per process: on_ready fires again after a failed RESUME.
     await restore_saved_queues()
+
+    if not snapshot_queues_task.is_running():
+        snapshot_queues_task.start()
+        log.info(f"Queue snapshots every {SNAPSHOT_INTERVAL}s")
 
 @bot.event
 async def on_connect() -> None:

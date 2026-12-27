@@ -748,7 +748,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `FAILED_TITLES_SHOWN`), and a run that goes on in another text channel gets a new message there.
 - **A run that gave up stays given up.** A `/join` or `/play` made during a run waits for the player lock and
   then goes on in the same run (`player.failed` counts for all of them). One that was still waiting when the run gave up does
-  nothing (`runs_given_up`, read before the wait): the songs that just failed are first in the queue, and
+  nothing (`runs_given_up`, read before it waits for voice or the lock): the songs that just failed are first in the queue, and
   a new count skipped twice as many of them.
 - **Telling the channel never holds up the queue**: it runs on its own, and Discord may be unreachable
   for the same reason the song is.
@@ -797,6 +797,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **`restore_player` never touches a player in use.** A `/play` can land while `on_ready` is
   still syncing, and a stale snapshot used to clear it away. If the player is active (playing,
   queued or connected), `decide_restore_action` returns `NOTHING` and the snapshot is dropped.
+- **Snapshots start after the restore** (`on_ready`). A command or a page action can make an empty
+  player before that, and saving it would delete the queue still waiting to be restored.
 - **Restore runs once per process** (`_queues_restored`), because `on_ready` fires again after
   a failed RESUME and would queue the playing track twice.
 - **A saved row with no title or no query is skipped, and the rest still load**
