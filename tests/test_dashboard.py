@@ -526,7 +526,8 @@ async def nothing_starts_while_music_is_off():
     amy.bot._connection._guilds = {GUILD: guild, 501: other}
     save_queue(GUILD)
     save_queue(501)
-    amy._queues_restored, restored, restore = False, [], amy.restore_player
+    amy.queues_to_restore.update((GUILD, 501))
+    restored, restore = [], amy.restore_player
 
     async def then_music_goes_off(server):
         restored.append(await restore(server))

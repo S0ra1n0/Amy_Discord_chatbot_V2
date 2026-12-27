@@ -10,7 +10,7 @@ from collections import defaultdict
 from datetime import datetime
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import (Any, Awaitable, Callable, Dict, List, Optional, ParamSpec, Tuple,
+from typing import (Any, Awaitable, Callable, Dict, List, Optional, ParamSpec, Set, Tuple,
                     Union, cast)
 
 from dotenv import dotenv_values, load_dotenv
@@ -483,7 +483,7 @@ def snapshot_player(guild_id: int) -> None:
 @tasks.loop(seconds=SNAPSHOT_INTERVAL)
 async def snapshot_queues_task() -> None:
     for guild_id, player in list(music_manager.players.items()):
-        if (player.lock.locked() or player.autoplay_lookup is not None
+        if (guild_id in queues_to_restore or player.lock.locked() or player.autoplay_lookup is not None
                 or voice_manager.lock_for(guild_id).locked()):
             continue
         snapshot_player(guild_id)
@@ -580,16 +580,13 @@ async def restore_player(guild: discord.Guild) -> bool:
     return True
 
 
-_queues_restored: bool = False
+queues_to_restore: Set[int] = set(db.saved_guild_ids())
 
 
 async def restore_saved_queues() -> int:
-    global _queues_restored
-    if _queues_restored:
-        return 0
-    _queues_restored = True
     restored = 0
-    for saved_id in db.saved_guild_ids():
+    while queues_to_restore:
+        saved_id = queues_to_restore.pop()
         saved_guild = bot.get_guild(saved_id)
         if saved_guild is None:
             db.clear_player_state(saved_id)
@@ -3830,6 +3827,10 @@ async def on_ready() -> None:
         prune_old_messages_task.start()
         log.info(f"Auto-prune task started (prunes messages older than {DB_PRUNE_DAYS} days, every 24h)")
 
+    if not snapshot_queues_task.is_running():
+        snapshot_queues_task.start()
+        log.info(f"Queue snapshots every {SNAPSHOT_INTERVAL}s")
+
     if not voice_watch_task.is_running():
         voice_watch_task.start()
 
@@ -3864,13 +3865,8 @@ async def on_ready() -> None:
         logs.log_failure("Orphan voice channel sweep failed", e, DISCORD_ERRORS, logging.WARNING)
 
     # Put back any queue that was playing when Amy last stopped. Done after the orphan
-    # sweep so a channel she created and is about to delete isn't rejoined. Guarded to run
-    # once per process: on_ready fires again after a failed RESUME.
+    # sweep so a channel she created and is about to delete isn't rejoined.
     await restore_saved_queues()
-
-    if not snapshot_queues_task.is_running():
-        snapshot_queues_task.start()
-        log.info(f"Queue snapshots every {SNAPSHOT_INTERVAL}s")
 
 @bot.event
 async def on_connect() -> None:
