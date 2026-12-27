@@ -1552,14 +1552,25 @@ async def _picks_a_song(p, it):
     amy.announce = lambda guild, event, **values: _said.append(event)
     try:
         await view.picker.callback(it)
+        _said.append(it.deleted_original)
     finally:
         amy.announce = _real_said
 
 
+async def _picks_a_song_whose_menu_is_gone(p, it):
+    it.delete_raises = discord.NotFound(SimpleNamespace(status=404, reason=""), "Unknown Message")
+    await _picks_a_song(p, it)
+
+
 _play_through([], {"mute"}, act=_picks_a_song)
-check("a song picked from /search is not announced without sound", not _said, _said)
+check("a song picked from /search is not announced without sound, and its Loading message goes",
+      _said == [1], _said)
+_said.clear()
 _play_through([], set(), act=_picks_a_song)
-check("...and is announced with it", _said == ["play_now"], _said)
+check("...and is announced with it, and the message goes too", _said == ["play_now", 1], _said)
+_said.clear()
+_play_through([], set(), act=_picks_a_song_whose_menu_is_gone)
+check("...also when somebody deleted it already", _said == ["play_now", 1], _said)
 _said.clear()
 
 

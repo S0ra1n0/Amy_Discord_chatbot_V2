@@ -250,5 +250,6 @@ Several were written *after* a bug reached the running bot, and now stop it recu
 - `test_queue_cmds.py` - an advance that waited for voice to come back while a run of failing songs gave up started a second run.
 - `test_dashboard.py` - a song added without a network is kept and starts later, but the page said it didn't start, so adding it again queued it twice.
 - `test_queue_cmds.py` - a `/play` or `/search` pick made while another song was still loading was queued without a word: its "Loading..." message went away (`/play`) or stayed for good (`/search`).
+- `test_queue_cmds.py` - the "Loading..." message of a `/search` pick stayed in the channel after the song had started, or failed.
 
 When fixing a bug, add the check that would have caught it.

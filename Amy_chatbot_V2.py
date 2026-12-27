@@ -1280,8 +1280,13 @@ class SearchResults(discord.ui.View):
         if place is not None:
             await show_on_menu(interaction, None, embed=ui.queued_embed(track, place), view=None)
             announce(guild, "queued", title=track.title, pos=place)
-        elif player.current is track:
+            return
+        if player.current is track:
             announce(guild, "play_now", title=track.title)
+        try:
+            await interaction.delete_original_response()
+        except DISCORD_ERRORS as e:
+            logs.log_failure("Could not remove the search menu", e, DISCORD_ERRORS, logging.WARNING)
 
 
 async def refresh_now_playing(guild: discord.Guild, stopped: bool = False,
