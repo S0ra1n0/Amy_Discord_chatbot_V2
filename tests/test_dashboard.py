@@ -322,7 +322,6 @@ async def adds_songs():
         track = player.queue.popleft()
         if "offline" in track.title:
             player.queue.appendleft(track)
-            player.waiting_for_network = True
         elif "broken" not in track.title:
             player.current = track
         started.append((track.title, player.text_channel_id))
@@ -372,10 +371,9 @@ async def adds_songs():
             check("a song that doesn't start is an error on the page",
                   answer == {"ok": False, "text": "That song didn't start."}, answer)
             answer = await play("offline")
-            check("...but one kept until the network is back is not", answer["ok"] is True
-                  and "waiting for the network" in answer["text"] and titles(player) == ["Found offline"], answer)
+            check("...but one kept until the network is back is not", answer == {
+                  "ok": True, "text": "Added to queue: Found offline"} and titles(player) == ["Found offline"], answer)
             player.queue.clear()
-            player.waiting_for_network = False
             player.text_channel_id = None
             meanwhile.append(lambda: setattr(player, "text_channel_id", 88))
             started.clear()

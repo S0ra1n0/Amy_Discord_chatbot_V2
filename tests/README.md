@@ -249,5 +249,6 @@ Several were written *after* a bug reached the running bot, and now stop it recu
 - `test_queue_cmds.py` - an empty player made while Amy was still starting (a command or the web page) let the first snapshot delete the saved queue before it was restored. Reproduced through the real `on_ready`, also with a second READY during a slow restore (found in the PR #49 review).
 - `test_queue_cmds.py` - an advance that waited for voice to come back while a run of failing songs gave up started a second run.
 - `test_dashboard.py` - a song added without a network is kept and starts later, but the page said it didn't start, so adding it again queued it twice.
+- `test_queue_cmds.py` - a `/play` or `/search` pick made while another song was still loading was queued without a word: its "Loading..." message went away (`/play`) or stayed for good (`/search`).
 
 When fixing a bug, add the check that would have caught it.

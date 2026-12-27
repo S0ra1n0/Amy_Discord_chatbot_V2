@@ -11,7 +11,7 @@ from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Callable, Coroutine, Deque, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Coroutine, Deque, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 import discord
 
@@ -932,6 +932,10 @@ class MusicManager:
         player = self.players.pop(guild_id, None)
         if player is not None:
             player.reset()
+
+
+def place_in(queue: Iterable[Track], track: Track) -> Optional[int]:
+    return next((place for place, queued in enumerate(queue, start=1) if queued is track), None)
 
 
 def starts_immediately(queue_len_after_add: int, playing: bool) -> bool:
