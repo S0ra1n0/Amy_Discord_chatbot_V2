@@ -1263,7 +1263,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `is_system()`, not a list of types), messages from any bot (no bot-to-bot loops) and
   text-less messages (sticker/image only) are ignored silently. `test_regression.py` drives it.
 - **Amy only chats when addressed.** After `should_chat`, still before the rate limit and the
-  "Thinking..." reply, `_addressed_text(msg)` gathers ids from the Message and asks
+  "Thinking..." reply, and inside the `try` that answers a bug with "Sorry...", `_addressed_text(msg)` gathers ids from the Message and asks
   `llm.is_addressed(...)`: a DM, her user id among the mentioned ids (raw or `msg.mentions`; never
   discord.py's "mentioned in" helper, which counts @everyone/@here), her `guild.self_role` among the role
   mentions, or a reply whose `reference.resolved` / `cached_message` author is her (no API fetch;
