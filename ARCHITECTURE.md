@@ -402,6 +402,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   the generation when it starts and drops its remaining sentences once it moves. Before
   this, `/stop` mid-way through a long line cleared the queue while the rest kept arriving
   - she carried on talking. `/stop`, `/leave`, `/shush` and `/voice off` all go through it.
+  So `music_stop` announces only after `stop_playback`, which would otherwise clear its line.
 - **`voice_enabled` (`/voice`, saved) mutes without unloading**: `voice_problem` reports it,
   so `can_speak`, replies, confirmations and `/say` all go quiet together. The Shush button
   is removed from `PlayerControls` when there's no speaker at all (`TTS=off`) - decided once
@@ -800,6 +801,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 - **`restore_player` never touches a player in use.** A `/play` can land while `on_ready` is
   still syncing, and a stale snapshot used to clear it away. If the player is active (playing,
   queued or connected), `decide_restore_action` returns `NOTHING` and the snapshot is dropped.
+- **`on_ready` sweeps orphaned channels before it restores queues**, so a channel Amy made and is
+  about to delete isn't rejoined.
 - **A saved row with no title or no query is skipped, and the rest still load**
   (`music.track_from_dict`); an unreadable duration, requester name, requester id or thumbnail
   is replaced by its default.
@@ -1118,6 +1121,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   description is clipped afterwards.
 - Discord caches the command list client-side. After clearing stale commands, check with the
   API; the client keeps showing them until it is restarted (Ctrl+R).
+- With `GUILD_ID` set, `on_ready` syncs the commands to that server, which shows them at once (a
+  global sync can take up to an hour), then clears the global scope: Discord merges both, so a
+  command left there would appear twice.
 
 ## Lyrics
 
@@ -1211,7 +1217,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   unreachable (`httpx.HTTPError`/`OSError`; the client turns a refused connect into
   `ConnectionError`, except on a streamed call, where `stream_worker` gets the raw
   `httpx.ConnectError`), a 200 from something that isn't Ollama (`ValueError` covers
-  `JSONDecodeError` and pydantic's `ValidationError`) or an error reply
+  `JSONDecodeError` and pydantic's validation errors) or an error reply
   (`ollama.ResponseError`). The model listing in `switch` and `verify_restored`, the release of
   the old model and `/status` catch only these, so anything else is a bug and surfaces. The
   probe also counts a malformed reply shape (`KeyError`/`AttributeError`/`TypeError`) as
@@ -1319,6 +1325,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   explicit: 7/7), and **the tool stays single-parameter**: adding a `recency` argument dropped
   correct decisions from 12/12 to 7/12. Freshness is inferred from the query by
   `websearch.infer_recency` instead. `test_websearch.py` pins both.
+- `/websearch` passes `recency="any"` for a blank option, because `None` would make `search`
+  infer one from the query.
 - **Recency cues match on word boundaries**: substring matching made `news` fire inside
   `Newsom`, filtering out every result an unfiltered search found. Ambiguous queries stay
   unfiltered, and phrases like "history of" or "in 1998" veto a filter. A bare `news` is
