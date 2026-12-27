@@ -1280,15 +1280,20 @@ class SearchResults(discord.ui.View):
         if place is not None:
             await show_on_menu(interaction, None, embed=ui.queued_embed(track, place), view=None)
             announce(guild, "queued", title=track.title, pos=place)
-        elif player.current is track:
+            return
+        if player.current is track:
             announce(guild, "play_now", title=track.title)
+        try:
+            await interaction.delete_original_response()
+        except DISCORD_ERRORS as e:
+            logs.log_failure("Could not remove the search menu", e, DISCORD_ERRORS, logging.WARNING)
 
 
 async def refresh_now_playing(guild: discord.Guild, stopped: bool = False,
                               paused: bool = False) -> None:
     player = music_manager.player_for(guild.id)
     channel = bot.get_channel(player.text_channel_id) if player.text_channel_id else None
-    if not isinstance(channel, discord.TextChannel):
+    if not isinstance(channel, discord.abc.Messageable):
         return
 
     if stopped or player.current is None:
@@ -1380,7 +1385,7 @@ def unplayable_text(failed: music.FailedSongs) -> str:
 
 async def tell_unplayable(channel_id: Optional[int], failed: music.FailedSongs) -> None:
     channel = bot.get_channel(channel_id) if channel_id else None
-    if not isinstance(channel, discord.TextChannel):
+    if not isinstance(channel, discord.abc.Messageable):
         return
     async with failed.telling:
         embed = ui.error_embed(unplayable_text(failed))
@@ -2208,8 +2213,8 @@ async def recheck_skip_vote(guild: discord.Guild) -> bool:
     title = markup.escape_markdown(skip_now(guild, vc, player))
     text_channel = bot.get_channel(player.text_channel_id) if player.text_channel_id else None
     line = f"Vote passed ({count}/{needed}) after someone left: skipped **{title}**."
-    if not isinstance(text_channel, discord.TextChannel):
-        log.info(f"Skip vote passed after a leave in guild {guild.id}; the now-playing card is not in a text channel to tell")
+    if not isinstance(text_channel, discord.abc.Messageable):
+        log.info(f"Skip vote passed after a leave in guild {guild.id}; there is no channel to tell")
         return True
     try:
         await text_channel.send(embed=ui.info_embed(line))

@@ -1047,8 +1047,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   leaves Amy's channel, BEFORE the empty-channel grace period (no await between the event and the
   player read, so it always sees the current play's votes), skips if the votes now pass (never
   with nobody left) and posts in `player.text_channel_id`'s
-  channel when it is a regular `discord.TextChannel`; with none, or a thread / voice-channel chat
-  (matching `refresh_now_playing`), it only logs. Votes are in memory only.
+  channel when it takes messages (`discord.abc.Messageable`); with none, it only logs. Votes are in
+  memory only.
   `may_control_playback` ("in Amy's channel, or an admin") remains only for `/leave`
   (`voice_leave`), which keeps its own rule; the `/search` picker asks `search_pick` and, while
   Amy is not yet connected, joins the user's own channel like `/play`.
@@ -1067,7 +1067,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `Stop` reads the track for its finished card before `music_stop`, which clears `current`.
 - **`refresh_now_playing` keeps one now-playing message per server** and edits it in place, so a long
   queue doesn't post a message per track. A new one is posted when the old one can't be edited any
-  more. `/nowplaying` replies with a further card, which `refresh_now_playing` does not update.
+  more. `/nowplaying` replies with a further card, which `refresh_now_playing` does not update. The card,
+  "couldn't play" and a skip vote's result go to any channel that takes messages (`discord.abc.Messageable`):
+  commands also work in threads and in a voice channel's own chat.
 - Fast commands go through `simple_music(interaction, handler, *args)`; read-only ones pass
   `cooldown=False`. Slow ones (`/play`, `/search`, `/seek`, `/replay`) gate, defer, then call
   their handler themselves - `test_slash.py` reads each callback's source for the defer.
@@ -1263,7 +1265,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `is_system()`, not a list of types), messages from any bot (no bot-to-bot loops) and
   text-less messages (sticker/image only) are ignored silently. `test_regression.py` drives it.
 - **Amy only chats when addressed.** After `should_chat`, still before the rate limit and the
-  "Thinking..." reply, `_addressed_text(msg)` gathers ids from the Message and asks
+  "Thinking..." reply, and inside the `try` that answers a bug with "Sorry...", `_addressed_text(msg)` gathers ids from the Message and asks
   `llm.is_addressed(...)`: a DM, her user id among the mentioned ids (raw or `msg.mentions`; never
   discord.py's "mentioned in" helper, which counts @everyone/@here), her `guild.self_role` among the role
   mentions, or a reply whose `reference.resolved` / `cached_message` author is her (no API fetch;

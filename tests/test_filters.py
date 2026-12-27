@@ -297,6 +297,14 @@ class _Chan(discord.TextChannel):             # passes isinstance(channel, TextC
         return None
 
 
+class _VoiceChat(discord.VoiceChannel):
+    __init__, send = _Chan.__init__, _Chan.send
+
+
+class _ThreadChat(discord.Thread):
+    __init__, send = _Chan.__init__, _Chan.send
+
+
 _chan, _real_gc = _Chan(), amy.bot.get_channel
 amy.bot.get_channel = lambda cid: _chan
 _p.text_channel_id = 555
@@ -304,6 +312,12 @@ _p.now_playing_msg = None
 try:
     asyncio.run(amy.refresh_now_playing(_ctx_it.guild))
     _card_ok(_chan.sent[-1], "refresh_now_playing (new message)")
+    for _kind in (_VoiceChat, _ThreadChat):
+        _where, _p.now_playing_msg = _kind(), None
+        amy.bot.get_channel = lambda cid: _where
+        asyncio.run(amy.refresh_now_playing(_ctx_it.guild))
+        check("the card is posted in a %s too" % _kind.__base__.__name__, len(_where.sent) == 1, _where.sent)
+    amy.bot.get_channel = lambda cid: _chan
     _msg = SentMessage()
     _p.now_playing_msg = _msg
     asyncio.run(amy.refresh_now_playing(_ctx_it.guild))

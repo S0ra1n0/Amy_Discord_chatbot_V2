@@ -296,6 +296,9 @@ Local files play from `.mp3`, `.m4a`, `.opus`, `.wav` and `.flac`, and `/seek` w
 
 `/play` takes whichever result YouTube ranks first, which is not always the one you meant.
 `/search <song>` instead lists the **top 5** matches and gives you a dropdown to pick from.
+Once the picked song plays, the menu goes away and the player card shows the song. A new
+card can also appear in a thread or in a voice channel's own chat; a card that is already up is
+updated where it is.
 
 Only the person who ran the search can choose from their own results, and the menu expires
 after **3 minutes** rather than acting on a stale search. When it expires the dropdown greys
@@ -510,9 +513,7 @@ Skipping a song you did not queue works like this, with or without a DJ role:
   share skips and says "Vote passed (2/2): skipped **Song**.".
 - When someone **leaves** the call and the votes already cast now reach the share, Amy skips and
   says "Vote passed (2/2) after someone left: skipped **Song**." in the now-playing card's channel.
-  She never skips when nobody is left. If the now-playing card is not in a regular text channel
-  (a thread, or a voice channel's chat), the pass is only written to the log, as with the card
-  itself.
+  She never skips when nobody is left.
 - Votes belong to one play of a song: a new song or a `/loop track` replay starts at zero; a
   `/seek`, `/replay` or `/filter` restarts the same play and does not reset them. They live in
   memory, so a restart clears them.
