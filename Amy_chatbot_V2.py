@@ -1316,23 +1316,21 @@ async def refresh_now_playing(guild: discord.Guild, stopped: bool = False,
 
 #----Music Playback Engine------
 async def finish_playback(guild: discord.Guild, player: music.GuildPlayer) -> None:
-    """Nothing left to play: show the finished card, forget the snapshot, start idling."""
     if player.current is not None:
         player.last_played = player.current
     player.current = None
     player.failed = music.FailedSongs()
-    player.mark_stopped()      # nothing playing, so the position clock resets
-    snapshot_player(guild.id)  # nothing left to restore; drops the saved snapshot
+    player.mark_stopped()
+    snapshot_player(guild.id)
     await refresh_now_playing(guild, stopped=True)
     log.info("Queue empty - starting idle timer")
-    player.cancel_idle()  # never stack timers; a stale one could disconnect later
+    player.cancel_idle()
     player.idle_task = asyncio.create_task(idle_disconnect(guild))
 
 
 def autoplay_applies(vc: discord.VoiceClient, player: music.GuildPlayer,
                      last: Optional[music.Track], *, force_next: bool, going_back: bool,
                      played: float) -> bool:
-    """Whether the queue running dry after `last` should be followed by a related song."""
     channel = voice.active_channel(vc)
     return music.should_autoplay(
         enabled=autoplay_on(player.guild_id) and not player.waiting_songs,
@@ -1342,13 +1340,9 @@ def autoplay_applies(vc: discord.VoiceClient, player: music.GuildPlayer,
 
 
 async def autoplay_candidates(last: music.Track) -> List[music.Track]:
-    """
-    The songs YouTube's Mix relates to `last`. Takes seconds, so advance_playback calls it
-    with the player lock RELEASED. Never raises: a failure is logged and means no candidates.
-    """
     try:
         return await music.related_tracks(last)
-    except Exception as e:      # whatever failed, she just finishes instead of autoplaying
+    except Exception as e:      # boundary: she just finishes instead of autoplaying
         logs.log_failure(f"Autoplay: could not get songs related to '{last.title}'", e,
                     music.lookup_errors(), logging.WARNING)
         return []
@@ -1356,12 +1350,6 @@ async def autoplay_candidates(last: music.Track) -> List[music.Track]:
 
 def autoplay_choice(player: music.GuildPlayer, last: music.Track,
                     candidates: List[music.Track]) -> Tuple[List[music.Track], bool]:
-    """
-    After the lookup, under the player lock: (songs to try in order, whether they came from the
-    user's queue). An empty list means finish. A /play that queued a song meanwhile goes first
-    (flagged, so it isn't also announced as "Up next": the command speaks for itself).
-    Up to AUTOPLAY_ATTEMPTS related songs come back, for a pick that won't start.
-    """
     if player.queue:
         return [player.queue.popleft()], True
     picks = music.autoplay_picks(
@@ -1405,7 +1393,6 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
                         player: music.GuildPlayer, attempts: List[music.Track], *,
                         previous: Optional[music.Track], force_next: bool, going_back: bool,
                         autoplayed: bool, user_queued: bool) -> None:
-    """Start the first of `attempts` that plays. Called by advance_playback under the lock."""
     loop = asyncio.get_running_loop()
     after = music.make_after_callback(loop, lambda: advance_playback(guild, vc))
     start_at, attempts[0].resume_at = attempts[0].resume_at, 0.0
@@ -1413,18 +1400,10 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
         started = False
         try:
             if not await music.play_track(vc, player, next_track, after, start_at=start_at):
-                # /stop landed while the track was loading. Nothing was playing for its
-                # vc.stop() to interrupt, so no after-callback will tidy up - do it here.
                 await finish_playback(guild, player)
                 return
             started = True
             player.last_played = next_track
-            # Announce NOW, before any await: refresh_now_playing is a Discord edit that
-            # can take a while, and /skip, /skipto and /stop don't take the player lock -
-            # one landing in that wait would be followed by a stale "Up next, <skipped
-            # song>". A failure to speak must not be mistaken for a bad track either.
-            # A song a /play queued during the autoplay lookup is not announced: the
-            # command says "Now playing" itself.
             if up_next_on(guild.id) and not user_queued and voicelines.should_announce_next(
                     previous, next_track, force_next=force_next, going_back=going_back,
                     resumed=start_at > 0):
@@ -1433,9 +1412,9 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
                 except Exception:
                     log.exception("Could not announce the next song")
             await refresh_now_playing(guild)
-            snapshot_player(guild.id)   # record the new track and a fresh position
+            snapshot_player(guild.id)
             return
-        except Exception as e:      # any failure skips this track, never the whole queue
+        except Exception as e:      # boundary: any failure skips this track, never the whole queue
             logs.log_failure(f"Could not play '{next_track.title}'", e,
                         music.lookup_errors() + DISCORD_ERRORS)
             generation = player.generation
@@ -1455,13 +1434,10 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
                 music.spawn(advance_playback(guild))
                 return
             if autoplayed and not started:
-                # Nothing the user asked for: try the next related song from the same
-                # lookup, and finish when they are used up.
                 if attempt + 1 < len(attempts):
                     continue
                 await finish_playback(guild, player)
                 return
-            # Skip the bad track rather than stalling the whole queue
             player.current = None
             if not started:
                 failed = player.failed
@@ -1490,16 +1466,6 @@ async def advance_once_online(guild: discord.Guild) -> None:
 
 async def advance_playback(guild: discord.Guild,
                            ended_on: Optional[discord.VoiceClient] = None) -> None:
-    """
-    Play the next track. Called when one finishes, and to kick off the first track.
-    Runs under the player lock so a finishing track and a new /play can't race.
-
-    Autoplay's Mix lookup is the one slow step that does NOT hold the lock: the first locked
-    stretch decides it applies and marks the player (`autoplay_lookup`), the lock is released
-    for the lookup, and a second locked stretch re-checks everything. Any other advance that
-    gets the lock meanwhile (a /play, a /previous) supersedes the marker and wins; the lookup
-    then finds its marker gone and does nothing. See ARCHITECTURE.md, "Autoplay".
-    """
     if isinstance(ended_on, voice.AmyVoiceClient) and ended_on.given_up:
         return
     given_up = music_manager.player_for(guild.id).runs_given_up
@@ -1512,11 +1478,6 @@ async def advance_playback(guild: discord.Guild,
             player.reset()
             return
 
-        # Another call may have started a track while this one waited for the lock
-        # (resolving a stream URL holds it for seconds). Starting a second one would
-        # raise "Already playing audio" and silently drop the track.
-        # A track already loaded - Amy's voice playing alone doesn't count: _start hands
-        # over from it.
         if music.music_active(vc, player):
             return
         if not music_enabled:
@@ -1525,20 +1486,16 @@ async def advance_playback(guild: discord.Guild,
         if player.runs_given_up != given_up:
             return
 
-        # This advance takes over from an autoplay lookup still in flight, if any. What it
-        # then plays was asked for by a command that speaks for itself, so no "Up next".
         took_over = player.supersede_autoplay_lookup()
         if player.was_cut_off():
             log.info("The song ended too early - playing the rest")
             player.play_rest_of_current()
             player.times_cut_off += 1
 
-        # A user-requested skip overrides TRACK loop for this one advance; a /previous has
-        # already arranged the queue. Both are one-shot.
         force_next, going_back = player.skip_requested, player.back_requested
         player.skip_requested = player.back_requested = False
-        previous = player.current           # what just finished (None for a first track)
-        played = player.position()          # before finish_playback resets the clock
+        previous = player.current
+        played = player.position()
         next_track = music.advance_with_history(
             player.current, player.queue, player.history, player.loop_mode,
             force_next=force_next, going_back=going_back,
@@ -1548,19 +1505,14 @@ async def advance_playback(guild: discord.Guild,
                                 force_next=force_next, going_back=going_back,
                                 autoplayed=False, user_queued=took_over)
             return
-        # Autoplay follows only a song that ended on its own: /stop, /leave and the Stop
-        # button clear `current`, so `previous` is None and it stays out of it.
         if previous is None or not autoplay_applies(
                 vc, player, previous, force_next=force_next, going_back=going_back,
                 played=played):
             await finish_playback(guild, player)
             return
-        # `current` stays the ended track while the lock is free: /join's start_waiting_queue
-        # and stop_all's history rule both rely on that.
         token = player.begin_autoplay_lookup()
         generation = player.generation
 
-    # The lock is free here, so /play, /seek, /filter and /previous are not held up.
     try:
         candidates = await autoplay_candidates(previous)
         if not candidates and await voice.had_to_wait_for_the_network():
@@ -1574,8 +1526,6 @@ async def advance_playback(guild: discord.Guild,
             player.autoplay_lookup = None
             vc = voice.get_voice_client(guild)
             if vc is None or not vc.is_connected():
-                # Kicked or disconnected meanwhile: close the live card and forget the
-                # saved queue, then wipe the player (as the top of this function does).
                 await finish_playback(guild, player)
                 player.reset()
                 db.clear_player_state(guild.id)
@@ -1586,7 +1536,6 @@ async def advance_playback(guild: discord.Guild,
                 return
             if music.music_active(vc, player):
                 return
-            # /autoplay off during the lookup cancels the pick; a queued song still plays.
             attempts, user_queued = autoplay_choice(
                 player, previous,
                 candidates if autoplay_on(guild.id) and not player.waiting_songs else [])
@@ -1596,14 +1545,13 @@ async def advance_playback(guild: discord.Guild,
             await play_attempts(guild, vc, player, attempts, previous=previous,
                                 force_next=force_next, going_back=going_back,
                                 autoplayed=not user_queued, user_queued=user_queued)
-    except asyncio.CancelledError:      # shutting down: don't leave the marker set
+    except asyncio.CancelledError:
         if player.autoplay_lookup is token:
             player.autoplay_lookup = None
         raise
 
 
 async def idle_disconnect(guild: discord.Guild) -> None:
-    """Leave after IDLE_DISCONNECT_DELAY if nothing was queued. A queue kept after failures stays."""
     waiting = len(music_manager.player_for(guild.id).queue)
     try:
         await asyncio.sleep(music.IDLE_DISCONNECT_DELAY)
@@ -1628,10 +1576,6 @@ async def idle_disconnect(guild: discord.Guild) -> None:
 #--------------------------------------
 
 #----Speaking in the Call------
-# Amy's voice reaches the call through the guild's speech queue (music.GuildPlayer.speech).
-# Whatever is playing picks it up: a track's Mixer ducks the music under it; with nothing
-# playing a speech-only Mixer plays it; over paused music the track is held while she speaks.
-# Rules: ARCHITECTURE.md, "Speech".
 NO_VOICE = "My voice is off. Set TTS=on in .env (see the README)."
 VOICE_MUTED = "My voice is turned off. An admin can turn it back on with `/voice on`."
 VOICE_LOADING = "My voice is still loading - try again in a few seconds."
@@ -1640,7 +1584,6 @@ NOTHING_TO_SAY = "There's nothing in that I can say out loud."
 
 
 def voice_problem() -> Optional[str]:
-    """Why Amy can't speak right now, or None if she can."""
     if speaker is None:
         return NO_VOICE
     if not voice_enabled:
@@ -1653,11 +1596,6 @@ def voice_problem() -> Optional[str]:
 
 
 def start_saying(guild: discord.Guild, text: str) -> Tuple[bool, str]:
-    """
-    Check Amy can say `text` here, then speak it in the background. Returns (started, reply).
-    Quick on purpose - synthesis takes about a second per sentence, so it never runs inside
-    an interaction's 3-second window.
-    """
     problem = voice_problem()
     if problem:
         return False, problem
@@ -1675,12 +1613,6 @@ def start_saying(guild: discord.Guild, text: str) -> Tuple[bool, str]:
 
 def _queue_utterance(guild: discord.Guild, sentences: List[str], repeating: bool = False,
                      lang: str = "en") -> None:
-    """
-    Start speaking `sentences` in the background, as one utterance. The speech generation is
-    captured NOW, when it's asked for: a /stop or /shush that lands before the task even
-    runs, or while it waits its turn, still cancels it. `lang` is the language of the whole
-    utterance ("en", or "vi" for a Vietnamese reply): one voice from first sentence to last.
-    """
     player = music_manager.player_for(guild.id)
     if player.speech is None:
         return
@@ -1693,18 +1625,6 @@ def _queue_utterance(guild: discord.Guild, sentences: List[str], repeating: bool
 async def _speak_sentences(guild: discord.Guild, sentences: List[str],
                            generation: Optional[int] = None, repeating: bool = False,
                            lang: str = "en") -> None:
-    """
-    Synthesise one sentence at a time and queue it, so she starts after the first.
-
-    One utterance at a time per server (`player.speech_turn`). Two replies at once used to
-    take turns on the single speech thread and interleave their sentences - "Alpha one,
-    Bravo one, Alpha two..." - so the second waits until the first is fully queued.
-
-    A non-English utterance whose FIRST sentence no voice could read (ElevenLabs went into a
-    cool-down since the check) becomes the short English line instead (D6); a later sentence
-    that fails ends the utterance (like English), so a reply never switches voice or language
-    midway: `utterance` pins the voice that read the first sentence.
-    """
     assert speaker is not None
     player = music_manager.player_for(guild.id)
     if player.speech is None:
@@ -1714,22 +1634,22 @@ async def _speak_sentences(guild: discord.Guild, sentences: List[str],
     async with player.speech_turn:
         pending = list(sentences)
         first = True
-        utterance = speech.Utterance(lang) if lang != "en" else None   # pins one voice for the whole reply
+        utterance = speech.Utterance(lang) if lang != "en" else None
         while pending:
             sentence = pending.pop(0)
             if player.speech.generation != generation:
-                return                              # /stop or /shush: drop what's left
+                return
             frames = await speaker.frames_for(sentence, repeating, lang, utterance)
             if not frames and first and lang != "en" and player.speech.generation == generation:
-                lang, repeating, utterance = "en", False, None   # nothing could read it: the short English line
+                lang, repeating, utterance = "en", False, None
                 pending = []
                 frames = await speaker.frames_for(voicelines.confirmation("foreign"), False, "en")
             first = False
             vc = voice.get_voice_client(guild)
             if not frames or vc is None or not vc.is_connected():
-                return                              # she left, or synthesis failed (logged)
+                return
             if player.speech.generation != generation:
-                return                              # stopped while this one was synthesising
+                return
             dropped = player.speech.add(frames)
             if dropped:
                 log.info(f"Speech backlog full: dropped {dropped} older sentence(s)")
@@ -1737,7 +1657,6 @@ async def _speak_sentences(guild: discord.Guild, sentences: List[str],
 
 
 async def ensure_speaking(guild: discord.Guild) -> None:
-    """Make sure queued speech is heard: start a speech-only source, or hold paused music."""
     player = music_manager.player_for(guild.id)
     if player.speech is None or not player.speech:
         return
@@ -1746,17 +1665,13 @@ async def ensure_speaking(guild: discord.Guild) -> None:
         player.speech.clear()
         return
     if vc.is_playing():
-        return                       # a Mixer is running and will pick the speech up
+        return
     if vc.is_paused():
         held = mixer.mixer_of(vc)
         if held is not None:
-            # Speak over paused music: resume with the track held, so it doesn't move on.
-            # The position clock stays paused - the music isn't being read.
             held.hold()
             vc.resume()
         return
-    # Nothing playing: not even a track loading has started yet. Speak on our own; if a track
-    # starts meanwhile, music._start hands over and the rest of the speech plays over it.
     loop = asyncio.get_running_loop()
     player.speech_only = True
     vc.play(mixer.Mixer(None, player.speech, player.duck),
@@ -1765,7 +1680,6 @@ async def ensure_speaking(guild: discord.Guild) -> None:
 
 
 async def _after_speech_only(guild_id: int) -> None:
-    """A speech-only source ended (it ran out, or a track took over). Never touches music."""
     guild = bot.get_guild(guild_id)
     if guild is None:
         return
@@ -1773,20 +1687,16 @@ async def _after_speech_only(guild_id: int) -> None:
     vc = voice.get_voice_client(guild)
     if vc is None or not vc.is_playing():
         player.speech_only = False
-    await ensure_speaking(guild)     # more speech may have arrived as it ended
+    await ensure_speaking(guild)
 
 
 def _on_hold_done(guild_id: int) -> None:
-    """From the audio thread: speech over paused music has run out - pause the music again."""
-    # After Client.close() the loop is the MISSING sentinel, whose call_soon_threadsafe is an
-    # AttributeError - which would escape into Mixer.read and fail the mixer. Nothing to
-    # re-pause once she is shutting down.
     loop = bot.loop
     if bot.is_closed() or loop is discord.utils.MISSING:
         return
     try:
         loop.call_soon_threadsafe(lambda: music.spawn(_pause_after_speech(guild_id)))
-    except RuntimeError as e:                    # the loop closed between the check and here
+    except RuntimeError as e:
         log.warning(f"Could not re-pause after speaking: {e}")
 
 
@@ -1795,41 +1705,29 @@ async def _pause_after_speech(guild_id: int) -> None:
     vc = voice.get_voice_client(guild) if guild else None
     held = mixer.mixer_of(vc)
     if vc is None or held is None or not held.hold_music:
-        return                       # someone resumed the music meanwhile
+        return
     player = music_manager.player_for(guild_id)
     if player.speech:
-        return                       # more speech arrived; the Mixer will call again
+        return
     vc.pause()
-    held.hold_music = False          # paused for real again, exactly as before she spoke
+    held.hold_music = False
 
 
 def shush(guild: discord.Guild) -> bool:
-    """
-    Stop Amy mid-sentence: drop what's queued, and any sentences still being synthesised.
-    The music isn't touched - it fades back up. Returns whether she was saying anything.
-    """
     player = music_manager.player_for(guild.id)
     if player.speech is None:
         return False
     talking = bool(player.speech) or player.speech_only
-    player.speech.clear()            # bumps the generation, so in-flight sentences are dropped
+    player.speech.clear()
     return talking
 
 
 def can_speak(guild: discord.Guild) -> bool:
-    """Whether Amy can speak here right now: voice loaded and in a call."""
     vc = voice.get_voice_client(guild)
     return voice_problem() is None and vc is not None and vc.is_connected()
 
 
 def speak(guild: discord.Guild, text: str, repeating: bool = False, lang: str = "en") -> None:
-    """
-    Say `text` in the background, or do nothing if she can't. For Amy's own lines -
-    confirmations, replies - where a reason to stay quiet isn't worth reporting.
-    `repeating` is for her fixed lines (announce); chat replies leave it off, so the
-    ElevenLabs replay cache never stores one-off text. `lang="vi"` is only for a reply
-    `speak_reply` already judged Vietnamese; English is checked here as always.
-    """
     if not can_speak(guild):
         return
     spoken = speech.clean_for_speech(text)
@@ -1844,7 +1742,6 @@ def speak(guild: discord.Guild, text: str, repeating: bool = False, lang: str = 
 
 def announce(guild: Optional[discord.Guild], event: str, title: Optional[str] = None,
              **values: object) -> None:
-    """Speak a confirmation of a music action (voicelines.LINES), if Amy can speak."""
     if guild is None or not can_speak(guild):
         return
     if title is not None:
@@ -1853,18 +1750,10 @@ def announce(guild: Optional[discord.Guild], event: str, title: Optional[str] = 
 
 
 async def speak_reply(guild: discord.Guild, reply: str) -> None:
-    """
-    Speak a chat reply (D5): short ones as written; long ones as a model paraphrase - or,
-    if that's slow, fails or isn't usable, the opening sentences and "the rest is in the
-    chat". Vietnamese is spoken in Vietnamese when the engine can read it (ElevenLabs with a
-    Vietnamese-capable voice that isn't cooling down) - as written or its opening sentences,
-    never the English paraphrase. Any other non-English reply, or Vietnamese the engine can't
-    read, gets a short English line instead (D6).
-    """
     if not can_speak(guild):
         return
     vi_ok = speaker is not None and speaker.engine.speaks("vi")
-    kind, text = voicelines.plan_reply(reply, vi_ok=vi_ok)       # cleaned, then calmed
+    kind, text = voicelines.plan_reply(reply, vi_ok=vi_ok)
     if kind == "nothing":
         return
     if kind == "vi":
@@ -1878,12 +1767,10 @@ async def speak_reply(guild: discord.Guild, reply: str) -> None:
     speak(guild, text)
 
 
-# How long /leave waits for the goodbye before leaving anyway: synthesis (~1s) plus a short line.
 GOODBYE_WAIT = 4.5
 
 
 async def say_goodbye(guild: discord.Guild) -> None:
-    """Say goodbye and wait (up to GOODBYE_WAIT) until it has played, so leaving doesn't cut it."""
     if not can_speak(guild):
         return
     player = music_manager.player_for(guild.id)
@@ -1892,7 +1779,7 @@ async def say_goodbye(guild: discord.Guild) -> None:
         await _speak_sentences(guild, [voicelines.confirmation("leave")], repeating=True)
         while player.speech:
             await asyncio.sleep(0.05)
-        await asyncio.sleep(0.1)     # the last frame or two still in flight to Discord
+        await asyncio.sleep(0.1)     # discord.py may still be sending the last frame or two
 
     try:
         await asyncio.wait_for(speak_and_drain(), timeout=GOODBYE_WAIT)
@@ -1901,11 +1788,6 @@ async def say_goodbye(guild: discord.Guild) -> None:
 #--------------------------------------
 
 #----Music Command Handlers------
-# One typed function per command. The slash layer converts and bounds every argument through
-# Discord's own typing (ranges, choices), so these receive ints and enums, never raw text.
-# They used to share a ~380-line dispatcher keyed on the command name, which turned typed
-# slash arguments back into strings and parsed them again - a holdover from prefix commands,
-# whose "must be a number" checks could no longer fire.
 
 NOT_CONNECTED = "I'm not in a voice channel."
 NOT_WITH_AMY = "You need to be in my voice channel to do that."
@@ -1929,7 +1811,6 @@ def _error(text: str) -> Reply:
 
 
 def _refusal(text: str) -> Reply:
-    """A permission refusal: an error shown only to whoever asked."""
     return Reply(embed=ui.error_embed(text), error=True, private=True)
 
 
@@ -1947,7 +1828,6 @@ def needs_music_on(
 
 @dataclass
 class MusicContext:
-    """What every music command needs, resolved once per invocation."""
     interaction: discord.Interaction
     guild: discord.Guild
     player: music.GuildPlayer
@@ -1967,24 +1847,16 @@ class MusicContext:
         return is_admin_member(self.guild, self.user_id)
 
     def refusal(self, action: str, outsider_text: str = NOT_WITH_AMY) -> Optional[Reply]:
-        """
-        None when this user may do `action` (a name in access.ACTIONS); otherwise the private
-        refusal to return. The one gate every music control goes through - the player buttons
-        reach it by calling the command handlers.
-        """
         text = access_refusal(self.guild, self.user_id, action, outsider_text)
         return None if text is None else _refusal(text)
 
     def connected(self) -> Optional[discord.VoiceClient]:
-        """The voice client if Amy is connected, else None - narrows for the type checker."""
         return self.vc if self.vc is not None and self.vc.is_connected() else None
 
 
-# --- read-only, no connection needed ---
-
 @needs_music_on
 async def music_queue(ctx: MusicContext, page: int = 1) -> MusicResult:
-    refused = ctx.refusal("queue_view")     # open to everyone; asked so the table stays the truth
+    refused = ctx.refusal("queue_view")
     if refused is not None:
         return refused
     p = ctx.player
@@ -2007,17 +1879,12 @@ async def music_nowplaying(ctx: MusicContext) -> MusicResult:
 
 
 def _shown(query: str) -> str:
-    # Echoed back into a Discord message, so keep it well under the 2000-char limit
+    # Discord rejects a message over 2000 characters, and this text is echoed into one
     return query if len(query) <= 100 else query[:100] + "..."
 
 
 @needs_music_on
 async def music_lyrics(ctx: MusicContext, song: str = "") -> MusicResult:
-    """
-    Lyrics for the current track, or for `song` ("artist - title"). Network, so the slash
-    command defers first. Public like /queue; never spoken. Sends the pages itself (one
-    embed per message: Discord caps a message's embeds at 6000 characters in total).
-    """
     refused = ctx.refusal("lyrics")
     if refused is not None:
         return refused
@@ -2031,7 +1898,6 @@ async def music_lyrics(ctx: MusicContext, song: str = "") -> MusicResult:
         if current is None:
             return _info("Nothing is playing right now. "
                          "Try `/lyrics <artist - title>` to look a song up.")
-        # A local file's title is its file name: drop the extension and track number
         terms = lyrics.search_terms(lyrics.local_title(current.title) if current.is_local
                                     else current.title)
         duration = current.duration
@@ -2050,7 +1916,6 @@ async def music_lyrics(ctx: MusicContext, song: str = "") -> MusicResult:
         return Reply(embed=ui.info_embed("**%s** is an instrumental, so there are no lyrics."
                                          % markup.escape_markdown(_shown(found.heading)),
                                          heading="Lyrics"))
-    # Escape BEFORE splitting: escaping adds characters, and every page must still fit
     pages, truncated = lyrics.lyric_pages(markup.escape_markdown(found.text))
     for embed in ui.lyrics_embeds(found.heading, pages, truncated, lyrics.CONTINUES_NOTE):
         await ctx.interaction.followup.send(embed=embed)
@@ -2071,7 +1936,7 @@ async def music_search(ctx: MusicContext, query: str) -> MusicResult:
     try:
         results = await music.search_tracks(
             query, requested_by=str(ctx.interaction.user), requester_id=ctx.user_id)
-    except Exception as e:      # command boundary: the user always gets an answer
+    except Exception as e:      # boundary: the user always gets an answer
         logs.log_failure("Search failed", e, music.lookup_errors())
         await status_msg.edit(content=None,
                               embed=ui.error_embed("That search went wrong. Try again."))
@@ -2085,7 +1950,7 @@ async def music_search(ctx: MusicContext, query: str) -> MusicResult:
     view = SearchResults(results, ctx.user_id, ctx.guild, query=query)
     await status_msg.edit(content=None,
                           embed=ui.search_results_embed(query, results), view=view)
-    view.message = status_msg   # so on_timeout can grey out the menu
+    view.message = status_msg
     return ""
 
 
@@ -2103,12 +1968,8 @@ def player_to_queue_on(guild: discord.Guild, asked: music.GuildPlayer, user_id: 
     return player, access_refusal(guild, user_id, action, PLAY_OUTSIDER)
 
 
-# --- /play: joins if needed, then queues ---
-
 @needs_music_on
 async def music_play(ctx: MusicContext, query: str) -> MusicResult:
-    # Passed through untouched. The old dispatcher split the query on whitespace and joined
-    # it back with single spaces, so a local file named "My  Song.mp3" could never be found.
     if not query.strip():
         return _error("What should I play? Usage: `/play <song name, URL, or file path>`")
     query = query.strip()
@@ -2119,12 +1980,10 @@ async def music_play(ctx: MusicContext, query: str) -> MusicResult:
             "FFmpeg isn't available on my host, so I can't play audio.\n"
             "Install it, or set `FFMPEG_PATH` in `.env` to the full path of `ffmpeg.exe`.")
 
-    # Checked before joining, so Amy doesn't connect only to refuse the track
     if len(player.queue) >= music.MAX_QUEUE_SIZE:
         return _error(QUEUE_FULL)
 
     with player.play_turn() as wait_for_earlier:
-        # Join the requester's channel if not already connected
         vc = ctx.vc
         joined_user = False
         if voice.active_channel(vc) is None:
@@ -2143,7 +2002,7 @@ async def music_play(ctx: MusicContext, query: str) -> MusicResult:
                 log.error(f"Voice connect failed: {e}")
                 return _error(f"Voice support isn't fully installed on my host: {e}\n"
                               "Fix: `pip install \"discord.py[voice]\"`")
-            except Exception as e:  # command boundary: the user always gets an answer
+            except Exception as e:  # boundary: the user always gets an answer
                 logs.log_failure("Voice connect failed", e, DISCORD_ERRORS)
                 return _error("I couldn't join your voice channel. Please try again.")
         if not joined_user:
@@ -2151,7 +2010,6 @@ async def music_play(ctx: MusicContext, query: str) -> MusicResult:
             if refused is not None:
                 return refused
 
-        # advance_playback has no message context, so remember where to post the card
         player.text_channel_id = ctx.interaction.channel_id
         with player.request_pending():
             return await look_up_and_queue(ctx, query, wait_for_earlier)
@@ -2183,18 +2041,15 @@ async def look_up_and_queue(ctx: MusicContext, query: str,
     shown = _shown(query)
     author = str(ctx.interaction.user)
 
-    # Resolving hits the network and can take a few seconds, so acknowledge
-    # immediately and edit this message once we know the result.
     status_msg = await ctx.interaction.followup.send(
         SEARCH + " Searching for **" + shown + "**...", wait=True)
 
-    # --- playlist URL: queue many tracks at once ---
     if music.is_playlist_url(query):
         await status_msg.edit(content=SEARCH + " Loading playlist...")
         try:
             title, tracks, skipped = await music.resolve_playlist(
                 query, author, requester_id=ctx.user_id)
-        except Exception as e:  # command boundary: the user always gets an answer
+        except Exception as e:  # boundary: the user always gets an answer
             logs.log_failure("Could not load playlist", e, music.lookup_errors())
             await status_msg.edit(content=DENY + " I couldn't load that playlist.")
             return ""
@@ -2213,16 +2068,15 @@ async def look_up_and_queue(ctx: MusicContext, query: str,
         await status_msg.edit(content=None,
                               embed=ui.playlist_embed(title, len(tracks), skipped))
         if not music.music_active(ctx.vc, ctx.player):
-            await advance_playback(guild)   # posts its own now-playing card
+            await advance_playback(guild)
         announce(guild, "playlist", n=voicelines.count_of(len(tracks), "song"),
                  name=voicelines.speakable_title(title))
         return ""
 
-    # --- single track ---
     try:
         track = await music.resolve_metadata(
             query, requested_by=author, requester_id=ctx.user_id)
-    except Exception as e:      # command boundary: the user always gets an answer
+    except Exception as e:      # boundary: the user always gets an answer
         logs.log_failure("Could not resolve query", e, music.lookup_errors())
         if str(e).startswith(("[youtube", "[soundcloud")):
             problem = (" I couldn't get that song: it may be private or removed, or the site is "
@@ -2243,19 +2097,17 @@ async def look_up_and_queue(ctx: MusicContext, query: str,
     playing = music.music_active(ctx.vc, player)
     if not music.starts_immediately(len(player.queue), playing):
         if not playing:
-            # Idle with a backlog in front of this track (e.g. a restored queue): start
-            # the backlog, and say truthfully where the requested track landed.
             await advance_playback(guild)
         await status_msg.edit(content=None, embed=ui.queued_embed(track, len(player.queue)))
         announce(guild, "queued", title=track.title, pos=len(player.queue))
         return ""
 
     await status_msg.edit(content=HOURGLASS + " Loading **" + markup.escape_markdown(track.title) + "**...")
-    await advance_playback(guild)   # posts the now-playing card with controls
+    await advance_playback(guild)
     if player.current is track:
         announce(guild, "play_now", title=track.title)
     try:
-        await status_msg.delete()   # the card replaces this status line
+        await status_msg.delete()
     except discord.HTTPException:
         pass
     return ""
