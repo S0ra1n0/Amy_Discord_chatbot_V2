@@ -834,7 +834,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `LEFT_BEFORE_QUEUEING` when Amy is disconnected or a `/leave` is under way (`player.leaving`):
   she never rejoins after a deliberate leave unless asked again. If she left and is already back,
   the song goes to the new player, after `access_refusal` for her new channel (a kick keeps the
-  player, so it brings no second check). The queue cap is re-checked there too (`QUEUE_FULL`).
+  player, so it brings no second check). The queue cap is re-checked there too (`QUEUE_FULL`); `/play`
+  also checks it before joining, so she doesn't connect only to refuse the song.
 - **`/play` requests join the queue in the order they were asked.** Lookups run side by side;
   only the adding waits. `music_play` takes a `play_turn` on the server's `GuildPlayer` before it
   joins or looks anything up, and a `/search` pick takes one when it is clicked. Each holds it
@@ -1061,8 +1062,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   Pause when a DJ role is set): `Previous` calls `music_previous`, which shares `go_back`; `Shush`
   asks the same `shush` action as `/shush` before `shush`.
   `Stop` reads the track for its finished card before `music_stop`, which clears `current`.
-- **One now-playing message per server**, edited in place by `refresh_now_playing`, so a long queue
-  doesn't post a message per track. A new one is posted when the old one can't be edited any more.
+- **`refresh_now_playing` keeps one now-playing message per server** and edits it in place, so a long
+  queue doesn't post a message per track. A new one is posted when the old one can't be edited any
+  more. `/nowplaying` replies with a further card, which `refresh_now_playing` does not update.
 - Fast commands go through `simple_music(interaction, handler, *args)`; read-only ones pass
   `cooldown=False`. Slow ones (`/play`, `/search`, `/seek`, `/replay`) gate, defer, then call
   their handler themselves - `test_slash.py` reads each callback's source for the defer.
@@ -1091,7 +1093,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   the buttons keep working across a restart.
 - **A disabled component fails silently**: the client greys it out with a "not allowed" cursor
   and no error. Any view that disables itself must say why in the message. `SearchResults`
-  times out after 180s and rewrites its footer to say it expired.
+  times out after 180s and rewrites its footer to say it expired; it is that long because at 60s it
+  ran out while people were still reading the results.
 - **`NO_MASS_PINGS` on the client is the only thing stopping mass pings.** Without a
   client-wide `allowed_mentions` Discord parses every mention, and Amy echoes model output and
   YouTube titles. It covers sends, edits (the streamed reply) and interaction follow-ups.
@@ -1241,8 +1244,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   never a loop) and `system_with_time`. `test_llm.py` pins them; `test_regression.py` drives
   the whole function over scripted streams.
 - **A further page that can't be sent stops the paging** (a rate limit, a missing permission). The
-  active message then holds a finished page, so it is not edited again (an error is sent as a new
-  message) and the whole reply is still stored. For the pass after a tool call, `LiveReply.restart`
+  active message then holds a finished page, so the streaming and final edits leave it alone (an
+  error is sent as a new message) and the whole reply is still stored. `LiveReply.set_status` does
+  not check this, so a search after that point still writes its status over the page. For the pass after a tool call, `LiveReply.restart`
   leaves earlier pages as they are and pages the new answer from its own start in the active message.
 - **A chat search has two phases** (`websearch.search` with `with_content=False`, then `enrich`),
   so the live message can say "Searching" and then "Reading": the result list arrives in about a
