@@ -19,6 +19,7 @@ OWNER, USER = 42, 99
 GUILD = 500
 CH = VoiceChannel(10, "Chung")
 
+import _fakes
 import discord
 
 from _check import check, finish
@@ -1560,6 +1561,39 @@ check("a song picked from /search is not announced without sound", not _said, _s
 _play_through([], set(), act=_picks_a_song)
 check("...and is announced with it", _said == ["play_now"], _said)
 _said.clear()
+
+
+_gone = discord.NotFound(SimpleNamespace(status=404, reason=""), "Unknown Message")
+
+
+async def _loses_the_message(it):
+    async def edit(message, content=None, embed=None, view=None):
+        if embed is not None:
+            raise _gone
+    real, _fakes.SentMessage.edit = _fakes.SentMessage.edit, edit
+    try:
+        return await _plays_another(it)
+    finally:
+        _fakes.SentMessage.edit = real
+
+
+async def _loses_the_menu(it):
+    it.edit_raises, it.edit_raises_after = _gone, 1
+    return await _picks_another(it)
+
+
+for _what, _ask in (("/play", _loses_the_message), ("search pick", _loses_the_menu)):
+    _answers.clear()
+    amy.announce, _problem = lambda guild, event, **values: _said.append((event, values.get("pos"))), None
+    try:
+        _play_through(["a"], set(), act=_asks_while_loading(_ask, 1))
+    except discord.HTTPException as e:
+        _problem = e
+    finally:
+        amy.announce = _real_said
+    check("a %s queued behind a loading song is fine when its message is gone" % _what,
+          _problem is None and _said == [("queued", 1)], (_problem, _said))
+    _said.clear()
 
 
 async def _asks_for_a_mute_song(p, it):

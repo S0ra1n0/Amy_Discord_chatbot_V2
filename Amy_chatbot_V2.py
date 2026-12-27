@@ -1122,9 +1122,9 @@ class PlayerControls(discord.ui.View):
         await interaction.response.defer()
 
 
-async def show_on_menu(interaction: discord.Interaction, content: Optional[str]) -> None:
+async def show_on_menu(interaction: discord.Interaction, content: Optional[str], **shown: Any) -> None:
     try:
-        await interaction.edit_original_response(content=content)
+        await interaction.edit_original_response(content=content, **shown)
     except DISCORD_ERRORS as e:
         logs.log_failure("Could not update the search menu", e, DISCORD_ERRORS, logging.WARNING)
 
@@ -1278,7 +1278,7 @@ class SearchResults(discord.ui.View):
         await advance_playback(guild)
         place = music.place_in(player.queue, track)
         if place is not None:
-            await interaction.edit_original_response(embed=ui.queued_embed(track, place), view=None)
+            await show_on_menu(interaction, None, embed=ui.queued_embed(track, place), view=None)
             announce(guild, "queued", title=track.title, pos=place)
         elif player.current is track:
             announce(guild, "play_now", title=track.title)
@@ -2110,14 +2110,15 @@ async def look_up_and_queue(ctx: MusicContext, query: str,
     await advance_playback(guild)
     place = music.place_in(player.queue, track)
     if place is not None:
-        await status_msg.edit(content=None, embed=ui.queued_embed(track, place))
         announce(guild, "queued", title=track.title, pos=place)
-        return ""
-    if player.current is track:
+    elif player.current is track:
         announce(guild, "play_now", title=track.title)
     try:
-        await status_msg.delete()
-    except discord.HTTPException:
+        if place is not None:
+            await status_msg.edit(content=None, embed=ui.queued_embed(track, place))
+        else:
+            await status_msg.delete()
+    except DISCORD_ERRORS:
         pass
     return ""
 
