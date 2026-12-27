@@ -246,5 +246,8 @@ Several were written *after* a bug reached the running bot, and now stop it recu
 - `test_queue_cmds.py` - a leave timer that ran out while a lost voice connection was replaced disconnected the new one, with songs still queued.
 - `test_queue_cmds.py` - a `/join` or `/play` during a run of songs that fail started a second run beside or after the first, which skipped four songs instead of two. Tried while the first, the second and the third song load.
 - `test_filters.py` - found in the PR #40 review: when a `/volume`, `/seek` or `/filter` rebuild failed as the old stream ended, the song went on too late by the time the rebuild took, and the reply said it had stopped.
+- `test_queue_cmds.py` - an empty player made while Amy was still starting (a command or the web page) let the first snapshot delete the saved queue before it was restored. Reproduced through the real `on_ready`, also with a second READY during a slow restore (found in the PR #49 review).
+- `test_queue_cmds.py` - an advance that waited for voice to come back while a run of failing songs gave up started a second run.
+- `test_dashboard.py` - a song added without a network is kept and starts later, but the page said it didn't start, so adding it again queued it twice.
 
 When fixing a bug, add the check that would have caught it.

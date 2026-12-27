@@ -293,7 +293,7 @@ try:
 
     # M2: restoring is a once-per-process event. discord.py fires READY again after a
     # failed RESUME, and by then the snapshot holds the track that is currently playing.
-    amy._queues_restored = False
+    amy.queues_to_restore.add(4402)
     fakes = {4402: Guild(owner_id=1, member=None, guild_id=4402)}
     amy.bot.get_guild = lambda gid: fakes.get(gid)
     amy.music_manager.cleanup(4402)
@@ -308,7 +308,7 @@ try:
           list(amy.music_manager.player_for(4402).queue) == [],
           [t.title for t in amy.music_manager.player_for(4402).queue])
 
-    amy._queues_restored = False
+    amy.queues_to_restore.add(4402)
     _snapshot(4402, ["third"])
     _real_restore, _started = amy.restore_player, []
 
@@ -328,6 +328,56 @@ try:
         _safe_db.clear_player_state(4402)
     check("M2: a second READY during a restore starts no second pass",
           _started.count(4402) == 1, _started)
+
+    async def _nothing(*_args, **_kwargs):
+        await asyncio.sleep(0.02)
+        return []
+
+    async def _restores_slowly(guild):
+        ok = await _real_restore(guild)
+        _restoring.set()
+        await asyncio.sleep(0.15)
+        return ok
+
+    async def _is_ready_twice():
+        for gid in (4402, 4403):
+            amy.music_manager.player_for(gid)
+        first = asyncio.create_task(amy.on_ready())
+        await _restoring.wait()
+        await amy.snapshot_queues_task()
+        _saved_then.append(amy.snapshot_queues_task.is_running() and sorted({4402, 4403} & set(_safe_db.saved_guild_ids())))
+        await asyncio.gather(first, amy.on_ready())
+        await amy.snapshot_queues_task()
+        _saved_then.append(sorted({4402, 4403} & set(_safe_db.saved_guild_ids())))
+        for task in (amy.snapshot_queues_task, amy.voice_watch_task, amy.prune_old_messages_task):
+            task.cancel()
+
+    _restoring, _saved_then = asyncio.Event(), []
+    for _gid in (4402, 4403):
+        fakes[_gid] = Guild(owner_id=1, member=None, guild_id=_gid)
+        amy.music_manager.cleanup(_gid)
+        _snapshot(_gid, ["saved %d" % _gid])
+    amy.queues_to_restore.update((4402, 4403))
+    _real_start = (amy.bot.change_presence, amy.tree.sync, amy.tree.fetch_commands, amy.bot.add_view,
+                   amy.model_manager.start_startup_check, amy.voice.sweep_orphan_channels, amy.speaker)
+    (amy.bot.change_presence, amy.tree.sync, amy.tree.fetch_commands, amy.bot.add_view,
+     amy.model_manager.start_startup_check, amy.voice.sweep_orphan_channels, amy.speaker) = (
+        _nothing, _nothing, _nothing, lambda *_: None, lambda: None, _nothing, None)
+    amy.restore_player = _restores_slowly
+    try:
+        asyncio.run(_is_ready_twice())
+    finally:
+        amy.restore_player = _real_restore
+        (amy.bot.change_presence, amy.tree.sync, amy.tree.fetch_commands, amy.bot.add_view,
+         amy.model_manager.start_startup_check, amy.voice.sweep_orphan_channels, amy.speaker) = _real_start
+    _came_back = [[t.title for t in amy.music_manager.player_for(g).queue] for g in (4402, 4403)]
+    check("empty players made during startup don't cost the saved queues, also when READY comes twice",
+          _came_back == [["saved 4402"], ["saved 4403"]], _came_back)
+    check("...and every queue stays saved while another one is restored",
+          _saved_then == [[4402, 4403]] * 2, _saved_then)
+    for _gid in (4402, 4403):
+        amy.music_manager.cleanup(_gid)
+        _safe_db.clear_player_state(_gid)
 
     # M3: /join must pick up a queue that is waiting with nothing playing. The docs promised
     # this; the code only connected and went quiet.
@@ -1305,6 +1355,58 @@ for _command, _ask, _added in (
               looked_up == _tens[:3] and [t.title for t in p.queue] == _tens[2:] + _added and len(told) == 1,
               (looked_up, [t.title for t in p.queue], told, _answers))
         check("...and the leave timer runs", _answers[-1] == (True, False), _answers)
+
+
+async def _starts_offline(p, it):
+    async def offline():
+        return False
+
+    async def waits():
+        await asyncio.sleep(0.05)
+        _refusals.clear()
+        return True
+
+    real = amy.voice.is_online, amy.voice.had_to_wait_for_the_network
+    amy.voice.is_online, amy.voice.had_to_wait_for_the_network = offline, waits
+    try:
+        await amy.advance_playback(it.guild)
+        _answers.append((p.waiting_for_network, [t.title for t in p.queue]))
+        await asyncio.sleep(0.1)
+    finally:
+        amy.voice.is_online, amy.voice.had_to_wait_for_the_network = real
+
+
+_answers.clear()
+_refusals = ["no network"]
+p, _, _, _ = _play_through(["kept"], set(), act=_starts_offline, fails=lambda t: _refusals[0] if _refusals else None)
+check("a song kept for lack of a network is known to wait as soon as /play returns",
+      _answers == [(True, ["kept"])], _answers)
+check("...and plays once the network is back", not p.waiting_for_network and p.current is not None
+      and p.current.title == "kept", (p.waiting_for_network, p.current))
+
+
+async def _starts_during_a_drop(p, it):
+    async def slowly(guild):
+        await asyncio.sleep(0.06)
+        return True
+
+    async def starts(i):
+        amy.voice.reconnect_settled = slowly
+        try:
+            await amy.advance_playback(i.guild)
+        finally:
+            amy.voice.reconnect_settled = real
+        return ""
+
+    real = amy.voice.reconnect_settled
+    await _asks_while_loading(starts, 3)(p, it)
+
+
+_answers.clear()
+p, looked_up, told, _ = _play_through(list(_tens), set(), act=_starts_during_a_drop, fails=lambda t: "refused")
+check("...nor does one that waits for voice to come back while the last one fails",
+      looked_up == _tens[:3] and [t.title for t in p.queue] == _tens[2:] and len(told) == 1,
+      (looked_up, [t.title for t in p.queue], told, _answers))
 
 
 async def _asks_for_one_at_a_time(p, it):

@@ -748,7 +748,7 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `FAILED_TITLES_SHOWN`), and a run that goes on in another text channel gets a new message there.
 - **A run that gave up stays given up.** A `/join` or `/play` made during a run waits for the player lock and
   then goes on in the same run (`player.failed` counts for all of them). One that was still waiting when the run gave up does
-  nothing (`runs_given_up`, read before the wait): the songs that just failed are first in the queue, and
+  nothing (`runs_given_up`, read before it waits for voice or the lock): the songs that just failed are first in the queue, and
   a new count skipped twice as many of them.
 - **Telling the channel never holds up the queue**: it runs on its own, and Discord may be unreachable
   for the same reason the song is.
@@ -792,13 +792,14 @@ whole truth table is then tested offline. Try this before writing "needs manual 
 
 ## Queue restore after a restart
 
-- **`_queues_restored` is set before the first restore**, so an `on_ready` that arrives while one is
-  waiting starts no second pass.
+- **`queues_to_restore` holds the servers whose saved queue is still waiting**, read once at import. A
+  server leaves it just before its restore, so each is restored once per process, also when `on_ready`
+  fires again after a failed RESUME or while a restore is waiting (it would queue the playing track twice).
+- **The snapshot task skips a server in `queues_to_restore`.** A command or a page action can make an empty
+  player before the restore, and saving it would delete the queue.
 - **`restore_player` never touches a player in use.** A `/play` can land while `on_ready` is
   still syncing, and a stale snapshot used to clear it away. If the player is active (playing,
   queued or connected), `decide_restore_action` returns `NOTHING` and the snapshot is dropped.
-- **Restore runs once per process** (`_queues_restored`), because `on_ready` fires again after
-  a failed RESUME and would queue the playing track twice.
 - **A saved row with no title or no query is skipped, and the rest still load**
   (`music.track_from_dict`); an unreadable duration, requester name, requester id or thumbnail
   is replaced by its default.
@@ -1422,8 +1423,8 @@ rules come first. `test_dashboard.py` guards each one.
   it was called from, and the page has none. A copy made before the lookup would undo a `/play` made in Discord meanwhile.
   `PageStatus` stands in for the status message `/play` edits.
 - **A page action is logged by its name only.** What was typed is private.
-- **`dashboard_guild` never calls `player_for`.** That creates a player, and the snapshot task
-  would then save the empty queue over one that is still waiting to be restored.
+- **`dashboard_guild` never calls `player_for`.** That creates a player, and opening
+  the page must not change what the bot holds or saves.
 - **A broken page must not reach the bot.** `start` turns any failure into one warning, and the
   middleware turns an exception into a logged 500.
 - **aiohttp's own logger is silenced (`unheard`).** It logs a request it can't parse, before

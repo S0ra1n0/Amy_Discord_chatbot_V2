@@ -10,7 +10,7 @@ from collections import defaultdict
 from datetime import datetime
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import (Any, Awaitable, Callable, Dict, List, Optional, ParamSpec, Tuple,
+from typing import (Any, Awaitable, Callable, Dict, List, Optional, ParamSpec, Set, Tuple,
                     Union, cast)
 
 from dotenv import dotenv_values, load_dotenv
@@ -483,7 +483,7 @@ def snapshot_player(guild_id: int) -> None:
 @tasks.loop(seconds=SNAPSHOT_INTERVAL)
 async def snapshot_queues_task() -> None:
     for guild_id, player in list(music_manager.players.items()):
-        if (player.lock.locked() or player.autoplay_lookup is not None
+        if (guild_id in queues_to_restore or player.lock.locked() or player.autoplay_lookup is not None
                 or voice_manager.lock_for(guild_id).locked()):
             continue
         snapshot_player(guild_id)
@@ -580,16 +580,13 @@ async def restore_player(guild: discord.Guild) -> bool:
     return True
 
 
-_queues_restored: bool = False
+queues_to_restore: Set[int] = set(db.saved_guild_ids())
 
 
 async def restore_saved_queues() -> int:
-    global _queues_restored
-    if _queues_restored:
-        return 0
-    _queues_restored = True
     restored = 0
-    for saved_id in db.saved_guild_ids():
+    while queues_to_restore:
+        saved_id = queues_to_restore.pop()
         saved_guild = bot.get_guild(saved_id)
         if saved_guild is None:
             db.clear_player_state(saved_id)
@@ -1450,6 +1447,7 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
                 next_track.resume_at = start_at
                 player.queue.appendleft(next_track)
                 player.current = None
+                player.waiting_for_network = True
                 music.spawn(advance_once_online(guild))
                 return
             if start_at and isinstance(e, music.NothingLeftToPlay):
@@ -1483,7 +1481,6 @@ async def play_attempts(guild: discord.Guild, vc: discord.VoiceClient,
 
 async def advance_once_online(guild: discord.Guild) -> None:
     player = music_manager.player_for(guild.id)
-    player.waiting_for_network = True
     try:
         await voice.had_to_wait_for_the_network()
     finally:
@@ -1505,10 +1502,10 @@ async def advance_playback(guild: discord.Guild,
     """
     if isinstance(ended_on, voice.AmyVoiceClient) and ended_on.given_up:
         return
+    given_up = music_manager.player_for(guild.id).runs_given_up
     if not await voice.reconnect_settled(guild):
         return
     player = music_manager.player_for(guild.id)
-    given_up = player.runs_given_up
     async with player.lock:
         vc = voice.get_voice_client(guild)
         if vc is None or not vc.is_connected():
@@ -3744,6 +3741,9 @@ async def dashboard_play(data: Dict[str, Any]) -> Dict[str, Any]:
     player = music_manager.players.get(dashboard_server(data).id)
     if answer["text"] or player is not None and player.current is not None:
         return answer
+    if player is not None and player.queue and player.waiting_for_network:
+        waiting = nothing_playing(player).embed
+        return {"ok": True, "text": waiting.description if waiting else ""}
     return {"ok": False, "text": "That song didn't start."}
 
 
@@ -3865,8 +3865,7 @@ async def on_ready() -> None:
         logs.log_failure("Orphan voice channel sweep failed", e, DISCORD_ERRORS, logging.WARNING)
 
     # Put back any queue that was playing when Amy last stopped. Done after the orphan
-    # sweep so a channel she created and is about to delete isn't rejoined. Guarded to run
-    # once per process: on_ready fires again after a failed RESUME.
+    # sweep so a channel she created and is about to delete isn't rejoined.
     await restore_saved_queues()
 
 @bot.event

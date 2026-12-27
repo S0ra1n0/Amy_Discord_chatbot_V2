@@ -514,11 +514,11 @@ function showLevel() {
   setText($("level"), $("volume").value + "%");
 }
 
-function showPlace() {
+function showPlace(moved = moving.seek()) {
   const bar = $("seek"), song = server()?.current;
   bar.style.setProperty("--fill", song?.duration ? 100 * bar.value / bar.max + "%" : "0%");
   bar.ariaValueText = song ? clock(bar.value) : "";
-  setText($("at"), song ? clock(moving.seek() ? bar.value : song.position) : "");
+  setText($("at"), song ? clock(moved ? bar.value : song.position) : "");
 }
 
 function slider(id, show, wait, commit) {
@@ -526,7 +526,7 @@ function slider(id, show, wait, commit) {
   let held = false, waiting = 0, commits = 0;
   node.addEventListener("pointerdown", () => { held = true; });
   for (const end of ["pointerup", "pointercancel", "blur"]) node.addEventListener(end, () => setTimeout(() => { held = false; }));
-  node.addEventListener("input", show);
+  node.addEventListener("input", () => show(true));
   node.addEventListener("change", () => {
     clearTimeout(waiting);
     waiting = setTimeout(async () => {

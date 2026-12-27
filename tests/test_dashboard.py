@@ -320,7 +320,10 @@ async def adds_songs():
     async def advance(guild):
         player = amy.music_manager.player_for(guild.id)
         track = player.queue.popleft()
-        if "broken" not in track.title:
+        if "offline" in track.title:
+            player.queue.appendleft(track)
+            player.waiting_for_network = True
+        elif "broken" not in track.title:
             player.current = track
         started.append((track.title, player.text_channel_id))
 
@@ -368,6 +371,11 @@ async def adds_songs():
             answer = await play("broken")
             check("a song that doesn't start is an error on the page",
                   answer == {"ok": False, "text": "That song didn't start."}, answer)
+            answer = await play("offline")
+            check("...but one kept until the network is back is not", answer["ok"] is True
+                  and "waiting for the network" in answer["text"] and titles(player) == ["Found offline"], answer)
+            player.queue.clear()
+            player.waiting_for_network = False
             player.text_channel_id = None
             meanwhile.append(lambda: setattr(player, "text_channel_id", 88))
             started.clear()
@@ -518,7 +526,8 @@ async def nothing_starts_while_music_is_off():
     amy.bot._connection._guilds = {GUILD: guild, 501: other}
     save_queue(GUILD)
     save_queue(501)
-    amy._queues_restored, restored, restore = False, [], amy.restore_player
+    amy.queues_to_restore.update((GUILD, 501))
+    restored, restore = [], amy.restore_player
 
     async def then_music_goes_off(server):
         restored.append(await restore(server))
