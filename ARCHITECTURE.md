@@ -1047,8 +1047,8 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   leaves Amy's channel, BEFORE the empty-channel grace period (no await between the event and the
   player read, so it always sees the current play's votes), skips if the votes now pass (never
   with nobody left) and posts in `player.text_channel_id`'s
-  channel when it is a regular `discord.TextChannel`; with none, or a thread / voice-channel chat
-  (matching `refresh_now_playing`), it only logs. Votes are in memory only.
+  channel when it takes messages (`discord.abc.Messageable`); with none, it only logs. Votes are in
+  memory only.
   `may_control_playback` ("in Amy's channel, or an admin") remains only for `/leave`
   (`voice_leave`), which keeps its own rule; the `/search` picker asks `search_pick` and, while
   Amy is not yet connected, joins the user's own channel like `/play`.
