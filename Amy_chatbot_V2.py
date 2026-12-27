@@ -1276,7 +1276,11 @@ class SearchResults(discord.ui.View):
         await interaction.edit_original_response(
             embed=ui.info_embed(f"Loading **{markup.escape_markdown(track.title)}**..."), view=None)
         await advance_playback(guild)
-        if player.current is track:
+        place = music.place_in(player.queue, track)
+        if place is not None:
+            await interaction.edit_original_response(embed=ui.queued_embed(track, place), view=None)
+            announce(guild, "queued", title=track.title, pos=place)
+        elif player.current is track:
             announce(guild, "play_now", title=track.title)
 
 
@@ -2104,6 +2108,11 @@ async def look_up_and_queue(ctx: MusicContext, query: str,
 
     await status_msg.edit(content=HOURGLASS + " Loading **" + markup.escape_markdown(track.title) + "**...")
     await advance_playback(guild)
+    place = music.place_in(player.queue, track)
+    if place is not None:
+        await status_msg.edit(content=None, embed=ui.queued_embed(track, place))
+        announce(guild, "queued", title=track.title, pos=place)
+        return ""
     if player.current is track:
         announce(guild, "play_now", title=track.title)
     try:
@@ -3593,9 +3602,6 @@ async def dashboard_play(data: Dict[str, Any]) -> Dict[str, Any]:
     player = music_manager.players.get(dashboard_server(data).id)
     if answer["text"] or player is not None and player.current is not None:
         return answer
-    if player is not None and player.queue and player.waiting_for_network:
-        waiting = nothing_playing(player).embed
-        return {"ok": True, "text": waiting.description if waiting else ""}
     return {"ok": False, "text": "That song didn't start."}
 
 

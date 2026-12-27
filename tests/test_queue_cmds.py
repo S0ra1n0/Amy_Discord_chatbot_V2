@@ -1357,6 +1357,20 @@ for _command, _ask, _added in (
         check("...and the leave timer runs", _answers[-1] == (True, False), _answers)
 
 
+async def _picks_another(it):
+    view = amy.SearchResults([make_track(amy, "e")], USER, it.guild, query="q")
+    view.picker._values = ["0"]
+    await view.picker.callback(it)
+
+
+for _what, _ask in (("/play", _plays_another), ("search pick", _picks_another)):
+    _answers.clear()
+    p, _, _, _ = _play_through(["a"], set(), act=_asks_while_loading(_ask, 1))
+    check("a %s while another song loads says the song is queued" % _what,
+          "Added to queue" in _answers[0] and "Position\n1" in _answers[0] and p.current.title == "a"
+          and [t.title for t in p.queue] == ["e"], (_answers, p.current, list(p.queue)))
+
+
 async def _starts_offline(p, it):
     async def offline():
         return False

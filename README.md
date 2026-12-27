@@ -848,7 +848,7 @@ queue, the settings and the warnings are side by side, with the player along the
 - pause, resume, skip, go back to the previous song and stop, and jump within a song by dragging its position bar
 - add a song or a playlist by name or link, as `/play` does. If Amy is in no voice channel she joins the one the
   server's owner is in. Her player card goes to the channel she last used for music; if there is none, only the page shows the song.
-  Without a network the song stays in the queue and starts by itself later; the page says so
+  Without a network the song stays in the queue and starts by itself later
 - remove a queued song with ×, or click it to play it now, which drops the songs before it, as `/skipto` does
 - shuffle the queue, and set loop, the audio filter and autoplay, while Amy is in a voice channel
 
