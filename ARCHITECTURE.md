@@ -1067,7 +1067,9 @@ whole truth table is then tested offline. Try this before writing "needs manual 
   `Stop` reads the track for its finished card before `music_stop`, which clears `current`.
 - **`refresh_now_playing` keeps one now-playing message per server** and edits it in place, so a long
   queue doesn't post a message per track. A new one is posted when the old one can't be edited any
-  more. `/nowplaying` replies with a further card, which `refresh_now_playing` does not update.
+  more. `/nowplaying` replies with a further card, which `refresh_now_playing` does not update. The card,
+  "couldn't play" and a skip vote's result go to any channel that takes messages (`discord.abc.Messageable`):
+  commands also work in threads and in a voice channel's own chat.
 - Fast commands go through `simple_music(interaction, handler, *args)`; read-only ones pass
   `cooldown=False`. Slow ones (`/play`, `/search`, `/seek`, `/replay`) gate, defer, then call
   their handler themselves - `test_slash.py` reads each callback's source for the defer.

@@ -1122,6 +1122,10 @@ class FakeText(discord.TextChannel):
         self.posts.append(text_of(None, type("I", (), {"sent": [type("S", (), {"content": content, "embed": embed})()]})()))
 
 
+class FakeVoiceText(discord.VoiceChannel):
+    __init__, send = FakeText.__init__, FakeText.send
+
+
 def leave_world(share="majority", with_text=True):
     """Four people, majority needs 3: LIS and LIS2 voted (2/3), then DJ leaves -> 2 of 3 people."""
     w = vote_world(share)
@@ -1141,6 +1145,12 @@ check("someone leaving can pass the vote: it skips", skipped and w.vc.stopped an
 check("...and says so in the now-playing card's text channel",
       len(w.text.posts) == 1 and "Vote passed (2/2) after someone left: skipped **playing**." in w.text.posts[0],
       w.text.posts)
+
+w = leave_world()
+w.text = FakeVoiceText(555)
+leave(w, DJ)
+asyncio.run(amy.recheck_skip_vote(w.guild))
+check("...also in a voice channel's own chat", len(w.text.posts) == 1, w.text.posts)
 
 w = leave_world()
 leave(w, LIS)                               # a voter leaves: 1 vote of 3 people, needs 2

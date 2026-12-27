@@ -296,7 +296,8 @@ Local files play from `.mp3`, `.m4a`, `.opus`, `.wav` and `.flac`, and `/seek` w
 
 `/play` takes whichever result YouTube ranks first, which is not always the one you meant.
 `/search <song>` instead lists the **top 5** matches and gives you a dropdown to pick from.
-Once the picked song plays, the menu goes away and the player card shows the song.
+Once the picked song plays, the menu goes away and the player card shows the song. The card also
+appears in a thread or in a voice channel's own chat, if you used the command there.
 
 Only the person who ran the search can choose from their own results, and the menu expires
 after **3 minutes** rather than acting on a stale search. When it expires the dropdown greys

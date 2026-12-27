@@ -1145,6 +1145,14 @@ class _Channel(discord.TextChannel):
         return SimpleNamespace(edit=edit, channel=self)
 
 
+class _VoiceChat(discord.VoiceChannel):
+    __init__, send = _Channel.__init__, _Channel.send
+
+
+class _ThreadChat(discord.Thread):
+    __init__, send = _Channel.__init__, _Channel.send
+
+
 async def _at_once():
     return None
 
@@ -1163,11 +1171,12 @@ class _Audio(discord.AudioSource):
 _elsewhere = _Channel(88)
 
 
-def _play_through(songs, silent, loop=amy.music.LoopMode.OFF, act=None, ended=None, fails=lambda title: None):
+def _play_through(songs, silent, loop=amy.music.LoopMode.OFF, act=None, ended=None, fails=lambda title: None,
+                  where=_Channel):
     p, it = setup(USER, "userA", songs)
     p.current, p.loop_mode, p.text_channel_id = ended, loop, 77
     it.guild.voice_client.stopped = True
-    looked_up, told, applied = [], _Channel(77), []
+    looked_up, told, applied = [], where(77), []
     _elsewhere.sent.clear()
     real = (amy.music.resolve_stream_url, amy.music.build_source, amy.bot.get_channel,
             amy.refresh_now_playing, amy.autoplay_applies)
@@ -1203,6 +1212,9 @@ check("...the channel is told which one, once", len(told) == 1 and "mute \\*1\\*
       and "couldn't play" in told[0], told)
 check("...and it doesn't count as played", not p.history and p.last_played.title == "good",
       ([t.title for t in p.history], p.last_played))
+for _where in (_VoiceChat, _ThreadChat):
+    _, _, told, _ = _play_through(["mute"], {"mute"}, where=_where)
+    check("...also in a %s" % _where.__base__.__name__, len(told) == 1 and "couldn't play" in told[0], told)
 for _mode in (amy.music.LoopMode.TRACK, amy.music.LoopMode.QUEUE):
     p, looked_up, told, applied = _play_through(["mute"], {"mute"}, _mode)
     check("loop %s doesn't spin on it, and autoplay doesn't follow it" % _mode.value,
@@ -1358,10 +1370,14 @@ for _command, _ask, _added in (
         check("...and the leave timer runs", _answers[-1] == (True, False), _answers)
 
 
+_menus_gone = []
+
+
 async def _picks_another(it):
     view = amy.SearchResults([make_track(amy, "e")], USER, it.guild, query="q")
     view.picker._values = ["0"]
     await view.picker.callback(it)
+    _menus_gone.append(it.deleted_original)
 
 
 for _what, _ask in (("/play", _plays_another), ("search pick", _picks_another)):
@@ -1370,6 +1386,7 @@ for _what, _ask in (("/play", _plays_another), ("search pick", _picks_another)):
     check("a %s while another song loads says the song is queued" % _what,
           "Added to queue" in _answers[0] and "Position\n1" in _answers[0] and p.current.title == "a"
           and [t.title for t in p.queue] == ["e"], (_answers, p.current, list(p.queue)))
+check("...and the search menu stays to say it", _menus_gone == [0], _menus_gone)
 
 
 async def _starts_offline(p, it):
